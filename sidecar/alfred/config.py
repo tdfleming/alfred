@@ -1,0 +1,118 @@
+"""Configuration loader and Pydantic settings for the Alfred sidecar."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
+
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "settings.yaml"
+
+
+class SplashProfile(BaseModel):
+    """Named secondary LLM endpoint profile."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    base_url: str
+    model: str
+
+
+class SplashSettings(BaseModel):
+    """Local Splash OpenAI-compatible server configuration."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    base_url: str = "http://127.0.0.1:8001/v1"
+    model: str = "Qwen4-35B-A3B"
+    timeout_seconds: float = 120.0
+    profiles: dict[str, SplashProfile] = Field(default_factory=dict)
+
+
+class VoiceSettings(BaseModel):
+    """Local STT, wake-word, and TTS configuration."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    wake_word: str = "alfred"
+    aliases: list[str] = Field(default_factory=lambda: ["alfrad", "alfredo"])
+    followup_seconds: float = 8.0
+    barge_in_min_speech_ms: int = 200
+    stt_model: str = "mlx-community/whisper-large-v3-turbo"
+    tts_voice: str = "bm_george"
+    tts_fallback_voice: str = "Daniel"
+
+
+class SafetySettings(BaseModel):
+    """Confirmation timeout and security guard patterns."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    confirm_timeout_seconds: int = 60
+    denied_path_patterns: list[str] = Field(default_factory=list)
+    blocked_shell_patterns: list[str] = Field(default_factory=list)
+
+
+class Settings(BaseModel):
+    """Root application settings for Alfred."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    data_dir: str = "~/.alfred"
+    splash: SplashSettings = Field(default_factory=SplashSettings)
+    effort_mode: Literal["auto", "low", "high", "xhigh"] = "auto"
+    persona: str = (
+        "You are Alfred, a calm, concise, capable personal AI assistant "
+        "running locally on the user's Mac."
+    )
+    voice: VoiceSettings = Field(default_factory=VoiceSettings)
+    safety: SafetySettings = Field(default_factory=SafetySettings)
+
+    @property
+    def resolved_data_dir(self) -> Path:
+        """Return the expanded, resolved data directory path."""
+        return Path(self.data_dir).expanduser().resolve()
+
+    @property
+    def db_path(self) -> Path:
+        """Return the SQLite memory database path."""
+        return self.resolved_data_dir / "alfred.db"
+
+    @property
+    def actions_log_path(self) -> Path:
+        """Return the JSONL tool audit log path."""
+        return self.resolved_data_dir / "actions.log"
+
+    @property
+    def notes_dir(self) -> Path:
+        """Return the local Markdown notes directory path."""
+        return self.resolved_data_dir / "notes"
+
+
+def load_settings(config_path: Path | None = None) -> Settings:
+    """Load Settings from YAML and apply ALFRED_* environment variable overrides."""
+    raw: dict = {}
+    if config_path is not None:
+        resolved_cfg = Path(config_path)
+        if not resolved_cfg.exists():
+            raise FileNotFoundError(f"Config file not found: {resolved_cfg}")
+        with resolved_cfg.open("r", encoding="utf-8") as handle:
+            raw = yaml.safe_load(handle) or {}
+    elif DEFAULT_CONFIG_PATH.exists():
+        with DEFAULT_CONFIG_PATH.open("r", encoding="utf-8") as handle:
+            raw = yaml.safe_load(handle) or {}
+
+    settings = Settings.model_validate(raw)
+
+    if env_data_dir := os.environ.get("ALFRED_DATA_DIR"):
+        settings.data_dir = env_data_dir
+    if env_splash_url := os.environ.get("ALFRED_SPLASH_URL"):
+        settings.splash.base_url = env_splash_url
+    if env_model := os.environ.get("ALFRED_MODEL"):
+        settings.splash.model = env_model
+
+    return settings

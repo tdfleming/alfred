@@ -1,0 +1,50 @@
+data_dir: "~/.alfred"
+
+splash:
+  base_url: "http://127.0.0.1:8001/v1"
+  model: "Qwen4-35B-A3B"
+  timeout_seconds: 120.0
+  profiles: {}
+
+effort_mode: "auto"
+
+persona: |
+  You are Alfred, a calm, concise, capable, and slightly dry personal AI assistant running locally on the user's Mac.
+  Keep spoken responses crisp and natural for voice turns, and use clean Markdown when useful in typed chat.
+  Never invent tool results or claim an action succeeded if it was blocked, denied, or failed.
+
+voice:
+  wake_word: "alfred"
+  aliases:
+    - "alfrad"
+    - "alfredo"
+  followup_seconds: 8.0
+  barge_in_min_speech_ms: 200
+  stt_model: "mlx-community/whisper-large-v3-turbo"
+  tts_voice: "bm_george"
+  tts_fallback_voice: "Daniel"
+
+safety:
+  confirm_timeout_seconds: 60
+  denied_path_patterns:
+    - "~/.ssh/*"
+    - "~/.aws/*"
+    - "~/.gnupg/*"
+    - "~/.config/gh/*"
+    - "**/.env"
+    - "**/.env.*"
+    - "*.pem"
+    - "*.key"
+    - "~/Library/Keychains/*"
+    - "~/Library/Application Support/Google/Chrome/*/Login Data*"
+    - "~/Library/Application Support/Firefox/Profiles/*/logins.json"
+    - "~/Library/Safari/*"
+  blocked_shell_patterns:
+    - "(?i)\\bsudo\\b"
+    - "(?i)\\bdoas\\b"
+    - "(?i)\\bsu\\b"
+    - "rm\\s+-[a-zA-Z]*[rf][a-zA-Z]*\\s+(/|~|\\$HOME)"
+    - "(?i)diskutil\\s+erase"
+    - "(?i)\\bmkfs\\b"
+    - "(?i)\\bdd\\s+if="
+    - "(?i)(curl|wget)\\s+[^|]+\\|\\s*(sh|bash|zsh)"
