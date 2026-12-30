@@ -101,13 +101,16 @@ class SentenceBuffer:
             if ch == "\n":
                 return i + 1
             if ch in ".!?":
-                end = i + 1
-                while end < length and text[end] in ".!?":
-                    end += 1
+                punct_end = i + 1
+                while punct_end < length and text[punct_end] in ".!?":
+                    punct_end += 1
+                punct_count = punct_end - i
+
+                end = punct_end
                 while end < length and text[end] in _CLOSING_CHARS:
                     end += 1
 
-                if ch == "." and end - i == 1:
+                if ch == "." and punct_count == 1:
                     if not SentenceBuffer._is_period_boundary(text, i, end):
                         i = end
                         continue

@@ -17,6 +17,8 @@ DEFAULT_PLAYBACK_SAMPLE_RATE = 24000
 _CAPTURE_BUFFER_FRAMES = 1024
 _SD_CAPTURE_BLOCK_FRAMES = 512
 _SD_PLAYBACK_SLICE_FRAMES = 1024
+_MAX_LOWPASS_TAPS = 255
+_MIN_LOWPASS_TAPS = 31
 
 FrameCallback = Callable[[np.ndarray, float], None]
 
@@ -56,21 +58,100 @@ def compute_rms(pcm_f32: np.ndarray) -> float:
     return float(np.sqrt(np.mean(arr * arr)))
 
 
+def _design_lowpass_fir(src_rate: int, dst_rate: int) -> np.ndarray:
+    """Design a Blackman-windowed sinc low-pass FIR kernel for anti-aliased downsampling."""
+    ratio = src_rate / dst_rate
+    num_taps = min(_MAX_LOWPASS_TAPS, max(_MIN_LOWPASS_TAPS, int(round(20.0 * ratio)) | 1))
+    cutoff = 0.42 / ratio  # normalized to src_rate (Nyquist = 0.5)
+    n = np.arange(num_taps, dtype=np.float64) - (num_taps - 1) / 2.0
+    kernel = np.sinc(2.0 * cutoff * n) * np.blackman(num_taps)
+    kernel /= np.sum(kernel)
+    return kernel.astype(np.float32)
+
+
+class StreamResampler:
+    """Stateful constant-step resampler with anti-aliasing low-pass FIR for streaming audio."""
+
+    def __init__(self, src_rate: int, dst_rate: int) -> None:
+        if src_rate <= 0 or dst_rate <= 0:
+            raise ValueError(f"Sample rates must be positive (got {src_rate} -> {dst_rate})")
+        self.src_rate = src_rate
+        self.dst_rate = dst_rate
+        self._step = src_rate / dst_rate
+        self._kernel: np.ndarray | None = (
+            _design_lowpass_fir(src_rate, dst_rate) if dst_rate < src_rate else None
+        )
+        self._filter_tail = (
+            np.zeros(self._kernel.size - 1, dtype=np.float32)
+            if self._kernel is not None
+            else np.zeros(0, dtype=np.float32)
+        )
+        self._interp_buf = np.zeros(0, dtype=np.float32)
+        self._pos = 0.0
+
+    def reset(self) -> None:
+        """Reset filter history and fractional sample phase."""
+        if self._kernel is not None:
+            self._filter_tail = np.zeros(self._kernel.size - 1, dtype=np.float32)
+        self._interp_buf = np.zeros(0, dtype=np.float32)
+        self._pos = 0.0
+
+    def process(self, pcm_f32: np.ndarray) -> np.ndarray:
+        """Resample the next contiguous chunk while preserving filter state and phase."""
+        arr = to_mono_f32(pcm_f32)
+        if arr.size == 0 or self.src_rate == self.dst_rate:
+            return arr.copy()
+
+        if self._kernel is not None:
+            padded = np.concatenate((self._filter_tail, arr))
+            filtered = np.convolve(padded, self._kernel, mode="valid").astype(np.float32, copy=False)
+            self._filter_tail = padded[-(self._kernel.size - 1) :].copy()
+        else:
+            filtered = arr
+
+        buf = np.concatenate((self._interp_buf, filtered)) if self._interp_buf.size else filtered
+        max_idx = float(buf.size - 1)
+        if self._pos > max_idx:
+            self._interp_buf = np.zeros(0, dtype=np.float32)
+            self._pos -= float(buf.size)
+            return np.zeros(0, dtype=np.float32)
+
+        count = int(np.floor((max_idx - self._pos) / self._step)) + 1
+        positions = self._pos + np.arange(count, dtype=np.float64) * self._step
+        src_idx = np.arange(buf.size, dtype=np.float64)
+        out = np.ascontiguousarray(np.interp(positions, src_idx, buf), dtype=np.float32)
+
+        next_pos = self._pos + float(count) * self._step
+        drop = min(buf.size, int(np.floor(next_pos)))
+        self._interp_buf = buf[drop:].copy() if drop < buf.size else np.zeros(0, dtype=np.float32)
+        self._pos = next_pos - float(drop)
+        return out
+
+
 def resample_audio(pcm_f32: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
-    """Resample mono float32 PCM using linear interpolation."""
+    """Resample mono float32 PCM using constant-step indexing and low-pass filtering when downsampling."""
     arr = to_mono_f32(pcm_f32)
     if src_rate <= 0 or dst_rate <= 0:
         raise ValueError(f"Sample rates must be positive (got {src_rate} -> {dst_rate})")
     if arr.size == 0 or src_rate == dst_rate:
         return arr.copy()
 
-    dst_len = max(1, int(round(arr.size * (dst_rate / src_rate))))
+    dst_len = max(1, int(round(arr.size * dst_rate / src_rate)))
     if arr.size == 1:
         return np.full(dst_len, arr[0], dtype=np.float32)
 
-    src_idx = np.linspace(0.0, float(arr.size - 1), num=arr.size, dtype=np.float64)
-    dst_idx = np.linspace(0.0, float(arr.size - 1), num=dst_len, dtype=np.float64)
-    return np.ascontiguousarray(np.interp(dst_idx, src_idx, arr), dtype=np.float32)
+    if dst_rate < src_rate:
+        kernel = _design_lowpass_fir(src_rate, dst_rate)
+        half = (kernel.size - 1) // 2
+        padded = np.pad(arr, (half, half), mode="edge")
+        filtered = np.convolve(padded, kernel, mode="valid").astype(np.float32, copy=False)
+    else:
+        filtered = arr
+
+    step = src_rate / dst_rate
+    positions = np.arange(dst_len, dtype=np.float64) * step
+    src_idx = np.arange(filtered.size, dtype=np.float64)
+    return np.ascontiguousarray(np.interp(positions, src_idx, filtered), dtype=np.float32)
 
 
 def _extract_buffer_mono_f32(pcm_buffer: Any, av_format: Any) -> np.ndarray:
@@ -147,6 +228,7 @@ class AVAudioEngineIO:
         self._engine.connect_to_format_(self._player, mixer, self._playback_format)
 
         self._lock = threading.Lock()
+        self._player_lock = threading.Lock()
         self._tap_installed = False
         self._on_frame: FrameCallback | None = None
         self._pending_buffers = 0
@@ -175,6 +257,7 @@ class AVAudioEngineIO:
             if input_fmt is None or input_fmt.sampleRate() <= 0 or input_fmt.channelCount() == 0:
                 raise RuntimeError("No usable audio input device or microphone permission denied")
             src_rate = int(round(float(input_fmt.sampleRate())))
+            resampler = StreamResampler(src_rate, CAPTURE_SAMPLE_RATE)
 
             def _tap_block(pcm_buffer: Any, _when: Any) -> None:
                 cb = self._on_frame
@@ -184,7 +267,9 @@ class AVAudioEngineIO:
                     mono = _extract_buffer_mono_f32(pcm_buffer, input_fmt)
                     if mono.size == 0:
                         return
-                    frame_16k = resample_audio(mono, src_rate, CAPTURE_SAMPLE_RATE)
+                    frame_16k = resampler.process(mono)
+                    if frame_16k.size == 0:
+                        return
                     rms = compute_rms(frame_16k)
                     cb(frame_16k, rms)
                 except Exception:
@@ -237,15 +322,19 @@ class AVAudioEngineIO:
             "AVAudioPlayerNodeCompletionDataPlayedBack",
             2,
         )
-        with self._lock:
-            self._ensure_engine_started()
+        # Lock order is always _player_lock -> _lock; _on_complete only acquires _lock.
+        with self._player_lock:
+            with self._lock:
+                self._ensure_engine_started()
+                gen = self._playback_generation
+                state = {"completed": False}
+
             if not self._player.isPlaying():
                 self._player.play()
-            self._pending_buffers += 1
-            gen = self._playback_generation
 
             def _on_complete(_callback_type: int) -> None:
                 with self._lock:
+                    state["completed"] = True
                     if gen == self._playback_generation and self._pending_buffers > 0:
                         self._pending_buffers -= 1
 
@@ -254,12 +343,16 @@ class AVAudioEngineIO:
                 callback_type,
                 _on_complete,
             )
+            with self._lock:
+                if gen == self._playback_generation and not state["completed"]:
+                    self._pending_buffers += 1
 
     def stop_playback(self) -> None:
-        with self._lock:
-            self._playback_generation += 1
-            self._pending_buffers = 0
-        self._player.stop()
+        with self._player_lock:
+            with self._lock:
+                self._playback_generation += 1
+                self._pending_buffers = 0
+            self._player.stop()
 
     def is_playing(self) -> bool:
         with self._lock:

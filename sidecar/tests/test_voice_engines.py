@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import struct
+import threading
+import types
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from alfred.voice import audio_io
-from alfred.voice.audio_io import AudioIO, compute_rms, create_audio_io, resample_audio
+from alfred.voice.audio_io import (
+    AVAudioEngineIO,
+    AudioIO,
+    StreamResampler,
+    compute_rms,
+    create_audio_io,
+    resample_audio,
+)
 from alfred.voice.stt import LocalSTT, SpeechSegmenter
 from alfred.voice.tts import LocalTTS, SentenceBuffer, decode_wav_to_pcm_f32
 
@@ -245,3 +254,198 @@ def test_resample_audio_and_compute_rms() -> None:
     assert resampled.size == 16000
     assert compute_rms(np.full(100, 0.5, dtype=np.float32)) == pytest.approx(0.5)
     assert compute_rms(np.zeros(0, dtype=np.float32)) == 0.0
+
+    # Constant-step indexing: interior slope of 1024 samples at 48 kHz -> 341 at 16 kHz is 3.0/1023.
+    ramp = np.linspace(0.0, 1.0, 1024, dtype=np.float32)
+    ramp_16k = resample_audio(ramp, src_rate=48000, dst_rate=16000)
+    assert ramp_16k.size == 341
+    interior_diffs = np.diff(ramp_16k[60:-60])
+    assert np.allclose(interior_diffs, 3.0 / 1023.0, atol=1e-6)
+
+    # Anti-aliasing: 12 kHz tone (above 8 kHz Nyquist) is heavily attenuated while 1 kHz passes.
+    t = np.arange(4800, dtype=np.float32) / 48000.0
+    hi_tone = np.sin(2.0 * np.pi * 12000.0 * t).astype(np.float32)
+    lo_tone = np.sin(2.0 * np.pi * 1000.0 * t).astype(np.float32)
+    hi_ds = resample_audio(hi_tone, src_rate=48000, dst_rate=16000)
+    lo_ds = resample_audio(lo_tone, src_rate=48000, dst_rate=16000)
+    assert compute_rms(hi_ds[40:-40]) < 0.01
+    assert compute_rms(lo_ds[40:-40]) == pytest.approx(np.sqrt(0.5), abs=0.05)
+
+
+def test_stream_resampler_is_continuous_across_chunk_boundaries() -> None:
+    t = np.arange(1024 * 6, dtype=np.float32) / 48000.0
+    wave = np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32)
+
+    full = StreamResampler(48000, 16000).process(wave)
+    chunked_rs = StreamResampler(48000, 16000)
+    chunks = [chunked_rs.process(wave[i : i + 1024]) for i in range(0, wave.size, 1024)]
+    joined = np.concatenate(chunks)
+
+    assert joined.shape == full.shape
+    assert np.allclose(joined, full, atol=1e-6)
+
+    # Also verify non-integer ratio (44.1 kHz -> 16 kHz) matches single-shot streaming.
+    t44 = np.arange(1024 * 5, dtype=np.float32) / 44100.0
+    wave44 = np.sin(2.0 * np.pi * 500.0 * t44).astype(np.float32)
+    full44 = StreamResampler(44100, 16000).process(wave44)
+    rs44 = StreamResampler(44100, 16000)
+    joined44 = np.concatenate([rs44.process(wave44[i : i + 1024]) for i in range(0, wave44.size, 1024)])
+    assert joined44.shape == full44.shape
+    assert np.allclose(joined44, full44, atol=1e-6)
+
+
+def test_sentence_buffer_respects_abbreviations_before_closing_punctuation() -> None:
+    buf = SentenceBuffer()
+    emitted = buf.feed('(e.g.) next item. "Dr." Smith said "hi." Done!')
+    assert emitted == [
+        "(e.g.) next item.",
+        '"Dr." Smith said "hi."',
+        "Done!",
+    ]
+    assert buf.flush() is None
+
+    # Trailing closing quote on an abbreviation should still not split mid-sentence.
+    buf2 = SentenceBuffer()
+    assert buf2.feed('(etc.) ') == []
+    assert buf2.feed("and more.") == ["(etc.) and more."]
+
+
+def _make_fake_av_audio_engine_io(player_impl) -> AVAudioEngineIO:
+    class FakeChannelData:
+        def __init__(self, arr: np.ndarray) -> None:
+            self._arr = arr
+
+        def as_buffer(self, count: int) -> memoryview:
+            return memoryview(self._arr[:count])
+
+    class FakeBuffer:
+        def __init__(self, capacity: int) -> None:
+            self._arr = np.zeros(capacity, dtype=np.float32)
+
+        def initWithPCMFormat_frameCapacity_(self, _fmt, capacity: int):
+            return FakeBuffer(capacity)
+
+        def setFrameLength_(self, _n: int) -> None:
+            pass
+
+        def floatChannelData(self):
+            return (FakeChannelData(self._arr),)
+
+    fake_av = types.SimpleNamespace(
+        AVAudioPCMBuffer=types.SimpleNamespace(alloc=lambda: FakeBuffer(0)),
+        AVAudioPlayerNodeCompletionDataPlayedBack=2,
+    )
+    fake_engine = types.SimpleNamespace(isRunning=lambda: True)
+
+    io = object.__new__(AVAudioEngineIO)
+    io._av = fake_av
+    io._engine = fake_engine
+    io._playback_format = object()
+    io._playback_sample_rate = 24000
+    io._player = player_impl
+    io._lock = threading.Lock()
+    io._player_lock = threading.Lock()
+    io._tap_installed = False
+    io._on_frame = None
+    io._pending_buffers = 0
+    io._playback_generation = 0
+    io.aec_active = True
+    return io
+
+
+def test_av_audio_engine_io_scheduling_failure_does_not_leak_pending_count() -> None:
+    class FailingPlayer:
+        def __init__(self) -> None:
+            self._playing = False
+
+        def isPlaying(self) -> bool:
+            return self._playing
+
+        def play(self) -> None:
+            self._playing = True
+
+        def stop(self) -> None:
+            self._playing = False
+
+        def scheduleBuffer_completionCallbackType_completionHandler_(self, _buf, _ctype, _cb) -> None:
+            raise RuntimeError("schedule failed")
+
+    io = _make_fake_av_audio_engine_io(FailingPlayer())
+    with pytest.raises(RuntimeError, match="schedule failed"):
+        io.play_pcm(np.ones(240, dtype=np.float32), 24000)
+    assert io.is_playing() is False
+
+
+def test_av_audio_engine_io_play_and_stop_are_serialized_without_deadlock() -> None:
+    entered_schedule = threading.Event()
+    allow_schedule_return = threading.Event()
+    events: list[str] = []
+    saved_cb = []
+
+    class SynchronizedPlayer:
+        def __init__(self) -> None:
+            self._playing = False
+
+        def isPlaying(self) -> bool:
+            return self._playing
+
+        def play(self) -> None:
+            self._playing = True
+            events.append("play")
+
+        def stop(self) -> None:
+            self._playing = False
+            events.append("stop")
+            # Simulate synchronous completion callback during stop().
+            for cb in list(saved_cb):
+                cb(2)
+
+        def scheduleBuffer_completionCallbackType_completionHandler_(self, _buf, _ctype, cb) -> None:
+            saved_cb.append(cb)
+            events.append("schedule_enter")
+            entered_schedule.set()
+            assert allow_schedule_return.wait(timeout=2.0)
+            events.append("schedule_exit")
+
+    io = _make_fake_av_audio_engine_io(SynchronizedPlayer())
+    play_thread = threading.Thread(
+        target=lambda: io.play_pcm(np.ones(240, dtype=np.float32), 24000)
+    )
+    play_thread.start()
+    assert entered_schedule.wait(timeout=2.0)
+
+    stop_thread = threading.Thread(target=io.stop_playback)
+    stop_thread.start()
+    # stop_playback must block on _player_lock until play_pcm finishes scheduling.
+    stop_thread.join(timeout=0.05)
+    assert stop_thread.is_alive()
+
+    allow_schedule_return.set()
+    play_thread.join(timeout=2.0)
+    stop_thread.join(timeout=2.0)
+    assert not play_thread.is_alive()
+    assert not stop_thread.is_alive()
+    assert events == ["play", "schedule_enter", "schedule_exit", "stop"]
+    assert io.is_playing() is False
+
+
+def test_av_audio_engine_io_sync_completion_in_schedule_does_not_leak_or_deadlock() -> None:
+    class ImmediateCompletePlayer:
+        def __init__(self) -> None:
+            self._playing = False
+
+        def isPlaying(self) -> bool:
+            return self._playing
+
+        def play(self) -> None:
+            self._playing = True
+
+        def stop(self) -> None:
+            self._playing = False
+
+        def scheduleBuffer_completionCallbackType_completionHandler_(self, _buf, _ctype, cb) -> None:
+            cb(2)
+
+    io = _make_fake_av_audio_engine_io(ImmediateCompletePlayer())
+    io.play_pcm(np.ones(240, dtype=np.float32), 24000)
+    assert io.is_playing() is False
