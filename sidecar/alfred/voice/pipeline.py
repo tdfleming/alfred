@@ -24,8 +24,15 @@ logger = logging.getLogger(__name__)
 UtteranceCallback = Callable[[str], Awaitable[None] | None]
 ConfirmDecisionCallback = Callable[[str, bool, str], Awaitable[None] | None]
 EventCallback = Callable[[str, dict[str, Any]], Awaitable[None] | None]
+InterruptCallback = Callable[[], Awaitable[None] | None]
 
 _PLAYBACK_POLL_SECONDS = 0.025
+_MAX_CONFIRM_REPROMPTS = 2
+_CONFIRM_REPROMPT_COOLDOWN_S = 2.5
+_CONFIRM_REPROMPT_TEXT = "Didn't catch that. Please say allow, deny, or click the button."
+_DESTRUCTIVE_CONFIRM_REPROMPT_TEXT = (
+    "Didn't catch that. Please say yes confirm, no cancel, or click the button."
+)
 
 
 class VoiceState(str, Enum):
@@ -61,6 +68,7 @@ class VoicePipeline:
         on_utterance: UtteranceCallback | None = None,
         on_confirm_decision: ConfirmDecisionCallback | None = None,
         on_event: EventCallback | None = None,
+        on_interrupt: InterruptCallback | None = None,
         wake_matcher: WakeWordMatcher | None = None,
         segmenter: SpeechSegmenter | None = None,
         vad_threshold: float = 0.015,
@@ -74,6 +82,7 @@ class VoicePipeline:
         self.on_utterance = on_utterance
         self.on_confirm_decision = on_confirm_decision
         self.on_event = on_event
+        self.on_interrupt = on_interrupt
         self.wake_matcher = wake_matcher or WakeWordMatcher(
             wake_word=settings.voice.wake_word,
             aliases=settings.voice.aliases,
@@ -107,6 +116,8 @@ class VoicePipeline:
 
         self._confirm_request_id: str | None = None
         self._confirm_destructive = False
+        self._confirm_reprompt_count = 0
+        self._last_confirm_reprompt_at = float("-inf")
 
         self._utterance_gen = 0
         self._bg_tasks: set[asyncio.Task[None]] = set()
@@ -159,6 +170,8 @@ class VoicePipeline:
             self._listen_deadline = None
             self._confirm_request_id = None
             self._confirm_destructive = False
+            self._confirm_reprompt_count = 0
+            self._last_confirm_reprompt_at = float("-inf")
             self._barge_in_speech_ms = 0.0
             self._barge_in_buffer.clear()
             self._segmenter.reset()
@@ -177,10 +190,10 @@ class VoicePipeline:
                 logger.debug("Ignoring stop_capture error during shutdown", exc_info=True)
 
         if followup is not None:
-            followup.cancel()
+            _cancel_task(followup)
             tasks.append(followup)
         for task in tasks:
-            task.cancel()
+            _cancel_task(task)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -204,6 +217,8 @@ class VoicePipeline:
                 self._listen_deadline = None
                 self._confirm_request_id = None
                 self._confirm_destructive = False
+                self._confirm_reprompt_count = 0
+                self._last_confirm_reprompt_at = float("-inf")
                 self._barge_in_speech_ms = 0.0
                 self._barge_in_buffer.clear()
                 self._segmenter.reset()
@@ -225,7 +240,7 @@ class VoicePipeline:
                 except Exception:
                     logger.debug("Ignoring stop_capture error on disable", exc_info=True)
             for task in tasks_to_cancel:
-                task.cancel()
+                _cancel_task(task)
             self._set_state(VoiceState.STOPPED)
         else:
             if start_cap:
@@ -260,10 +275,15 @@ class VoicePipeline:
 
         self._enter_listening_window(source="hotkey")
 
-    def interrupt(self, next_state: VoiceState = VoiceState.LISTENING) -> None:
-        """Immediately halt playback and TTS synthesis and transition state."""
+    def interrupt(self, next_state: VoiceState = VoiceState.LISTENING) -> bool:
+        """Immediately halt playback and TTS synthesis and transition state.
+
+        Returns False if the pipeline is disabled or stopped (no-op).
+        """
         followup_to_cancel: asyncio.Task[None] | None = None
         with self._lock:
+            if not self._enabled or self._state == VoiceState.STOPPED:
+                return False
             self._speak_generation += 1
             self._speaking_confirmation = False
             self._barge_in_speech_ms = 0.0
@@ -282,13 +302,15 @@ class VoicePipeline:
                 self._followup_task = None
 
         self._safe_stop_audio_and_tts()
-        if followup_to_cancel is not None:
-            followup_to_cancel.cancel()
+        _cancel_task(followup_to_cancel)
 
         if target == VoiceState.LISTENING:
-            self._enter_listening_window(source="hotkey")
+            if not self._enter_listening_window(source="hotkey"):
+                return False
         else:
-            self._set_state(target)
+            self._set_state(target, skip_if_current={VoiceState.STOPPED})
+        self._emit_interrupt()
+        return True
 
     async def speak_stream(self, text_iter: AsyncIterator[str] | Iterable[str]) -> None:
         """Stream LLM text deltas into SentenceBuffer -> TTS -> AudioIO with barge-in support."""
@@ -307,10 +329,9 @@ class VoicePipeline:
             self._barge_in_buffer.clear()
             self._segmenter.reset()
 
-        if followup is not None:
-            followup.cancel()
+        _cancel_task(followup)
 
-        self._set_state(VoiceState.SPEAKING)
+        self._set_state(VoiceState.SPEAKING, skip_if_current={VoiceState.STOPPED})
         sentence_buf = SentenceBuffer()
 
         try:
@@ -351,6 +372,8 @@ class VoicePipeline:
             self._loop = asyncio.get_running_loop()
             self._confirm_request_id = request_id
             self._confirm_destructive = bool(destructive)
+            self._confirm_reprompt_count = 0
+            self._last_confirm_reprompt_at = float("-inf")
             self._speak_generation += 1
             gen = self._speak_generation
             self._speaking_confirmation = True
@@ -363,15 +386,21 @@ class VoicePipeline:
             self._segmenter.reset()
 
         self._safe_stop_audio_and_tts()
-        if followup is not None:
-            followup.cancel()
+        _cancel_task(followup)
 
+        await self._speak_confirmation_prompt(request_id, prompt, gen)
+
+    async def _speak_confirmation_prompt(self, request_id: str, prompt: str, gen: int) -> None:
         cleaned_prompt = prompt.strip()
         if cleaned_prompt and self.tts is not None:
-            self._set_state(VoiceState.SPEAKING)
+            self._set_state(VoiceState.SPEAKING, skip_if_current={VoiceState.STOPPED})
             try:
                 completed = await self._synthesize_and_play(cleaned_prompt, gen)
-                while completed and self._is_confirm_speak_active(gen, request_id) and self.audio_io.is_playing():
+                while (
+                    completed
+                    and self._is_confirm_speak_active(gen, request_id)
+                    and self.audio_io.is_playing()
+                ):
                     await asyncio.sleep(_PLAYBACK_POLL_SECONDS)
             except asyncio.CancelledError:
                 if self._is_confirm_speak_active(gen, request_id):
@@ -379,12 +408,16 @@ class VoicePipeline:
                 return
 
         with self._lock:
-            still_waiting = self._enabled and self._confirm_request_id == request_id
+            still_waiting = (
+                self._enabled
+                and self._confirm_request_id == request_id
+                and gen == self._speak_generation
+            )
             if still_waiting:
                 self._speaking_confirmation = False
                 self._segmenter.reset()
         if still_waiting:
-            self._set_state(VoiceState.AWAITING_CONFIRMATION)
+            self._set_state(VoiceState.AWAITING_CONFIRMATION, skip_if_current={VoiceState.STOPPED})
 
     def exit_confirmation(self, next_state: VoiceState = VoiceState.IDLE) -> None:
         """Clear pending confirmation state and return to next_state if still enabled."""
@@ -393,6 +426,8 @@ class VoicePipeline:
         with self._lock:
             self._confirm_request_id = None
             self._confirm_destructive = False
+            self._confirm_reprompt_count = 0
+            self._last_confirm_reprompt_at = float("-inf")
             self._barge_in_speech_ms = 0.0
             self._barge_in_buffer.clear()
             self._segmenter.reset()
@@ -488,27 +523,27 @@ class VoicePipeline:
             self._emit_event("audio_level", {"level": level, "state": state.value})
 
         if trigger_barge_in:
-            self.interrupt(VoiceState.LISTENING)
-            with self._lock:
-                replay_mode = (
-                    "confirmation"
-                    if self._state == VoiceState.AWAITING_CONFIRMATION
-                    else self._listen_source
-                )
-                replay_req_id = self._confirm_request_id
-                replay_destructive = self._confirm_destructive
-                for buffered_frame, buffered_level in replayed_frames:
-                    maybe_utt = self._segmenter.push(buffered_frame, rms=buffered_level)
-                    if maybe_utt is not None:
-                        utterance = maybe_utt
-                        utterance_mode = replay_mode
-                        confirm_req_id = replay_req_id
-                        confirm_destructive = replay_destructive
-                        break
+            if self.interrupt(VoiceState.LISTENING):
+                with self._lock:
+                    if self._enabled and self._state != VoiceState.STOPPED:
+                        replay_mode = (
+                            "confirmation"
+                            if self._state == VoiceState.AWAITING_CONFIRMATION
+                            else self._listen_source
+                        )
+                        replay_req_id = self._confirm_request_id
+                        replay_destructive = self._confirm_destructive
+                        for buffered_frame, buffered_level in replayed_frames:
+                            maybe_utt = self._segmenter.push(buffered_frame, rms=buffered_level)
+                            if maybe_utt is not None:
+                                utterance = maybe_utt
+                                utterance_mode = replay_mode
+                                confirm_req_id = replay_req_id
+                                confirm_destructive = replay_destructive
+                                break
         elif expired_to_idle:
-            if followup_to_cancel is not None:
-                followup_to_cancel.cancel()
-            self._set_state(VoiceState.IDLE)
+            _cancel_task(followup_to_cancel)
+            self._set_state(VoiceState.IDLE, skip_if_current={VoiceState.STOPPED})
 
         if utterance is not None and utterance_mode is not None:
             self._schedule_utterance(
@@ -518,10 +553,12 @@ class VoicePipeline:
                 confirm_destructive=confirm_destructive,
             )
 
-    def _enter_listening_window(self, *, source: str) -> None:
+    def _enter_listening_window(self, *, source: str) -> bool:
         deadline = self._clock() + max(0.0, float(self.settings.voice.followup_seconds))
         old_task: asyncio.Task[None] | None = None
         with self._lock:
+            if not self._enabled or self._state == VoiceState.STOPPED:
+                return False
             self._listen_gen += 1
             gen = self._listen_gen
             self._listen_deadline = deadline
@@ -531,10 +568,9 @@ class VoicePipeline:
             self._followup_task = None
             loop = self._loop
 
-        if old_task is not None:
-            old_task.cancel()
+        _cancel_task(old_task)
 
-        self._set_state(VoiceState.LISTENING)
+        self._set_state(VoiceState.LISTENING, skip_if_current={VoiceState.STOPPED})
 
         if loop is None:
             try:
@@ -547,14 +583,24 @@ class VoicePipeline:
 
             def _spawn() -> None:
                 with self._lock:
-                    if gen != self._listen_gen or self._state != VoiceState.LISTENING:
+                    if (
+                        not self._enabled
+                        or gen != self._listen_gen
+                        or self._state != VoiceState.LISTENING
+                    ):
                         return
-                    self._followup_task = loop.create_task(self._watch_followup_timeout(gen, timeout_s))
+                    self._followup_task = loop.create_task(
+                        self._watch_followup_timeout(gen, timeout_s)
+                    )
 
             if _is_on_loop(loop):
                 _spawn()
             else:
-                loop.call_soon_threadsafe(_spawn)
+                try:
+                    loop.call_soon_threadsafe(_spawn)
+                except RuntimeError:
+                    pass
+        return True
 
     async def _watch_followup_timeout(self, listen_gen: int, timeout_s: float) -> None:
         try:
@@ -729,6 +775,9 @@ class VoicePipeline:
             )
             decision = parse_voice_confirmation(text, destructive=confirm_destructive)
             if decision is None:
+                await self._maybe_reprompt_confirmation(
+                    confirm_request_id, text, destructive=confirm_destructive
+                )
                 return
             await self._invoke_async(
                 self.on_confirm_decision, confirm_request_id, decision, "voice"
@@ -766,8 +815,7 @@ class VoicePipeline:
                 self._listen_gen += 1
                 followup = self._followup_task
                 self._followup_task = None
-            if followup is not None:
-                followup.cancel()
+            _cancel_task(followup)
 
             wake = self.wake_matcher.match(text)
             if wake.matched and not wake.command_text:
@@ -797,6 +845,74 @@ class VoicePipeline:
                     should_reset = True
             if should_reset:
                 self._set_state(VoiceState.IDLE)
+
+    async def _maybe_reprompt_confirmation(
+        self,
+        request_id: str,
+        transcript: str,
+        *,
+        destructive: bool,
+    ) -> None:
+        now = self._clock()
+        gen: int | None = None
+        prompt = _DESTRUCTIVE_CONFIRM_REPROMPT_TEXT if destructive else _CONFIRM_REPROMPT_TEXT
+
+        with self._lock:
+            if (
+                not self._enabled
+                or self._state != VoiceState.AWAITING_CONFIRMATION
+                or self._confirm_request_id != request_id
+            ):
+                return
+            if self._confirm_reprompt_count >= _MAX_CONFIRM_REPROMPTS:
+                return
+            if (
+                self._confirm_reprompt_count > 0
+                and now - self._last_confirm_reprompt_at < _CONFIRM_REPROMPT_COOLDOWN_S
+            ):
+                return
+            self._confirm_reprompt_count += 1
+            self._last_confirm_reprompt_at = now
+            if self.tts is not None:
+                self._speak_generation += 1
+                gen = self._speak_generation
+                self._speaking_confirmation = True
+                self._barge_in_speech_ms = 0.0
+                self._barge_in_buffer.clear()
+                self._segmenter.reset()
+
+        self._emit_event(
+            "confirm_reprompt",
+            {
+                "request_id": request_id,
+                "text": transcript,
+                "destructive": destructive,
+                "prompt": prompt,
+            },
+        )
+        if gen is not None:
+            await self._speak_confirmation_prompt(request_id, prompt, gen)
+
+    def _emit_interrupt(self) -> None:
+        cb = self.on_interrupt
+        if cb is None:
+            return
+        try:
+            result = cb()
+        except Exception:
+            logger.exception("Error inside voice interrupt callback")
+            return
+        if not inspect.isawaitable(result):
+            return
+        loop = self._resolve_loop()
+        if loop is None or loop.is_closed():
+            if inspect.iscoroutine(result):
+                result.close()
+            return
+        if _is_on_loop(loop):
+            loop.create_task(_await_safe(result))
+        else:
+            asyncio.run_coroutine_threadsafe(_await_safe(result), loop)
 
     def _resolve_loop(self) -> asyncio.AbstractEventLoop | None:
         with self._lock:
@@ -843,6 +959,25 @@ def _is_on_loop(loop: asyncio.AbstractEventLoop) -> bool:
         return asyncio.get_running_loop() is loop
     except RuntimeError:
         return False
+
+
+def _cancel_task(task: asyncio.Task[Any] | None) -> None:
+    """Cancel an asyncio.Task safely from either its event loop thread or another thread."""
+    if task is None or task.done():
+        return
+    try:
+        loop = task.get_loop()
+    except RuntimeError:
+        return
+    if loop.is_closed():
+        return
+    if _is_on_loop(loop):
+        task.cancel()
+    else:
+        try:
+            loop.call_soon_threadsafe(task.cancel)
+        except RuntimeError:
+            return
 
 
 async def _await_safe(awaitable: Awaitable[Any]) -> None:

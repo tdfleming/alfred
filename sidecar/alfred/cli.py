@@ -139,66 +139,158 @@ async def _run_mic_diagnostic(settings: Settings, timeout_seconds: float = 10.0)
     print(f"Transcript: {transcript or '(empty)'}")
 
 
-def _build_voice_pipeline(settings: Settings, agent: Agent) -> Any:
+def _build_voice_pipeline(
+    settings: Settings,
+    agent: Agent,
+    *,
+    audio_io: Any | None = None,
+    stt: Any | None = None,
+    tts: Any | None = None,
+) -> Any:
     """Construct and wire a hands-free VoicePipeline for the CLI."""
     from alfred.voice.audio_io import create_audio_io
     from alfred.voice.pipeline import VoicePipeline
     from alfred.voice.stt import LocalSTT
     from alfred.voice.tts import LocalTTS
 
-    audio_io = create_audio_io()
-    stt = LocalSTT(settings.voice.stt_model)
-    tts = LocalTTS(
-        voice=settings.voice.tts_voice,
-        fallback_voice=settings.voice.tts_fallback_voice,
+    resolved_audio = audio_io if audio_io is not None else create_audio_io()
+    resolved_stt = stt if stt is not None else LocalSTT(settings.voice.stt_model)
+    resolved_tts = (
+        tts
+        if tts is not None
+        else LocalTTS(
+            voice=settings.voice.tts_voice,
+            fallback_voice=settings.voice.tts_fallback_voice,
+        )
     )
 
     pipeline_ref: dict[str, VoicePipeline] = {}
+    turn_lock = threading.Lock()
+    active_turn: dict[str, Any] = {}
+
+    def _signal_queue_end(queue: asyncio.Queue[str | None], loop: asyncio.AbstractEventLoop) -> None:
+        if loop.is_closed():
+            return
+        try:
+            if asyncio.get_running_loop() is loop:
+                queue.put_nowait(None)
+                return
+        except RuntimeError:
+            pass
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+        except RuntimeError:
+            pass
+
+    def _cancel_active_turn() -> None:
+        with turn_lock:
+            state = active_turn.get("current")
+            if state is None or state["done"]:
+                return
+            state["interrupted"] = True
+            queue = state["queue"]
+            loop = state["loop"]
+        agent.cancel()
+        if queue is not None and loop is not None:
+            _signal_queue_end(queue, loop)
 
     async def _on_utterance(text: str) -> None:
         pipeline = pipeline_ref["pipeline"]
+        loop = asyncio.get_running_loop()
         print(f"\nvoice> {text}")
         print("alfred> ", end="", flush=True)
-        delta_queue: asyncio.Queue[str | None] = asyncio.Queue()
-        turn_done = False
 
-        speak_task = asyncio.create_task(pipeline.speak_stream(_iter_delta_queue(delta_queue)))
+        turn_state: dict[str, Any] = {
+            "done": False,
+            "interrupted": False,
+            "queue": None,
+            "speak_task": None,
+            "loop": loop,
+        }
+        with turn_lock:
+            active_turn["current"] = turn_state
 
-        def _cancel_agent_if_interrupted(_task: asyncio.Task[None]) -> None:
-            if not turn_done:
+        def _ensure_speak_started() -> asyncio.Queue[str | None] | None:
+            with turn_lock:
+                if turn_state["interrupted"] or turn_state["done"]:
+                    return None
+                queue: asyncio.Queue[str | None] | None = turn_state["queue"]
+                if queue is not None:
+                    return queue
+                queue = asyncio.Queue()
+                turn_state["queue"] = queue
+                speak_task = asyncio.create_task(pipeline.speak_stream(_iter_delta_queue(queue)))
+                turn_state["speak_task"] = speak_task
+
+            def _cancel_agent_if_interrupted(_task: asyncio.Task[None]) -> None:
+                with turn_lock:
+                    if turn_state["done"]:
+                        return
+                    turn_state["interrupted"] = True
                 agent.cancel()
 
-        speak_task.add_done_callback(_cancel_agent_if_interrupted)
+            speak_task.add_done_callback(_cancel_agent_if_interrupted)
+            return queue
 
         def _on_delta(delta: str) -> None:
             print(delta, end="", flush=True)
-            if speak_task.done():
+            with turn_lock:
+                interrupted = turn_state["interrupted"]
+                speak_task: asyncio.Task[None] | None = turn_state["speak_task"]
+                queue: asyncio.Queue[str | None] | None = turn_state["queue"]
+            if interrupted:
                 agent.cancel()
                 return
-            delta_queue.put_nowait(delta)
+            if speak_task is not None and speak_task.done():
+                with turn_lock:
+                    turn_state["interrupted"] = True
+                agent.cancel()
+                return
+            if queue is None:
+                if not delta.strip():
+                    return
+                queue = _ensure_speak_started()
+                if queue is None:
+                    agent.cancel()
+                    return
+            queue.put_nowait(delta)
 
         try:
             await agent.run_turn(text, input_source="voice", on_delta=_on_delta)
         finally:
-            turn_done = True
-            delta_queue.put_nowait(None)
-            try:
-                await speak_task
-            except asyncio.CancelledError:
-                pass
+            with turn_lock:
+                turn_state["done"] = True
+                if active_turn.get("current") is turn_state:
+                    active_turn.pop("current", None)
+                queue = turn_state["queue"]
+                speak_task = turn_state["speak_task"]
+            if queue is not None:
+                queue.put_nowait(None)
+            if speak_task is not None:
+                try:
+                    await speak_task
+                except asyncio.CancelledError:
+                    pass
             print()
 
     def _on_event(event_type: str, payload: dict[str, Any]) -> None:
         if event_type == "error":
             print(f"\n[voice error: {payload.get('source')}] {payload.get('message')}")
+        elif (
+            event_type == "state_changed"
+            and payload.get("previous") == "thinking"
+            and payload.get("state") in {"listening", "stopped"}
+        ):
+            _cancel_active_turn()
 
     pipeline = VoicePipeline(
         settings,
-        audio_io,
-        stt=stt,
-        tts=tts,
+        resolved_audio,
+        stt=resolved_stt,
+        tts=resolved_tts,
         on_utterance=_on_utterance,
         on_event=_on_event,
+        on_interrupt=_cancel_active_turn,
     )
     pipeline_ref["pipeline"] = pipeline
     return pipeline

@@ -71,6 +71,7 @@ class _FakeTTS:
     def synthesize(self, text: str) -> tuple[np.ndarray, int]:
         self.synthesized.append(text)
         if self.fail_on_stop:
+            self._cancel_event.clear()
             self.started_event.set()
             cancelled = self._cancel_event.wait(timeout=2.0)
             if cancelled:
@@ -294,3 +295,305 @@ async def test_pipeline_confirmation_voice_flow_and_wake_utterance() -> None:
         assert pipeline.state == VoiceState.IDLE
     finally:
         await pipeline.stop()
+
+
+def _feed_utterance(pipeline: VoicePipeline) -> None:
+    for _ in range(10):
+        pipeline.handle_audio_frame(_make_frame(20, 0.1), rms=0.1)
+    for _ in range(40):
+        pipeline.handle_audio_frame(_make_frame(20, 0.001), rms=0.001)
+
+
+async def test_ambiguous_confirmation_reprompts_with_cooldown_and_cap() -> None:
+    settings = Settings()
+    audio = _FakeAudioIO(aec_active=True)
+    stt = _FakeSTT(["maybe", "hmm", "still unsure", "not sure again", "yes confirm"])
+    tts = _FakeTTS()
+    events: list[tuple[str, dict[str, Any]]] = []
+    decisions: list[tuple[str, bool, str]] = []
+    now = [100.0]
+
+    def _on_event(event_type: str, payload: dict[str, Any]) -> None:
+        events.append((event_type, payload))
+
+    def _on_confirm(request_id: str, approved: bool, source: str) -> None:
+        decisions.append((request_id, approved, source))
+
+    pipeline = VoicePipeline(
+        settings,
+        audio,
+        stt=stt,
+        tts=tts,
+        on_event=_on_event,
+        on_confirm_decision=_on_confirm,
+        clock=lambda: now[0],
+    )
+    await pipeline.start()
+    try:
+        await pipeline.enter_confirmation("req-d", "Delete notes?", destructive=True)
+        assert pipeline.state == VoiceState.AWAITING_CONFIRMATION
+        assert len(tts.synthesized) == 1
+
+        # 1st ambiguous utterance -> re-prompts via event + TTS.
+        _feed_utterance(pipeline)
+        await asyncio.sleep(0.05)
+        reprompts = [p for e, p in events if e == "confirm_reprompt"]
+        assert len(reprompts) == 1
+        assert "yes confirm" in reprompts[0]["prompt"].lower()
+        assert len(tts.synthesized) == 2
+        assert decisions == []
+        assert pipeline.state == VoiceState.AWAITING_CONFIRMATION
+
+        # 2nd ambiguous utterance within cooldown -> throttled (no extra TTS/event).
+        now[0] += 0.5
+        _feed_utterance(pipeline)
+        await asyncio.sleep(0.05)
+        assert sum(1 for e, _ in events if e == "confirm_reprompt") == 1
+        assert len(tts.synthesized) == 2
+
+        # 3rd ambiguous utterance after cooldown -> 2nd (final) re-prompt.
+        now[0] += 3.0
+        _feed_utterance(pipeline)
+        await asyncio.sleep(0.05)
+        assert sum(1 for e, _ in events if e == "confirm_reprompt") == 2
+        assert len(tts.synthesized) == 3
+
+        # 4th ambiguous utterance even after cooldown -> capped at 2 re-prompts.
+        now[0] += 10.0
+        _feed_utterance(pipeline)
+        await asyncio.sleep(0.05)
+        assert sum(1 for e, _ in events if e == "confirm_reprompt") == 2
+        assert len(tts.synthesized) == 3
+
+        # Clear destructive confirmation resolves cleanly.
+        _feed_utterance(pipeline)
+        await asyncio.sleep(0.05)
+        assert decisions == [("req-d", True, "voice")]
+        assert pipeline.state == VoiceState.IDLE
+    finally:
+        await pipeline.stop()
+
+
+async def test_enter_confirmation_barge_in_preserves_buffered_speech() -> None:
+    settings = Settings()
+    settings.voice.barge_in_min_speech_ms = 200
+    audio = _FakeAudioIO(aec_active=True)
+    stt = _FakeSTT(["yes confirm"])
+    tts = _FakeTTS(fail_on_stop=True)
+    decisions: list[tuple[str, bool, str]] = []
+
+    pipeline = VoicePipeline(
+        settings,
+        audio,
+        stt=stt,
+        tts=tts,
+        on_confirm_decision=lambda req_id, ok, src: decisions.append((req_id, ok, src)),
+    )
+    await pipeline.start()
+    try:
+        confirm_task = asyncio.create_task(
+            pipeline.enter_confirmation("req-b", "Delete file?", destructive=True)
+        )
+        while not tts.started_event.is_set():
+            await asyncio.sleep(0.005)
+        assert pipeline.state == VoiceState.SPEAKING
+
+        # Barge in with 200ms sustained speech while the confirmation prompt is speaking.
+        pipeline.handle_audio_frame(_make_frame(100, 0.1), rms=0.1)
+        pipeline.handle_audio_frame(_make_frame(100, 0.1), rms=0.1)
+        assert pipeline.state == VoiceState.AWAITING_CONFIRMATION
+        assert pipeline._segmenter._in_speech is True
+
+        # Let enter_confirmation unwind; it must NOT reset _segmenter and drop barge-in frames.
+        await confirm_task
+        assert pipeline.state == VoiceState.AWAITING_CONFIRMATION
+        assert pipeline._segmenter._in_speech is True
+
+        # Trailing silence finishes the utterance and passes full buffered speech to STT.
+        for _ in range(40):
+            pipeline.handle_audio_frame(_make_frame(20, 0.001), rms=0.001)
+        await asyncio.sleep(0.05)
+        assert len(stt.calls) == 1
+        assert stt.calls[0][0] >= int(CAPTURE_SAMPLE_RATE * 0.2)
+        assert decisions == [("req-b", True, "voice")]
+    finally:
+        await pipeline.stop()
+
+
+async def test_cross_thread_followup_cancellation_uses_call_soon_threadsafe() -> None:
+    settings = Settings()
+    settings.voice.followup_seconds = 10.0
+    audio = _FakeAudioIO(aec_active=True)
+    loop = asyncio.get_running_loop()
+    now = [10.0]
+    call_soon_calls: list[Any] = []
+    orig_call_soon_threadsafe = loop.call_soon_threadsafe
+
+    def _spy(callback: Any, *args: Any, **kwargs: Any) -> Any:
+        call_soon_calls.append(callback)
+        return orig_call_soon_threadsafe(callback, *args, **kwargs)
+
+    loop.call_soon_threadsafe = _spy  # type: ignore[method-assign]
+    pipeline = VoicePipeline(settings, audio, stt=None, tts=None, clock=lambda: now[0])
+    try:
+        await pipeline.start()
+        pipeline.trigger_listen()
+        await asyncio.sleep(0)
+        task1 = pipeline._followup_task
+        assert task1 is not None and not task1.done()
+
+        errors: list[BaseException] = []
+
+        def _expire_from_worker() -> None:
+            try:
+                now[0] = 25.0
+                pipeline.handle_audio_frame(_make_frame(20, 0.001), rms=0.001)
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+
+        t1 = threading.Thread(target=_expire_from_worker)
+        t1.start()
+        t1.join(timeout=2.0)
+        await asyncio.sleep(0.02)
+        assert errors == []
+        # _watch_followup_timeout catches CancelledError and returns, so done() completes early
+        # (well before the 10s timeout) and proves call_soon_threadsafe(task.cancel) fired.
+        assert task1.done()
+        assert pipeline.state == VoiceState.IDLE
+        assert any(cb == task1.cancel for cb in call_soon_calls)
+
+        # Also verify cross-thread set_enabled(False) cancels _followup_task safely.
+        pipeline.trigger_listen()
+        await asyncio.sleep(0)
+        task2 = pipeline._followup_task
+        assert task2 is not None and not task2.done()
+
+        t2 = threading.Thread(target=lambda: pipeline.set_enabled(False))
+        t2.start()
+        t2.join(timeout=2.0)
+        await asyncio.sleep(0.02)
+        assert task2.done()
+        assert pipeline.state == VoiceState.STOPPED
+        assert any(cb == task2.cancel for cb in call_soon_calls)
+    finally:
+        loop.call_soon_threadsafe = orig_call_soon_threadsafe  # type: ignore[method-assign]
+        await pipeline.stop()
+
+
+async def test_interrupt_does_not_resurrect_stopped_or_disabled_pipeline() -> None:
+    settings = Settings()
+    settings.voice.barge_in_min_speech_ms = 200
+    audio = _FakeAudioIO(aec_active=True)
+
+    pipeline_ref: dict[str, VoicePipeline] = {}
+
+    def _disable_on_level(event_type: str, _payload: dict[str, Any]) -> None:
+        if event_type == "audio_level":
+            p = pipeline_ref["p"]
+            if p._state == VoiceState.SPEAKING and p._barge_in_speech_ms == 0.0:
+                p.set_enabled(False)
+
+    # First check direct interrupt() while STOPPED / disabled returns False.
+    pipeline = VoicePipeline(settings, audio, stt=None, tts=None)
+    assert pipeline.interrupt(VoiceState.LISTENING) is False
+    assert pipeline.state == VoiceState.STOPPED
+
+    await pipeline.start()
+    pipeline.set_enabled(False)
+    assert pipeline.interrupt(VoiceState.LISTENING) is False
+    assert pipeline.state == VoiceState.STOPPED
+    await pipeline.stop()
+
+    # Now hit the exact lock-release race window in handle_audio_frame() via audio_level callback.
+    race_pipeline = VoicePipeline(
+        settings,
+        audio,
+        stt=None,
+        tts=None,
+        on_event=_disable_on_level,
+        clock=lambda: 100.0,
+    )
+    pipeline_ref["p"] = race_pipeline
+    await race_pipeline.start()
+    try:
+        race_pipeline._set_state(VoiceState.SPEAKING)
+        # Allow first frame (100ms) without disabling by priming _last_level_emit.
+        race_pipeline._last_level_emit = 100.0
+        race_pipeline.handle_audio_frame(_make_frame(100, 0.1), rms=0.1)
+        assert race_pipeline.state == VoiceState.SPEAKING
+
+        # On the 2nd 100ms frame, audio_level emits after lock release and disables pipeline
+        # right before handle_audio_frame calls self.interrupt(VoiceState.LISTENING).
+        race_pipeline._last_level_emit = 0.0
+        race_pipeline.handle_audio_frame(_make_frame(100, 0.1), rms=0.1)
+        assert race_pipeline.enabled is False
+        assert race_pipeline.state == VoiceState.STOPPED
+        assert race_pipeline._segmenter._in_speech is False
+    finally:
+        await race_pipeline.stop()
+
+
+async def test_cli_voice_pipeline_waits_for_first_delta_and_cancels_promptly() -> None:
+    from alfred.cli import _build_voice_pipeline
+
+    class _FakeAgent:
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+            self.allow_first = asyncio.Event()
+            self.allow_second = asyncio.Event()
+            self.cancelled = False
+
+        def cancel(self) -> None:
+            self.cancelled = True
+            self.allow_first.set()
+            self.allow_second.set()
+
+        async def run_turn(
+            self,
+            _text: str,
+            *,
+            input_source: str = "text",
+            on_delta: Any = None,
+        ) -> str:
+            assert input_source == "voice"
+            self.started.set()
+            await self.allow_first.wait()
+            if self.cancelled:
+                return ""
+            on_delta("   ")
+            on_delta("Hello.")
+            await self.allow_second.wait()
+            if self.cancelled:
+                return "Hello."
+            on_delta(" More text.")
+            return "Hello. More text."
+
+    settings = Settings()
+    audio = _FakeAudioIO(aec_active=True)
+    tts = _FakeTTS()
+    agent = _FakeAgent()
+    pipeline = _build_voice_pipeline(settings, agent, audio_io=audio, stt=None, tts=tts)
+    await pipeline.start()
+    try:
+        pipeline._set_state(VoiceState.THINKING)
+        turn_task = asyncio.create_task(pipeline.on_utterance("Hi Alfred"))
+        await asyncio.wait_for(agent.started.wait(), timeout=1.0)
+        # Before first non-empty delta, pipeline must remain THINKING (not SPEAKING).
+        assert pipeline.state == VoiceState.THINKING
+
+        # Release first delta: whitespace ignored, "Hello." transitions to SPEAKING.
+        agent.allow_first.set()
+        for _ in range(40):
+            if pipeline.state == VoiceState.SPEAKING:
+                break
+            await asyncio.sleep(0.005)
+        assert pipeline.state == VoiceState.SPEAKING
+
+        # Interrupt while blocked waiting for second delta cancels agent and unblocks promptly.
+        assert pipeline.interrupt(VoiceState.LISTENING) is True
+        await asyncio.wait_for(turn_task, timeout=1.0)
+        assert agent.cancelled is True
+        assert pipeline.state == VoiceState.LISTENING
+    finally:
+        await pipeline.stop()
+
