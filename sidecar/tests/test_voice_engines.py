@@ -293,6 +293,25 @@ def test_stream_resampler_is_continuous_across_chunk_boundaries() -> None:
     assert joined44.shape == full44.shape
     assert np.allclose(joined44, full44, atol=1e-6)
 
+    # Tiny chunks (1 sample at a time) must retain boundary sample and never yield negative _pos.
+    tiny_src = np.linspace(-0.5, 0.5, 128, dtype=np.float32)
+    full_up = StreamResampler(16000, 24000).process(tiny_src)
+    rs_up = StreamResampler(16000, 24000)
+    parts_up = []
+    for sample in tiny_src:
+        parts_up.append(rs_up.process(np.array([sample], dtype=np.float32)))
+        assert rs_up._pos >= 0.0
+    assert np.allclose(np.concatenate(parts_up), full_up, atol=1e-6)
+
+    # Explicit case: buf.size == 1 and 0 < _pos < 1 retains buf[-1] and keeps _pos unchanged.
+    rs_edge = StreamResampler(16000, 24000)
+    rs_edge._pos = 0.75
+    assert rs_edge.process(np.array([0.2], dtype=np.float32)).size == 0
+    assert rs_edge._pos == pytest.approx(0.75)
+    assert np.allclose(rs_edge._interp_buf, np.array([0.2], dtype=np.float32))
+    out_edge = rs_edge.process(np.array([0.6], dtype=np.float32))
+    assert np.allclose(out_edge[:1], np.array([0.5], dtype=np.float32), atol=1e-6)
+
 
 def test_sentence_buffer_respects_abbreviations_before_closing_punctuation() -> None:
     buf = SentenceBuffer()
@@ -449,3 +468,64 @@ def test_av_audio_engine_io_sync_completion_in_schedule_does_not_leak_or_deadloc
     io = _make_fake_av_audio_engine_io(ImmediateCompletePlayer())
     io.play_pcm(np.ones(240, dtype=np.float32), 24000)
     assert io.is_playing() is False
+
+
+def test_av_audio_engine_io_stop_capture_waits_for_in_flight_play_pcm() -> None:
+    entered_schedule = threading.Event()
+    allow_schedule_return = threading.Event()
+    events: list[str] = []
+    running = {"value": True}
+
+    class FakeEngine:
+        def isRunning(self) -> bool:
+            return running["value"]
+
+        def stop(self) -> None:
+            running["value"] = False
+            events.append("engine_stop")
+
+    class SlowSchedulePlayer:
+        def __init__(self) -> None:
+            self._playing = False
+
+        def isPlaying(self) -> bool:
+            return self._playing
+
+        def play(self) -> None:
+            self._playing = True
+            events.append("play")
+
+        def stop(self) -> None:
+            self._playing = False
+
+        def scheduleBuffer_completionCallbackType_completionHandler_(self, _buf, _ctype, _cb) -> None:
+            events.append("schedule_enter")
+            entered_schedule.set()
+            assert allow_schedule_return.wait(timeout=2.0)
+            events.append("schedule_exit")
+
+    io = _make_fake_av_audio_engine_io(SlowSchedulePlayer())
+    io._engine = FakeEngine()
+    io._input_node = types.SimpleNamespace(removeTapOnBus_=lambda _bus: events.append("remove_tap"))
+    io._tap_installed = True
+
+    play_thread = threading.Thread(
+        target=lambda: io.play_pcm(np.ones(240, dtype=np.float32), 24000)
+    )
+    play_thread.start()
+    assert entered_schedule.wait(timeout=2.0)
+
+    stop_cap_thread = threading.Thread(target=io.stop_capture)
+    stop_cap_thread.start()
+    stop_cap_thread.join(timeout=0.05)
+    assert stop_cap_thread.is_alive()
+
+    allow_schedule_return.set()
+    play_thread.join(timeout=2.0)
+    stop_cap_thread.join(timeout=2.0)
+    assert not play_thread.is_alive()
+    assert not stop_cap_thread.is_alive()
+    # stop_capture ran only after schedule completed and saw _pending_buffers == 1, so engine stayed running.
+    assert events == ["play", "schedule_enter", "schedule_exit", "remove_tap"]
+    assert running["value"] is True
+    assert io.is_playing() is True

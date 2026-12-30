@@ -112,8 +112,9 @@ class StreamResampler:
         buf = np.concatenate((self._interp_buf, filtered)) if self._interp_buf.size else filtered
         max_idx = float(buf.size - 1)
         if self._pos > max_idx:
-            self._interp_buf = np.zeros(0, dtype=np.float32)
-            self._pos -= float(buf.size)
+            drop = min(buf.size, int(np.floor(self._pos)))
+            self._interp_buf = buf[drop:].copy() if drop < buf.size else np.zeros(0, dtype=np.float32)
+            self._pos -= float(drop)
             return np.zeros(0, dtype=np.float32)
 
         count = int(np.floor((max_idx - self._pos) / self._step)) + 1
@@ -291,13 +292,14 @@ class AVAudioEngineIO:
                 raise
 
     def stop_capture(self) -> None:
-        with self._lock:
-            if self._tap_installed:
-                self._input_node.removeTapOnBus_(0)
-                self._tap_installed = False
-            self._on_frame = None
-            if self._pending_buffers == 0 and self._engine.isRunning():
-                self._engine.stop()
+        with self._player_lock:
+            with self._lock:
+                if self._tap_installed:
+                    self._input_node.removeTapOnBus_(0)
+                    self._tap_installed = False
+                self._on_frame = None
+                if self._pending_buffers == 0 and self._engine.isRunning():
+                    self._engine.stop()
 
     def play_pcm(self, pcm_f32: np.ndarray, sample_rate: int) -> None:
         mono = to_mono_f32(pcm_f32)
