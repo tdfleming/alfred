@@ -1,16 +1,19 @@
-"""Standalone CLI runner for Alfred (Stage 1: Brain & Memory)."""
+"""Standalone CLI runner for Alfred (Stage 1/2: Brain, Memory & Voice)."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import sys
+import threading
+from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 from alfred.brain.agent import VALID_EFFORT_MODES, Agent
 from alfred.brain.client import SplashClient
 from alfred.brain.memory import MemoryStore
-from alfred.config import load_settings
+from alfred.config import Settings, load_settings
 
 
 def _print_help() -> None:
@@ -19,6 +22,7 @@ def _print_help() -> None:
     print("  /memories                      List persistent memories")
     print("  /remember <fact>               Save a persistent memory")
     print("  /forget <id>                   Delete a memory by ID")
+    print("  /listen                        Run microphone diagnostic or trigger voice listen")
     print("  /status                        Check Splash server health")
     print("  /quit                          Exit Alfred CLI")
 
@@ -36,6 +40,8 @@ def _handle_slash_command(line: str, agent: Agent, memory: MemoryStore) -> str |
         return None
     if cmd == "/status":
         return "status"
+    if cmd == "/listen":
+        return "listen"
     if cmd == "/effort":
         if not arg:
             print(f"Current effort mode: {agent.effort_mode}")
@@ -74,6 +80,130 @@ def _handle_slash_command(line: str, agent: Agent, memory: MemoryStore) -> str |
     return None
 
 
+async def _iter_delta_queue(queue: asyncio.Queue[str | None]) -> AsyncIterator[str]:
+    while True:
+        item = await queue.get()
+        if item is None:
+            break
+        yield item
+
+
+async def _run_mic_diagnostic(settings: Settings, timeout_seconds: float = 10.0) -> None:
+    """Capture one utterance from the microphone, report AEC/RMS stats, and transcribe."""
+    from alfred.voice.audio_io import CAPTURE_SAMPLE_RATE, create_audio_io
+    from alfred.voice.stt import LocalSTT, SpeechSegmenter
+
+    audio_io = create_audio_io()
+    aec_label = "hardware AEC active" if audio_io.aec_active else "fallback (no hardware AEC)"
+    print(f"Mic diagnostic: {aec_label}. Speak now (timeout {timeout_seconds:.0f}s)...")
+
+    segmenter = SpeechSegmenter(sample_rate=CAPTURE_SAMPLE_RATE)
+    loop = asyncio.get_running_loop()
+    done = asyncio.Event()
+    result_holder: dict[str, Any] = {"utterance": None, "peak_rms": 0.0}
+    lock = threading.Lock()
+
+    def _on_frame(frame: Any, rms: float) -> None:
+        with lock:
+            if rms > result_holder["peak_rms"]:
+                result_holder["peak_rms"] = float(rms)
+            if result_holder["utterance"] is not None:
+                return
+            utt = segmenter.push(frame, rms=rms)
+            if utt is not None:
+                result_holder["utterance"] = utt
+                loop.call_soon_threadsafe(done.set)
+
+    audio_io.start_capture(_on_frame)
+    try:
+        try:
+            await asyncio.wait_for(done.wait(), timeout=timeout_seconds)
+        except asyncio.TimeoutError:
+            with lock:
+                flushed = segmenter.flush()
+                if result_holder["utterance"] is None and flushed is not None:
+                    result_holder["utterance"] = flushed
+    finally:
+        audio_io.stop_capture()
+
+    utterance = result_holder["utterance"]
+    peak_rms = result_holder["peak_rms"]
+    if utterance is None:
+        print(f"No speech detected (peak RMS={peak_rms:.4f}).")
+        return
+
+    duration_s = utterance.size / float(CAPTURE_SAMPLE_RATE)
+    print(f"Captured {duration_s:.2f}s of audio (peak RMS={peak_rms:.4f}). Transcribing...")
+    stt = LocalSTT(settings.voice.stt_model)
+    transcript = await asyncio.to_thread(stt.transcribe, utterance, CAPTURE_SAMPLE_RATE)
+    print(f"Transcript: {transcript or '(empty)'}")
+
+
+def _build_voice_pipeline(settings: Settings, agent: Agent) -> Any:
+    """Construct and wire a hands-free VoicePipeline for the CLI."""
+    from alfred.voice.audio_io import create_audio_io
+    from alfred.voice.pipeline import VoicePipeline
+    from alfred.voice.stt import LocalSTT
+    from alfred.voice.tts import LocalTTS
+
+    audio_io = create_audio_io()
+    stt = LocalSTT(settings.voice.stt_model)
+    tts = LocalTTS(
+        voice=settings.voice.tts_voice,
+        fallback_voice=settings.voice.tts_fallback_voice,
+    )
+
+    pipeline_ref: dict[str, VoicePipeline] = {}
+
+    async def _on_utterance(text: str) -> None:
+        pipeline = pipeline_ref["pipeline"]
+        print(f"\nvoice> {text}")
+        print("alfred> ", end="", flush=True)
+        delta_queue: asyncio.Queue[str | None] = asyncio.Queue()
+        turn_done = False
+
+        speak_task = asyncio.create_task(pipeline.speak_stream(_iter_delta_queue(delta_queue)))
+
+        def _cancel_agent_if_interrupted(_task: asyncio.Task[None]) -> None:
+            if not turn_done:
+                agent.cancel()
+
+        speak_task.add_done_callback(_cancel_agent_if_interrupted)
+
+        def _on_delta(delta: str) -> None:
+            print(delta, end="", flush=True)
+            if speak_task.done():
+                agent.cancel()
+                return
+            delta_queue.put_nowait(delta)
+
+        try:
+            await agent.run_turn(text, input_source="voice", on_delta=_on_delta)
+        finally:
+            turn_done = True
+            delta_queue.put_nowait(None)
+            try:
+                await speak_task
+            except asyncio.CancelledError:
+                pass
+            print()
+
+    def _on_event(event_type: str, payload: dict[str, Any]) -> None:
+        if event_type == "error":
+            print(f"\n[voice error: {payload.get('source')}] {payload.get('message')}")
+
+    pipeline = VoicePipeline(
+        settings,
+        audio_io,
+        stt=stt,
+        tts=tts,
+        on_utterance=_on_utterance,
+        on_event=_on_event,
+    )
+    pipeline_ref["pipeline"] = pipeline
+    return pipeline
+
+
 async def _run_cli(args: argparse.Namespace) -> int:
     settings = load_settings(Path(args.config) if args.config else None)
     if args.effort:
@@ -82,6 +212,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
     memory = MemoryStore(settings.db_path)
     client = SplashClient(settings)
     agent = Agent(client=client, memory=memory, settings=settings, registry=None)
+    pipeline: Any | None = None
 
     try:
         if args.once:
@@ -105,6 +236,16 @@ async def _run_cli(args: argparse.Namespace) -> int:
                 f"Alfred CLI ready | Splash: offline ({status.error or 'unreachable'}) "
                 f"| effort={agent.effort_mode}"
             )
+
+        if args.voice:
+            pipeline = _build_voice_pipeline(settings, agent)
+            await pipeline.start()
+            aec_badge = "AEC=on" if pipeline.audio_io.aec_active else "AEC=off"
+            print(
+                f"Voice enabled | wake='{settings.voice.wake_word}' | {aec_badge} "
+                "| /listen to trigger manually"
+            )
+
         print("Type a message or /help for commands.")
 
         while True:
@@ -125,6 +266,12 @@ async def _run_cli(args: argparse.Namespace) -> int:
                 if action == "status":
                     health = await client.check_health()
                     print(health.model_dump())
+                elif action == "listen":
+                    if pipeline is not None:
+                        pipeline.trigger_listen()
+                        print("Listening... speak now.")
+                    else:
+                        await _run_mic_diagnostic(settings)
                 continue
 
             print("alfred> ", end="", flush=True)
@@ -135,6 +282,8 @@ async def _run_cli(args: argparse.Namespace) -> int:
             )
             print()
     finally:
+        if pipeline is not None:
+            await pipeline.stop()
         await client.aclose()
 
     return 0
@@ -151,6 +300,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Override reasoning effort mode",
     )
     parser.add_argument("--once", type=str, default=None, help="Run a single turn and exit")
+    parser.add_argument(
+        "--voice",
+        action="store_true",
+        help="Enable hands-free voice loop (wake word, STT, TTS, barge-in)",
+    )
     parsed = parser.parse_args(argv)
     return asyncio.run(_run_cli(parsed))
 
