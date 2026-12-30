@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -219,6 +222,145 @@ async def test_confirmation_manager_atomic_first_writer_wins_and_timeout() -> No
     failing_mgr = ConfirmationManager(timeout_seconds=1.0, on_request=failing_cb)
     assert await failing_mgr.request("t3", "Task 3", {}) == (False, "error")
     assert failing_mgr.cancel_all() == 0
+
+
+@pytest.mark.asyncio
+async def test_confirmation_manager_cross_thread_resolve_race_and_async_callback() -> None:
+    """Cross-thread resolve/cancel_all agree with request() and deliver async on_resolved."""
+    resolved: dict[str, list[tuple[bool, str]]] = {}
+
+    async def on_resolved(req_id: str, approved: bool, source: str) -> None:
+        resolved.setdefault(req_id, []).append((approved, source))
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+
+        # 1. Cross-thread resolve delivers async on_resolved on target loop
+        seen: list[ConfirmRequest] = []
+        mgr = ConfirmationManager(
+            timeout_seconds=0.5,
+            on_request=lambda req: seen.append(req),
+            on_resolved=on_resolved,
+        )
+        req_task = asyncio.create_task(mgr.request("tool", "cross-thread resolve", {}))
+        await asyncio.sleep(0.02)
+        req_id = seen[0].request_id
+        outcome: list[bool] = []
+        thread = threading.Thread(target=lambda: outcome.append(mgr.resolve(req_id, True, "voice")))
+        thread.start()
+        thread.join(timeout=1.0)
+        assert outcome == [True]
+        assert await req_task == (True, "voice")
+        await asyncio.sleep(0.02)
+        assert resolved[req_id] == [(True, "voice")]
+
+        # 2. Cross-thread cancel_all delivers async on_resolved on target loop
+        seen.clear()
+        cancel_task = asyncio.create_task(mgr.request("tool", "cross-thread cancel", {}))
+        await asyncio.sleep(0.02)
+        cancel_id = seen[0].request_id
+        cancel_counts: list[int] = []
+        cancel_thread = threading.Thread(target=lambda: cancel_counts.append(mgr.cancel_all()))
+        cancel_thread.start()
+        cancel_thread.join(timeout=1.0)
+        assert cancel_counts == [1]
+        assert await cancel_task == (False, "cancelled")
+        await asyncio.sleep(0.02)
+        assert resolved[cancel_id] == [(False, "cancelled")]
+
+        # 3. Cross-thread resolve racing right at timeout deadline always agrees atomically
+        race_mgr = ConfirmationManager(timeout_seconds=0.02, on_resolved=on_resolved)
+        for i in range(40):
+            race_id = f"race-{i}"
+            race_task = asyncio.create_task(
+                race_mgr.request("tool", "deadline race", {}, request_id=race_id)
+            )
+            race_won: list[bool] = []
+
+            def _resolve_at_deadline(rid: str = race_id, bucket: list[bool] = race_won) -> None:
+                time.sleep(0.019 + (i % 4) * 0.0005)
+                bucket.append(race_mgr.resolve(rid, True, "voice"))
+
+            t = threading.Thread(target=_resolve_at_deadline)
+            t.start()
+            req_result = await race_task
+            t.join(timeout=1.0)
+            await asyncio.sleep(0.005)
+
+            assert len(resolved[race_id]) == 1
+            notified = resolved[race_id][0]
+            assert req_result == notified
+            assert race_won == [notified == (True, "voice")]
+
+    unawaited = [w for w in caught if "was never awaited" in str(w.message)]
+    assert unawaited == []
+
+
+@pytest.mark.asyncio
+async def test_confirmation_manager_cancel_during_async_on_request_cleans_pending() -> None:
+    """Cancelling request() while awaiting async on_request pops pending and notifies once."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    resolved_events: list[tuple[str, bool, str]] = []
+
+    async def on_request(_req: ConfirmRequest) -> None:
+        entered.set()
+        await release.wait()
+
+    async def on_resolved(req_id: str, approved: bool, source: str) -> None:
+        resolved_events.append((req_id, approved, source))
+
+    mgr = ConfirmationManager(
+        timeout_seconds=1.0,
+        on_request=on_request,
+        on_resolved=on_resolved,
+    )
+    task = asyncio.create_task(
+        mgr.request("delete_file", "Delete item", {}, request_id="cancel-in-cb")
+    )
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    await asyncio.sleep(0.02)
+    assert mgr.cancel_all() == 0
+    assert resolved_events == [("cancel-in-cb", False, "cancelled")]
+
+
+def test_confirmation_manager_closed_loop_resolve_and_cancel_are_clean() -> None:
+    """Resolving or cancelling after the target loop closes does not raise or leak coroutines."""
+    from alfred.tools.safety import _PendingEntry
+
+    resolved_events: list[tuple[str, bool, str]] = []
+
+    async def on_resolved(req_id: str, approved: bool, source: str) -> None:
+        resolved_events.append((req_id, approved, source))
+
+    mgr = ConfirmationManager(timeout_seconds=5.0, on_resolved=on_resolved)
+
+    closed_loop = asyncio.new_event_loop()
+    f1 = closed_loop.create_future()
+    f2 = closed_loop.create_future()
+    req1 = ConfirmRequest(
+        request_id="closed-r1", tool_name="t1", summary="s1", expires_at=9999999999.0
+    )
+    req2 = ConfirmRequest(
+        request_id="closed-r2", tool_name="t2", summary="s2", expires_at=9999999999.0
+    )
+    with mgr._lock:
+        mgr._pending["closed-r1"] = _PendingEntry(future=f1, request=req1)
+        mgr._pending["closed-r2"] = _PendingEntry(future=f2, request=req2)
+    closed_loop.close()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        assert mgr.resolve("closed-r1", True, "ui_click") is True
+        assert mgr.cancel_all() == 1
+
+    unawaited = [w for w in caught if "was never awaited" in str(w.message)]
+    assert unawaited == []
+    assert resolved_events == []
 
 
 @pytest.mark.asyncio

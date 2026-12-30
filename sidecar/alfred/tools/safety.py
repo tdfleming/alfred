@@ -357,6 +357,13 @@ ConfirmRequestCallback = Callable[[ConfirmRequest], Awaitable[None] | None]
 ConfirmResolvedCallback = Callable[[str, bool, str], Awaitable[None] | None]
 
 
+@dataclass
+class _PendingEntry:
+    future: asyncio.Future[tuple[bool, str]]
+    request: ConfirmRequest
+    decision: tuple[bool, str] | None = None
+
+
 class ConfirmationManager:
     """Atomic first-writer-wins confirmation gate with timeout and bulk cancellation."""
 
@@ -370,12 +377,41 @@ class ConfirmationManager:
         self.on_request = on_request
         self.on_resolved = on_resolved
         self._lock = threading.Lock()
-        self._pending: dict[
-            str, tuple[asyncio.Future[tuple[bool, str]], ConfirmRequest]
-        ] = {}
+        self._pending: dict[str, _PendingEntry] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
 
-    def _notify_resolved(self, request_id: str, approved: bool, source: str) -> None:
+    def _track_task(self, task: asyncio.Task[Any]) -> None:
+        with self._lock:
+            self._background_tasks.add(task)
+
+        def _discard(done: asyncio.Task[Any]) -> None:
+            with self._lock:
+                self._background_tasks.discard(done)
+
+        task.add_done_callback(_discard)
+
+    def _claim_or_read(
+        self,
+        entry: _PendingEntry,
+        approved: bool,
+        source: str,
+    ) -> tuple[bool, tuple[bool, str]]:
+        """Atomically record decision and pop entry, or return the already-recorded winner."""
+        with self._lock:
+            if entry.decision is None:
+                decision = (bool(approved), source)
+                entry.decision = decision
+                self._pending.pop(entry.request.request_id, None)
+                return True, decision
+            return False, entry.decision
+
+    def _notify_resolved(
+        self,
+        request_id: str,
+        approved: bool,
+        source: str,
+        target_loop: asyncio.AbstractEventLoop | None = None,
+    ) -> None:
         if self.on_resolved is None:
             return
         try:
@@ -383,14 +419,38 @@ class ConfirmationManager:
         except Exception:
             logger.exception("on_resolved callback failed for %s", request_id)
             return
-        if inspect.isawaitable(result):
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
+        if not inspect.isawaitable(result):
+            return
+
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+
+        if running_loop is not None and (target_loop is None or running_loop is target_loop):
+            task = running_loop.create_task(self._await_callback(result, request_id))
+            self._track_task(task)
+            return
+
+        loop = target_loop or running_loop
+        if loop is None or loop.is_closed():
+            if inspect.iscoroutine(result):
+                result.close()
+            return
+
+        def _schedule() -> None:
+            if loop.is_closed():
+                if inspect.iscoroutine(result):
+                    result.close()
                 return
             task = loop.create_task(self._await_callback(result, request_id))
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
+            self._track_task(task)
+
+        try:
+            loop.call_soon_threadsafe(_schedule)
+        except RuntimeError:
+            if inspect.iscoroutine(result):
+                result.close()
 
     @staticmethod
     async def _await_callback(coro: Awaitable[Any], request_id: str) -> None:
@@ -405,6 +465,30 @@ class ConfirmationManager:
     ) -> None:
         if not future.done():
             future.set_result(value)
+
+    @staticmethod
+    def _resolve_future_on_loop(
+        target_loop: asyncio.AbstractEventLoop,
+        future: asyncio.Future[tuple[bool, str]],
+        decision: tuple[bool, str],
+    ) -> None:
+        if target_loop.is_closed():
+            return
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+
+        if running_loop is target_loop:
+            ConfirmationManager._set_future_result(future, decision)
+        else:
+            try:
+                target_loop.call_soon_threadsafe(
+                    ConfirmationManager._set_future_result, future, decision
+                )
+            except RuntimeError:
+                # Target event loop closed between is_closed() check and scheduling.
+                pass
 
     async def request(
         self,
@@ -427,100 +511,90 @@ class ConfirmationManager:
             destructive=bool(destructive),
             expires_at=time.time() + self.timeout_seconds,
         )
+        entry = _PendingEntry(future=future, request=req)
 
         with self._lock:
             if req_id in self._pending:
                 raise ValueError(f"Confirmation request ID already pending: {req_id}")
-            self._pending[req_id] = (future, req)
+            self._pending[req_id] = entry
 
         if self.on_request is not None:
             try:
                 cb_result = self.on_request(req)
                 if inspect.isawaitable(cb_result):
                     await cb_result
+            except asyncio.CancelledError:
+                won, _ = self._claim_or_read(entry, False, "cancelled")
+                if won:
+                    if not entry.future.done():
+                        entry.future.cancel()
+                    self._notify_resolved(req_id, False, "cancelled", loop)
+                raise
             except Exception:
                 logger.exception("on_request callback failed for %s", req_id)
-                with self._lock:
-                    removed = self._pending.pop(req_id, None)
-                if removed is not None:
-                    if not future.done():
-                        future.cancel()
-                    self._notify_resolved(req_id, False, "error")
+                won, final_decision = self._claim_or_read(entry, False, "error")
+                if won:
+                    if not entry.future.done():
+                        entry.future.cancel()
+                    self._notify_resolved(req_id, False, "error", loop)
                     return False, "error"
-                if future.done() and not future.cancelled():
-                    return future.result()
-                return False, "error"
+                return final_decision
 
         try:
-            approved, source = await asyncio.wait_for(future, timeout=self.timeout_seconds)
+            # Shield entry.future so wait_for timeout/cancellation never completes it
+            # out from under self._lock; only the single winning claim resolves state.
+            approved, source = await asyncio.wait_for(
+                asyncio.shield(entry.future), timeout=self.timeout_seconds
+            )
             return approved, source
         except asyncio.TimeoutError:
-            with self._lock:
-                removed = self._pending.pop(req_id, None)
-            if removed is not None:
-                if not future.done():
-                    future.cancel()
-                self._notify_resolved(req_id, False, "timeout")
-                return False, "timeout"
-            if future.done() and not future.cancelled():
-                return future.result()
-            return False, "timeout"
+            won, final_decision = self._claim_or_read(entry, False, "timeout")
+            if won:
+                if not entry.future.done():
+                    entry.future.cancel()
+                self._notify_resolved(req_id, False, "timeout", loop)
+            return final_decision
         except asyncio.CancelledError:
-            with self._lock:
-                removed = self._pending.pop(req_id, None)
-            if removed is not None:
-                if not future.done():
-                    future.cancel()
-                self._notify_resolved(req_id, False, "cancelled")
+            won, _ = self._claim_or_read(entry, False, "cancelled")
+            if won:
+                if not entry.future.done():
+                    entry.future.cancel()
+                self._notify_resolved(req_id, False, "cancelled", loop)
             raise
 
     def resolve(self, request_id: str, approved: bool, source: str = "ui_click") -> bool:
         """Atomically resolve a pending confirmation; return True only for the first writer."""
         with self._lock:
-            entry = self._pending.pop(request_id, None)
-        if entry is None:
-            return False
-        future, _req = entry
-        if future.done():
-            return False
+            entry = self._pending.get(request_id)
+            if entry is None or entry.decision is not None:
+                return False
+            decision = (bool(approved), source)
+            entry.decision = decision
+            self._pending.pop(request_id, None)
 
-        decision = (bool(approved), source)
-        target_loop = future.get_loop()
-        try:
-            running_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            running_loop = None
-
-        if running_loop is target_loop:
-            self._set_future_result(future, decision)
-        else:
-            target_loop.call_soon_threadsafe(self._set_future_result, future, decision)
-
-        self._notify_resolved(request_id, decision[0], decision[1])
+        target_loop = entry.future.get_loop()
+        self._resolve_future_on_loop(target_loop, entry.future, decision)
+        self._notify_resolved(request_id, decision[0], decision[1], target_loop)
         return True
 
     def cancel_all(self) -> int:
         """Deny and resolve every pending confirmation request as cancelled."""
         with self._lock:
-            items = list(self._pending.items())
+            items: list[_PendingEntry] = []
+            for entry in self._pending.values():
+                if entry.decision is None:
+                    entry.decision = (False, "cancelled")
+                    items.append(entry)
             self._pending.clear()
 
         cancelled_count = 0
-        for req_id, (future, _req) in items:
-            if future.done():
-                continue
-            target_loop = future.get_loop()
-            try:
-                running_loop = asyncio.get_running_loop()
-            except RuntimeError:
-                running_loop = None
-            if running_loop is target_loop:
-                self._set_future_result(future, (False, "cancelled"))
-            else:
-                target_loop.call_soon_threadsafe(
-                    self._set_future_result, future, (False, "cancelled")
-                )
-            self._notify_resolved(req_id, False, "cancelled")
+        for entry in items:
+            target_loop = entry.future.get_loop()
+            decision = entry.decision or (False, "cancelled")
+            self._resolve_future_on_loop(target_loop, entry.future, decision)
+            self._notify_resolved(
+                entry.request.request_id, decision[0], decision[1], target_loop
+            )
             cancelled_count += 1
         return cancelled_count
 
