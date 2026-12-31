@@ -554,6 +554,7 @@ async def test_cli_voice_pipeline_waits_for_first_delta_and_cancels_promptly() -
             *,
             input_source: str = "text",
             on_delta: Any = None,
+            on_tool_call: Any = None,
         ) -> str:
             assert input_source == "voice"
             self.started.set()

@@ -1,0 +1,79 @@
+"""Loopback-only uvicorn entrypoint for the Alfred sidecar server (alfred-server)."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import secrets
+import sys
+from pathlib import Path
+
+import uvicorn
+
+from alfred.config import load_settings
+from alfred.server.api import create_app
+
+logger = logging.getLogger(__name__)
+
+LOOPBACK_HOST = "127.0.0.1"
+
+
+def validate_loopback_host(host: str) -> str:
+    """Strictly enforce loopback binding to 127.0.0.1."""
+    cleaned = host.strip()
+    if cleaned != LOOPBACK_HOST:
+        raise ValueError(
+            f"Refusing to bind alfred-server to non-loopback host {host!r}; only {LOOPBACK_HOST!r} is allowed."
+        )
+    return LOOPBACK_HOST
+
+
+def resolve_auth_token(env_token: str | None = None) -> str:
+    """Read ALFRED_AUTH_TOKEN or generate an ephemeral token with a warning for dev mode."""
+    token = (env_token if env_token is not None else os.environ.get("ALFRED_AUTH_TOKEN", "")).strip()
+    if token:
+        return token
+    generated = secrets.token_urlsafe(32)
+    logger.warning(
+        "ALFRED_AUTH_TOKEN is unset; generated an ephemeral bearer token for this dev session."
+    )
+    return generated
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Parse arguments and run the Alfred FastAPI sidecar server on 127.0.0.1."""
+    parser = argparse.ArgumentParser(description="Alfred FastAPI sidecar server")
+    parser.add_argument(
+        "--host",
+        type=str,
+        default=LOOPBACK_HOST,
+        help="Bind host (must be strictly 127.0.0.1)",
+    )
+    parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
+    parser.add_argument("--config", type=str, default=None, help="Path to settings.yaml")
+    parser.add_argument(
+        "--no-voice",
+        action="store_true",
+        help="Start server without initializing local voice audio capture",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        host = validate_loopback_host(args.host)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    settings = load_settings(Path(args.config) if args.config else None)
+    auth_token = resolve_auth_token()
+    app = create_app(settings, auth_token=auth_token, start_voice=not args.no_voice)
+
+    config = uvicorn.Config(app, host=host, port=int(args.port), log_level="info")
+    server = uvicorn.Server(config)
+    server.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

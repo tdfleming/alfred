@@ -1,0 +1,725 @@
+"""FastAPI application factory, bearer-auth guards, REST routes, and WebSocket endpoint."""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import logging
+import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any, Literal
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
+
+from alfred.brain.agent import Agent
+from alfred.brain.client import SplashClient, ToolCallRequest
+from alfred.brain.memory import MemoryStore
+from alfred.cli import build_tool_registry
+from alfred.config import Settings
+from alfred.server.ws import EventBus
+from alfred.tools.safety import ConfirmRequest, ConfirmationManager
+from alfred.tools.system import check_macos_permissions
+from alfred.voice.pipeline import VoicePipeline, VoiceState
+
+logger = logging.getLogger(__name__)
+
+
+class ChatRequest(BaseModel):
+    """Request body for POST /api/chat."""
+
+    message: str = Field(..., min_length=1)
+    session_id: str | None = None
+    input_source: Literal["text", "voice"] = "text"
+
+
+class ConfirmBody(BaseModel):
+    """Request body for POST /api/confirm."""
+
+    request_id: str = Field(..., min_length=1)
+    approved: bool
+
+
+class EffortBody(BaseModel):
+    """Request body for POST /api/config/effort."""
+
+    mode: Literal["auto", "low", "high", "xhigh"]
+
+
+class VoiceToggleBody(BaseModel):
+    """Request body for POST /api/voice/toggle."""
+
+    enabled: bool
+
+
+def _verify_token(candidate: str | None, expected: str) -> bool:
+    if not candidate or not expected:
+        return False
+    return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
+
+
+async def _iter_delta_queue(queue: asyncio.Queue[str | None]) -> AsyncIterator[str]:
+    while True:
+        item = await queue.get()
+        if item is None:
+            break
+        yield item
+
+
+def _cancel_task_threadsafe(task: asyncio.Task[Any]) -> None:
+    if task.done():
+        return
+    try:
+        task_loop = task.get_loop()
+    except RuntimeError:
+        return
+    if task_loop.is_closed():
+        return
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+    if running_loop is task_loop:
+        task.cancel()
+        return
+    try:
+        task_loop.call_soon_threadsafe(task.cancel)
+    except RuntimeError:
+        pass
+
+
+def _signal_queue_end(queue: asyncio.Queue[str | None], loop: asyncio.AbstractEventLoop) -> None:
+    if loop.is_closed():
+        return
+    try:
+        if asyncio.get_running_loop() is loop:
+            queue.put_nowait(None)
+            return
+    except RuntimeError:
+        pass
+    try:
+        loop.call_soon_threadsafe(queue.put_nowait, None)
+    except RuntimeError:
+        pass
+
+
+class _ServerRuntime:
+    """Coordinates confirmations, active chat/voice turns, and emergency stop on the server."""
+
+    def __init__(
+        self,
+        *,
+        event_bus: EventBus,
+        agent: Agent,
+        confirm_mgr: ConfirmationManager,
+        voice_pipeline: Any | None = None,
+    ) -> None:
+        self.event_bus = event_bus
+        self.agent = agent
+        self.confirm_mgr = confirm_mgr
+        self.voice_pipeline = voice_pipeline
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._lock = threading.Lock()
+        self._active_confirm_id: str | None = None
+        self._confirm_tasks: dict[str, asyncio.Task[None]] = {}
+        self._active_chat_tasks: set[asyncio.Task[Any]] = set()
+        self._stopped_chat_tasks: set[asyncio.Task[Any]] = set()
+        self._active_voice_turn: dict[str, Any] | None = None
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+        self.event_bus.bind_loop(loop)
+
+    def _track_bg(self, task: asyncio.Task[Any]) -> None:
+        with self._lock:
+            self._bg_tasks.add(task)
+
+        def _discard(done: asyncio.Task[Any]) -> None:
+            with self._lock:
+                self._bg_tasks.discard(done)
+
+        task.add_done_callback(_discard)
+
+    def register_chat_task(self, task: asyncio.Task[Any]) -> None:
+        with self._lock:
+            self._active_chat_tasks.add(task)
+
+    def unregister_chat_task(self, task: asyncio.Task[Any]) -> bool:
+        """Remove task and return True if emergency_stop cancelled it."""
+        with self._lock:
+            self._active_chat_tasks.discard(task)
+            was_stopped = task in self._stopped_chat_tasks
+            self._stopped_chat_tasks.discard(task)
+            return was_stopped
+
+    def consume_stopped_flag(self, task: asyncio.Task[Any]) -> bool:
+        with self._lock:
+            if task in self._stopped_chat_tasks:
+                self._stopped_chat_tasks.discard(task)
+                return True
+            return False
+
+    def _pop_and_cancel_confirm_task(self, request_id: str) -> None:
+        with self._lock:
+            task = self._confirm_tasks.pop(request_id, None)
+        if task is not None:
+            _cancel_task_threadsafe(task)
+
+    def _cancel_all_confirm_tasks(self) -> None:
+        with self._lock:
+            tasks = list(self._confirm_tasks.values())
+            self._confirm_tasks.clear()
+        for task in tasks:
+            _cancel_task_threadsafe(task)
+
+    def cancel_active_voice_turn(self) -> None:
+        with self._lock:
+            state = self._active_voice_turn
+            if state is None or state["done"]:
+                return
+            state["interrupted"] = True
+            queue = state["queue"]
+            loop = state["loop"]
+        self.agent.cancel()
+        if queue is not None and loop is not None:
+            _signal_queue_end(queue, loop)
+
+    async def _enter_voice_confirm(self, request_id: str, speech: str, destructive: bool) -> None:
+        current = asyncio.current_task()
+        try:
+            with self._lock:
+                if self._active_confirm_id != request_id:
+                    return
+                pipeline = self.voice_pipeline
+            if pipeline is None or not pipeline.enabled:
+                return
+            await pipeline.enter_confirmation(request_id, speech, destructive=destructive)
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            logger.exception("Voice confirmation prompt failed for %s", request_id)
+        finally:
+            with self._lock:
+                if self._confirm_tasks.get(request_id) is current:
+                    self._confirm_tasks.pop(request_id, None)
+
+    async def on_confirm_request(self, req: ConfirmRequest) -> None:
+        with self._lock:
+            self._active_confirm_id = req.request_id
+            pipeline = self.voice_pipeline
+            target_loop = self._loop
+
+        await self.event_bus.broadcast("confirm_request", req.model_dump())
+
+        if pipeline is None or not pipeline.enabled:
+            return
+
+        speech = (
+            f"Confirm destructive action: {req.summary}. Say yes confirm or no cancel."
+            if req.destructive
+            else f"Confirm {req.summary}. Say allow or deny."
+        )
+
+        def _spawn() -> None:
+            task = asyncio.create_task(
+                self._enter_voice_confirm(req.request_id, speech, req.destructive)
+            )
+            should_cancel = False
+            with self._lock:
+                if self._active_confirm_id == req.request_id:
+                    self._confirm_tasks[req.request_id] = task
+                else:
+                    should_cancel = True
+            if should_cancel:
+                task.cancel()
+            else:
+                self._track_bg(task)
+
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+
+        if target_loop is not None and not target_loop.is_closed() and running_loop is not target_loop:
+            target_loop.call_soon_threadsafe(_spawn)
+        else:
+            _spawn()
+
+    async def on_confirm_resolved(self, request_id: str, approved: bool, source: str) -> None:
+        with self._lock:
+            if self._active_confirm_id == request_id:
+                self._active_confirm_id = None
+            pipeline = self.voice_pipeline
+
+        self._pop_and_cancel_confirm_task(request_id)
+        if pipeline is not None:
+            try:
+                pipeline.exit_confirmation()
+            except Exception:
+                logger.debug("Ignoring exit_confirmation error during resolution", exc_info=True)
+
+        await self.event_bus.broadcast(
+            "confirm_resolved",
+            {"request_id": request_id, "approved": approved, "source": source},
+        )
+
+    async def handle_voice_utterance(self, text: str) -> None:
+        pipeline = self.voice_pipeline
+        if pipeline is None:
+            return
+        loop = asyncio.get_running_loop()
+        session_id = self.agent.session_id
+
+        turn_state: dict[str, Any] = {
+            "done": False,
+            "interrupted": False,
+            "queue": None,
+            "speak_task": None,
+            "loop": loop,
+        }
+        with self._lock:
+            self._active_voice_turn = turn_state
+
+        def _ensure_speak_started() -> asyncio.Queue[str | None] | None:
+            with self._lock:
+                if turn_state["interrupted"] or turn_state["done"]:
+                    return None
+                queue: asyncio.Queue[str | None] | None = turn_state["queue"]
+                if queue is not None:
+                    return queue
+                queue = asyncio.Queue()
+                turn_state["queue"] = queue
+                speak_task = asyncio.create_task(pipeline.speak_stream(_iter_delta_queue(queue)))
+                turn_state["speak_task"] = speak_task
+
+            def _cancel_agent_if_interrupted(_task: asyncio.Task[None]) -> None:
+                with self._lock:
+                    if turn_state["done"]:
+                        return
+                    turn_state["interrupted"] = True
+                self.agent.cancel()
+
+            speak_task.add_done_callback(_cancel_agent_if_interrupted)
+            return queue
+
+        async def _on_delta(delta: str) -> None:
+            await self.event_bus.broadcast(
+                "token_delta", {"delta": delta, "session_id": self.agent.session_id or session_id}
+            )
+            with self._lock:
+                interrupted = turn_state["interrupted"]
+                speak_task: asyncio.Task[None] | None = turn_state["speak_task"]
+                queue: asyncio.Queue[str | None] | None = turn_state["queue"]
+            if interrupted:
+                self.agent.cancel()
+                return
+            if speak_task is not None and speak_task.done():
+                with self._lock:
+                    turn_state["interrupted"] = True
+                self.agent.cancel()
+                return
+            if queue is None:
+                if not delta.strip():
+                    return
+                queue = _ensure_speak_started()
+                if queue is None:
+                    self.agent.cancel()
+                    return
+            queue.put_nowait(delta)
+
+        async def _on_tool_call(tc: ToolCallRequest) -> None:
+            await self.event_bus.broadcast(
+                "tool_call",
+                {
+                    "id": tc.id,
+                    "name": tc.name,
+                    "arguments_json": tc.arguments_json,
+                    "session_id": self.agent.session_id or session_id,
+                },
+            )
+
+        reply = ""
+        try:
+            reply = await self.agent.run_turn(
+                text,
+                input_source="voice",
+                on_delta=_on_delta,
+                on_tool_call=_on_tool_call,
+            )
+        finally:
+            with self._lock:
+                turn_state["done"] = True
+                interrupted = bool(turn_state["interrupted"])
+                if self._active_voice_turn is turn_state:
+                    self._active_voice_turn = None
+                queue = turn_state["queue"]
+                speak_task = turn_state["speak_task"]
+            if queue is not None:
+                queue.put_nowait(None)
+            if speak_task is not None:
+                try:
+                    await speak_task
+                except asyncio.CancelledError:
+                    pass
+            await self.event_bus.broadcast(
+                "turn_complete",
+                {
+                    "reply": reply,
+                    "session_id": self.agent.session_id or session_id,
+                    "cancelled": interrupted,
+                },
+            )
+
+    async def handle_voice_event(self, event_type: str, payload: dict[str, Any]) -> None:
+        if (
+            event_type == "state_changed"
+            and payload.get("previous") == "thinking"
+            and payload.get("state") in {"listening", "stopped"}
+        ):
+            self.cancel_active_voice_turn()
+        await self.event_bus.broadcast(event_type, payload)
+
+    async def emergency_stop(self, *, emit_event: bool = True) -> int:
+        self.agent.cancel()
+        cancelled_confirms = self.confirm_mgr.cancel_all()
+
+        with self._lock:
+            self._active_confirm_id = None
+            chat_tasks = list(self._active_chat_tasks)
+            self._stopped_chat_tasks.update(chat_tasks)
+            pipeline = self.voice_pipeline
+
+        self.cancel_active_voice_turn()
+        self._cancel_all_confirm_tasks()
+        for task in chat_tasks:
+            _cancel_task_threadsafe(task)
+
+        if pipeline is not None:
+            try:
+                pipeline.interrupt(VoiceState.IDLE)
+            except Exception:
+                logger.debug("Ignoring voice interrupt error during emergency stop", exc_info=True)
+
+        if emit_event:
+            await self.event_bus.broadcast("state_changed", {"state": "stopped"})
+        return cancelled_confirms
+
+
+def _build_server_voice_pipeline(
+    settings: Settings,
+    runtime: _ServerRuntime,
+    *,
+    audio_io: Any | None = None,
+    stt: Any | None = None,
+    tts: Any | None = None,
+) -> VoicePipeline:
+    from alfred.voice.audio_io import create_audio_io
+    from alfred.voice.stt import LocalSTT
+    from alfred.voice.tts import LocalTTS
+
+    resolved_audio = audio_io if audio_io is not None else create_audio_io()
+    resolved_stt = stt if stt is not None else LocalSTT(settings.voice.stt_model)
+    resolved_tts = (
+        tts
+        if tts is not None
+        else LocalTTS(
+            voice=settings.voice.tts_voice,
+            fallback_voice=settings.voice.tts_fallback_voice,
+        )
+    )
+
+    def _on_confirm_decision(request_id: str, approved: bool, source: str) -> None:
+        runtime.confirm_mgr.resolve(request_id, approved, source)
+
+    return VoicePipeline(
+        settings,
+        resolved_audio,
+        stt=resolved_stt,
+        tts=resolved_tts,
+        on_utterance=runtime.handle_voice_utterance,
+        on_confirm_decision=_on_confirm_decision,
+        on_event=runtime.handle_voice_event,
+        on_interrupt=runtime.cancel_active_voice_turn,
+    )
+
+
+def create_app(
+    settings: Settings,
+    auth_token: str,
+    start_voice: bool = True,
+    *,
+    client: SplashClient | None = None,
+    memory: MemoryStore | None = None,
+    agent: Agent | None = None,
+    voice_pipeline: Any | None = None,
+    confirm_mgr: ConfirmationManager | None = None,
+    event_bus: EventBus | None = None,
+    audio_io: Any | None = None,
+    stt: Any | None = None,
+    tts: Any | None = None,
+    capture_ack_timeout: float = 2.0,
+) -> FastAPI:
+    """Create the loopback bearer-authenticated FastAPI application for Alfred."""
+    if not auth_token or not auth_token.strip():
+        raise ValueError("auth_token must be a non-empty string")
+
+    bus = event_bus or EventBus(capture_ack_timeout=capture_ack_timeout)
+    resolved_memory = memory or MemoryStore(settings.db_path)
+    owns_client = client is None
+    resolved_client = client or SplashClient(settings)
+    resolved_confirm = confirm_mgr or ConfirmationManager(
+        timeout_seconds=float(settings.safety.confirm_timeout_seconds)
+    )
+
+    registry, resolved_confirm = build_tool_registry(
+        settings,
+        resolved_memory,
+        client=resolved_client,  # type: ignore[arg-type]
+        confirm_mgr=resolved_confirm,
+        visibility_hook=bus,
+    )
+    resolved_agent = agent or Agent(
+        client=resolved_client,
+        memory=resolved_memory,
+        settings=settings,
+        registry=registry,
+    )
+
+    runtime = _ServerRuntime(
+        event_bus=bus,
+        agent=resolved_agent,  # type: ignore[arg-type]
+        confirm_mgr=resolved_confirm,
+        voice_pipeline=voice_pipeline,
+    )
+
+    if resolved_confirm.on_request is None:
+        resolved_confirm.on_request = runtime.on_confirm_request
+    if resolved_confirm.on_resolved is None:
+        resolved_confirm.on_resolved = runtime.on_confirm_resolved
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        loop = asyncio.get_running_loop()
+        runtime.bind_loop(loop)
+
+        if start_voice and runtime.voice_pipeline is None:
+            try:
+                runtime.voice_pipeline = _build_server_voice_pipeline(
+                    settings,
+                    runtime,
+                    audio_io=audio_io,
+                    stt=stt,
+                    tts=tts,
+                )
+                app.state.voice_pipeline = runtime.voice_pipeline
+            except Exception as exc:
+                logger.exception("Failed to initialize voice pipeline")
+                await bus.broadcast("error", {"source": "voice_init", "message": str(exc)})
+
+        if start_voice and runtime.voice_pipeline is not None:
+            try:
+                await runtime.voice_pipeline.start()
+            except Exception as exc:
+                logger.exception("Failed to start voice pipeline")
+                await bus.broadcast("error", {"source": "voice_start", "message": str(exc)})
+
+        try:
+            yield
+        finally:
+            await runtime.emergency_stop(emit_event=False)
+            if runtime.voice_pipeline is not None:
+                try:
+                    await runtime.voice_pipeline.stop()
+                except Exception:
+                    logger.debug("Ignoring voice_pipeline.stop error on shutdown", exc_info=True)
+            if owns_client and hasattr(resolved_client, "aclose"):
+                try:
+                    await resolved_client.aclose()
+                except Exception:
+                    logger.debug("Ignoring SplashClient.aclose error on shutdown", exc_info=True)
+
+    app = FastAPI(title="Alfred Sidecar", lifespan=lifespan)
+    app.state.event_bus = bus
+    app.state.memory = resolved_memory
+    app.state.client = resolved_client
+    app.state.agent = resolved_agent
+    app.state.confirm_mgr = resolved_confirm
+    app.state.voice_pipeline = runtime.voice_pipeline
+    app.state.runtime = runtime
+
+    def require_auth(authorization: str | None = Header(default=None)) -> None:
+        if not authorization:
+            raise HTTPException(status_code=401, detail="Missing bearer token")
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() != "bearer" or not _verify_token(token.strip(), auth_token):
+            raise HTTPException(status_code=401, detail="Invalid bearer token")
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/api/status", dependencies=[Depends(require_auth)])
+    async def get_status() -> dict[str, Any]:
+        splash_status = await resolved_client.check_health()
+        splash_dump = splash_status.model_dump()
+        await bus.broadcast("splash_status", splash_dump)
+
+        perms = check_macos_permissions()
+        perm_dump: dict[str, Any] = perms.to_dict()
+        perm_dump["all_granted"] = (
+            perms.microphone and perms.accessibility and perms.screen_recording
+        )
+        perm_dump["instructions"] = perms.missing_instructions()
+
+        pipeline = runtime.voice_pipeline
+        voice_state = pipeline.state.value if pipeline is not None else VoiceState.STOPPED.value
+        voice_enabled = bool(pipeline.enabled) if pipeline is not None else False
+        aec_active = (
+            bool(pipeline.audio_io.aec_active)
+            if pipeline is not None and getattr(pipeline, "audio_io", None) is not None
+            else False
+        )
+        return {
+            "splash": splash_dump,
+            "permissions": perm_dump,
+            "effort_mode": resolved_agent.effort_mode,
+            "voice_state": voice_state,
+            "voice_enabled": voice_enabled,
+            "aec_active": aec_active,
+        }
+
+    @app.post("/api/chat", dependencies=[Depends(require_auth)])
+    async def post_chat(body: ChatRequest) -> dict[str, Any]:
+        message = body.message.strip()
+        if not message:
+            raise HTTPException(status_code=422, detail="message must not be empty")
+
+        session_id = body.session_id or resolved_agent.session_id
+        if session_id is None:
+            session_id = resolved_memory.create_session()
+            resolved_agent.session_id = session_id
+
+        async def _on_delta(delta: str) -> None:
+            await bus.broadcast("token_delta", {"delta": delta, "session_id": session_id})
+
+        async def _on_tool_call(tc: ToolCallRequest) -> None:
+            await bus.broadcast(
+                "tool_call",
+                {
+                    "id": tc.id,
+                    "name": tc.name,
+                    "arguments_json": tc.arguments_json,
+                    "session_id": session_id,
+                },
+            )
+
+        chat_task = asyncio.create_task(
+            resolved_agent.run_turn(
+                message,
+                input_source=body.input_source,
+                session_id=session_id,
+                on_delta=_on_delta,
+                on_tool_call=_on_tool_call,
+            )
+        )
+        runtime.register_chat_task(chat_task)
+        cancelled = False
+        reply = ""
+        try:
+            reply = await chat_task
+            cancelled = runtime.consume_stopped_flag(chat_task)
+        except asyncio.CancelledError:
+            if runtime.consume_stopped_flag(chat_task):
+                cancelled = True
+            else:
+                raise
+        except Exception as exc:
+            await bus.broadcast("error", {"source": "chat", "message": str(exc)})
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        finally:
+            runtime.unregister_chat_task(chat_task)
+
+        await bus.broadcast(
+            "turn_complete",
+            {"reply": reply, "session_id": session_id, "cancelled": cancelled},
+        )
+        return {"reply": reply, "session_id": session_id, "cancelled": cancelled}
+
+    @app.post("/api/confirm", dependencies=[Depends(require_auth)])
+    async def post_confirm(body: ConfirmBody) -> dict[str, Any]:
+        resolved = resolved_confirm.resolve(body.request_id, body.approved, "ui_click")
+        return {
+            "request_id": body.request_id,
+            "approved": body.approved,
+            "resolved": resolved,
+        }
+
+    @app.post("/api/stop", dependencies=[Depends(require_auth)])
+    async def post_stop() -> dict[str, Any]:
+        cancelled_count = await runtime.emergency_stop(emit_event=True)
+        return {"state": "stopped", "cancelled_confirmations": cancelled_count}
+
+    @app.post("/api/config/effort", dependencies=[Depends(require_auth)])
+    async def post_effort(body: EffortBody) -> dict[str, str]:
+        updated = resolved_agent.set_effort_mode(body.mode)
+        return {"effort_mode": updated}
+
+    @app.post("/api/voice/toggle", dependencies=[Depends(require_auth)])
+    async def post_voice_toggle(body: VoiceToggleBody) -> dict[str, Any]:
+        pipeline = runtime.voice_pipeline
+        if pipeline is None:
+            if body.enabled:
+                raise HTTPException(status_code=503, detail="Voice pipeline is not available.")
+            return {"enabled": False, "voice_state": VoiceState.STOPPED.value}
+
+        if body.enabled and not getattr(pipeline, "_started", True):
+            await pipeline.start()
+        else:
+            pipeline.set_enabled(body.enabled)
+        return {"enabled": bool(pipeline.enabled), "voice_state": pipeline.state.value}
+
+    @app.post("/api/voice/listen", dependencies=[Depends(require_auth)])
+    async def post_voice_listen() -> dict[str, str]:
+        pipeline = runtime.voice_pipeline
+        if pipeline is None or not pipeline.enabled:
+            raise HTTPException(status_code=503, detail="Voice pipeline is not active.")
+        pipeline.trigger_listen()
+        return {"state": pipeline.state.value}
+
+    @app.post("/api/window/capture-ack", dependencies=[Depends(require_auth)])
+    async def post_capture_ack() -> dict[str, bool]:
+        acked = bus.ack_capture()
+        return {"acked": acked}
+
+    @app.get("/api/memory", dependencies=[Depends(require_auth)])
+    async def get_memory() -> dict[str, list[dict[str, Any]]]:
+        return {"memories": [fact.model_dump() for fact in resolved_memory.list_memories()]}
+
+    @app.delete("/api/memory/{fact_id}", dependencies=[Depends(require_auth)])
+    async def delete_memory(fact_id: int) -> dict[str, Any]:
+        deleted = resolved_memory.delete_memory(fact_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Memory {fact_id} not found")
+        return {"deleted": True, "id": fact_id}
+
+    @app.get("/api/logs", dependencies=[Depends(require_auth)])
+    async def get_logs(limit: int = Query(default=100, ge=1, le=1000)) -> dict[str, list[dict[str, Any]]]:
+        return {"logs": [entry.model_dump() for entry in resolved_memory.list_actions(limit=limit)]}
+
+    @app.websocket("/ws")
+    async def websocket_endpoint(ws: WebSocket, token: str | None = Query(default=None)) -> None:
+        if not _verify_token(token, auth_token):
+            await ws.close(code=1008)
+            return
+        await bus.connect(ws)
+        try:
+            while True:
+                await ws.receive_text()
+        except WebSocketDisconnect:
+            pass
+        finally:
+            bus.disconnect(ws)
+
+    return app
