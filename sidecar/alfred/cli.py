@@ -16,6 +16,7 @@ from alfred.brain.agent import VALID_EFFORT_MODES, Agent
 from alfred.brain.client import SplashClient, ToolCallRequest
 from alfred.brain.memory import MemoryStore
 from alfred.config import Settings, load_settings
+from alfred.tools.eyes import EyesToolProvider, WindowVisibilityHook
 from alfred.tools.files import FilesToolProvider
 from alfred.tools.input import InputToolProvider, is_accessibility_trusted
 from alfred.tools.memory_tools import MemoryToolProvider
@@ -37,7 +38,9 @@ def build_tool_registry(
     settings: Settings,
     memory: MemoryStore,
     *,
+    client: SplashClient | None = None,
     confirm_mgr: ConfirmationManager | None = None,
+    visibility_hook: WindowVisibilityHook | None = None,
 ) -> tuple[ToolRegistry, ConfirmationManager]:
     """Construct ToolRegistry with built-in providers and discovered plugins."""
     guard = SafetyGuard(settings)
@@ -45,9 +48,18 @@ def build_tool_registry(
     mgr = confirm_mgr or ConfirmationManager(
         timeout_seconds=float(settings.safety.confirm_timeout_seconds)
     )
+    vision_client = client or SplashClient(settings)
     registry = ToolRegistry(guard, mgr, audit)
     registry.register_provider(SystemToolProvider())
     registry.register_provider(InputToolProvider(guard))
+    registry.register_provider(
+        EyesToolProvider(
+            client=vision_client,
+            confirm_mgr=mgr,
+            safety_guard=guard,
+            visibility_hook=visibility_hook,
+        )
+    )
     registry.register_provider(FilesToolProvider(settings, guard))
     registry.register_provider(MemoryToolProvider(memory))
 
@@ -673,7 +685,9 @@ async def _run_cli(args: argparse.Namespace) -> int:
     )
     coordinator.confirm_mgr = confirm_mgr
 
-    registry, confirm_mgr = build_tool_registry(settings, memory, confirm_mgr=confirm_mgr)
+    registry, confirm_mgr = build_tool_registry(
+        settings, memory, client=client, confirm_mgr=confirm_mgr
+    )
     agent = Agent(client=client, memory=memory, settings=settings, registry=registry)
     coordinator.agent = agent
 
