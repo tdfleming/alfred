@@ -189,7 +189,10 @@ export type WsEvent =
   | { type: "confirm_resolved"; payload: ConfirmResolvedPayload }
   | { type: "hide_for_capture"; payload: Record<string, never> }
   | { type: "restore_after_capture"; payload: Record<string, never> }
-  | { type: "set_window_mode"; payload: { mode: "orb" | "hud" } }
+  | {
+      type: "set_window_mode";
+      payload: { mode: "orb" | "hud"; request_id?: string };
+    }
   | { type: "splash_status"; payload: SplashStatus }
   | { type: "session_changed"; payload: { session_id: string | null } }
   | { type: "error"; payload: { source: string; message: string } };

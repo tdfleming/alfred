@@ -1631,28 +1631,53 @@ def test_set_window_mode_tool_broadcasts_over_ws_and_validates(tmp_path: Path) -
         )
         assert no_ui == {"error": "Alfred desktop UI is not connected."}
 
-        # With a connected WS client, broadcasts set_window_mode for both orb and hud.
+        # With a connected WS client, broadcasts set_window_mode with request_id and awaits ack.
         with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
-            res_orb = _json.loads(
+            fut_orb = asyncio.run_coroutine_threadsafe(
+                registry.execute("set_window_mode", {"mode": "orb"}),
+                runtime._loop,
+            )
+            ev_orb = ws.receive_json()
+            assert ev_orb["type"] == "set_window_mode"
+            assert ev_orb["payload"]["mode"] == "orb"
+            req_id_orb = ev_orb["payload"]["request_id"]
+            assert isinstance(req_id_orb, str) and req_id_orb
+
+            assert client.post("/api/window/mode-ack", json={"request_id": req_id_orb}).status_code == 401
+            ack_orb = client.post(
+                "/api/window/mode-ack",
+                headers=_auth_headers(),
+                json={"request_id": req_id_orb},
+            )
+            assert ack_orb.status_code == 200
+            assert ack_orb.json() == {"acked": True}
+            assert _json.loads(fut_orb.result(timeout=2.0)) == {"ok": True, "mode": "orb"}
+
+            fut_hud = asyncio.run_coroutine_threadsafe(
+                registry.execute("set_window_mode", {"mode": "hud"}),
+                runtime._loop,
+            )
+            ev_hud = ws.receive_json()
+            assert ev_hud["type"] == "set_window_mode"
+            assert ev_hud["payload"]["mode"] == "hud"
+            req_id_hud = ev_hud["payload"]["request_id"]
+            ack_hud = client.post(
+                "/api/window/mode-ack",
+                headers=_auth_headers(),
+                json={"request_id": req_id_hud},
+            )
+            assert ack_hud.status_code == 200
+            assert ack_hud.json() == {"acked": True}
+            assert _json.loads(fut_hud.result(timeout=2.0)) == {"ok": True, "mode": "hud"}
+
+        # Without ack, timeout returns an error cleanly instead of claiming success.
+        app.state.event_bus._capture_ack_timeout = 0.05
+        with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
+            res_timeout = _json.loads(
                 asyncio.run_coroutine_threadsafe(
                     registry.execute("set_window_mode", {"mode": "orb"}),
                     runtime._loop,
                 ).result(timeout=2.0)
             )
-            assert res_orb == {"ok": True, "mode": "orb"}
-            assert ws.receive_json() == {
-                "type": "set_window_mode",
-                "payload": {"mode": "orb"},
-            }
-
-            res_hud = _json.loads(
-                asyncio.run_coroutine_threadsafe(
-                    registry.execute("set_window_mode", {"mode": "hud"}),
-                    runtime._loop,
-                ).result(timeout=2.0)
-            )
-            assert res_hud == {"ok": True, "mode": "hud"}
-            assert ws.receive_json() == {
-                "type": "set_window_mode",
-                "payload": {"mode": "hud"},
-            }
+            assert ws.receive_json()["type"] == "set_window_mode"
+            assert "error" in res_timeout

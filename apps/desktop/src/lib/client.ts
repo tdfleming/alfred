@@ -159,6 +159,13 @@ export class AlfredClient {
     return this.request("/api/window/capture-ack", { method: "POST" });
   }
 
+  ackWindowMode(requestId: string): Promise<{ acked: boolean }> {
+    return this.request("/api/window/mode-ack", {
+      method: "POST",
+      body: JSON.stringify({ request_id: requestId }),
+    });
+  }
+
   requestPermission(
     permission: PermissionKind,
   ): Promise<{ permissions: PermissionsStatus }> {

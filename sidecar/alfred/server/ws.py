@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from typing import Any
 
 from fastapi import WebSocket
@@ -19,6 +20,7 @@ class EventBus:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._capture_ack_timeout = max(0.0, float(capture_ack_timeout))
         self._capture_ack_event: asyncio.Event | None = None
+        self._mode_ack_events: dict[str, asyncio.Event] = {}
         self._capture_lock: asyncio.Lock | None = None
         self._capture_lock_loop: asyncio.AbstractEventLoop | None = None
 
@@ -46,10 +48,13 @@ class EventBus:
         self._clients.add(ws)
 
     def disconnect(self, ws: WebSocket) -> None:
-        """Unregister a WebSocket client and release any orphaned capture wait."""
+        """Unregister a WebSocket client and release any orphaned capture/mode waits."""
         self._clients.discard(ws)
-        if not self._clients and self._capture_ack_event is not None:
-            self._capture_ack_event.set()
+        if not self._clients:
+            if self._capture_ack_event is not None:
+                self._capture_ack_event.set()
+            for ev in list(self._mode_ack_events.values()):
+                ev.set()
 
     async def broadcast(self, event_type: str, payload: dict[str, Any]) -> None:
         """Send an event envelope to every connected client, marshaling onto the server loop."""
@@ -130,9 +135,48 @@ class EventBus:
         """Broadcast restore_after_capture to connected UI clients."""
         await self.broadcast("restore_after_capture", {})
 
-    async def set_window_mode(self, mode: str) -> bool:
-        """Broadcast set_window_mode to connected UI clients; return True if delivered."""
+    def ack_window_mode(self, request_id: str) -> bool:
+        """Signal that the UI executed a set_window_mode command."""
+        event = self._mode_ack_events.get(request_id)
+        if event is None or event.is_set():
+            return False
+        loop = self._loop
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+
+        if loop is not None and not loop.is_closed() and running_loop is not loop:
+            loop.call_soon_threadsafe(event.set)
+        else:
+            event.set()
+        return True
+
+    async def set_window_mode(self, mode: str, *, timeout: float | None = None) -> bool:
+        """Broadcast set_window_mode with a request_id and wait for UI acknowledgement."""
         if not self._clients:
             return False
-        await self.broadcast("set_window_mode", {"mode": mode})
-        return True
+        request_id = uuid.uuid4().hex
+        event = asyncio.Event()
+        self._mode_ack_events[request_id] = event
+        wait_timeout = self._capture_ack_timeout if timeout is None else max(0.0, float(timeout))
+        try:
+            await self.broadcast(
+                "set_window_mode", {"mode": mode, "request_id": request_id}
+            )
+            if not self._clients:
+                return False
+            if event.is_set():
+                return True
+            try:
+                await asyncio.wait_for(event.wait(), timeout=wait_timeout)
+                return True
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Timed out after %.2fs waiting for set_window_mode('%s') acknowledgement",
+                    wait_timeout,
+                    mode,
+                )
+                return False
+        finally:
+            self._mode_ack_events.pop(request_id, None)

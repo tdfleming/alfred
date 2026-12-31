@@ -106,6 +106,12 @@ class PermissionRequestBody(BaseModel):
     permission: Literal["microphone", "accessibility", "screen_recording"]
 
 
+class WindowModeAckBody(BaseModel):
+    """Request body for POST /api/window/mode-ack."""
+
+    request_id: str = Field(..., min_length=1)
+
+
 class MCPServerUpsertBody(BaseModel):
     """Request body for POST /api/mcp/servers (Paste JSON or Manual entry)."""
 
@@ -951,6 +957,11 @@ def create_app(
     @app.post("/api/window/capture-ack", dependencies=[Depends(require_auth)])
     async def post_capture_ack() -> dict[str, bool]:
         acked = bus.ack_capture()
+        return {"acked": acked}
+
+    @app.post("/api/window/mode-ack", dependencies=[Depends(require_auth)])
+    async def post_window_mode_ack(body: WindowModeAckBody) -> dict[str, bool]:
+        acked = bus.ack_window_mode(body.request_id)
         return {"acked": acked}
 
     @app.post("/api/permissions/request", dependencies=[Depends(require_auth)])

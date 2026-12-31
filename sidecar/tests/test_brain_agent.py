@@ -381,3 +381,67 @@ async def test_agent_concurrent_turns_serialize_history_without_clobbering(tmp_p
     assert await asyncio.wait_for(turn2, timeout=2.0) == "Reply 2"
     assert client.seen_user_history == [["One"], ["One", "Two"]]
     assert len(agent._active_turns) == 0
+
+
+async def test_match_direct_window_mode_and_agent_fast_path(tmp_path: Path) -> None:
+    import json
+
+    from alfred.brain.agent import match_direct_window_mode
+
+    assert match_direct_window_mode("Switch to orb view.") == "orb"
+    assert match_direct_window_mode("Hey Alfred, please collapse to the orb now!") == "orb"
+    assert match_direct_window_mode("go back to orb") == "orb"
+    assert match_direct_window_mode("hide the HUD") == "orb"
+    assert match_direct_window_mode("Open the HUD") == "hud"
+    assert match_direct_window_mode("Switch to HUD view please.") == "hud"
+    assert match_direct_window_mode("expand the full hud") == "hud"
+    assert match_direct_window_mode("Check my email and switch to orb") is None
+    assert match_direct_window_mode("What is the HUD?") is None
+
+    class _FailIfCalledClient:
+        async def stream_chat(self, *args, **kwargs):
+            raise AssertionError("stream_chat must not be called for direct window mode commands")
+            yield  # pragma: no cover
+
+    class _FakeRegistry:
+        def __init__(self, ok: bool = True) -> None:
+            self.tools = {"set_window_mode": object()}
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+            self.ok = ok
+
+        async def execute(self, name: str, args: dict[str, Any]) -> str:
+            self.calls.append((name, args))
+            if self.ok:
+                return json.dumps({"ok": True, "mode": args["mode"]})
+            return json.dumps({"error": "Alfred desktop UI is not connected."})
+
+    settings = Settings(data_dir=str(tmp_path))
+    memory = MemoryStore(settings.db_path)
+    registry = _FakeRegistry(ok=True)
+    agent = Agent(
+        client=_FailIfCalledClient(),  # type: ignore[arg-type]
+        memory=memory,
+        settings=settings,
+        registry=registry,
+    )
+
+    deltas: list[str] = []
+    tool_calls: list[str] = []
+    reply_orb = await agent.run_turn(
+        "Switch to orb view.",
+        input_source="voice",
+        on_delta=deltas.append,
+        on_tool_call=lambda tc: tool_calls.append(tc.name),
+    )
+    assert reply_orb == "Switched to orb view."
+    assert registry.calls == [("set_window_mode", {"mode": "orb"})]
+    assert tool_calls == ["set_window_mode"]
+    assert deltas == ["Switched to orb view."]
+
+    reply_hud = await agent.run_turn("Open the HUD please")
+    assert reply_hud == "Switched to HUD view."
+    assert registry.calls[-1] == ("set_window_mode", {"mode": "hud"})
+
+    registry.ok = False
+    reply_fail = await agent.run_turn("Go to orb")
+    assert "Couldn't switch view:" in reply_fail

@@ -391,12 +391,20 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
         break;
       case "set_window_mode": {
         const mode = event.payload.mode;
-        if (
-          handleCaptureVisibility &&
-          isTauriRuntime() &&
-          (mode === "orb" || mode === "hud")
-        ) {
-          void invoke("set_window_mode", { mode });
+        const requestId = event.payload.request_id;
+        if (isTauriRuntime() && (mode === "orb" || mode === "hud")) {
+          const invokeArgs = requestId ? { mode, requestId } : { mode };
+          void invoke("set_window_mode", invokeArgs)
+            .then(() => {
+              if (requestId && clientRef.current?.hasValidToken) {
+                void clientRef.current.ackWindowMode(requestId).catch(() => {
+                  // Best-effort ack if sidecar disconnected mid-switch.
+                });
+              }
+            })
+            .catch(() => {
+              // Ignore transient window mode IPC errors.
+            });
         }
         break;
       }
@@ -404,7 +412,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
       case "restore_after_capture":
         break;
     }
-  }, [handleCaptureVisibility, setActiveSession, setSendingState]);
+  }, [setActiveSession, setSendingState]);
 
   const connectWith = useCallback(
     (conn: SidecarConnection) => {

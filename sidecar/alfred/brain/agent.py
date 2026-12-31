@@ -40,6 +40,47 @@ OFFLINE_REPLY = (
     "Please verify Splash is running and try again."
 )
 
+_LEADING_WINDOW_FILLER_RE = re.compile(
+    r"^(?:(?:hey|hi|ok|okay)\s+)?(?:alfred[\s,]+)?(?:(?:please|can\s+you|could\s+you|would\s+you|just)\s+)+",
+    re.IGNORECASE,
+)
+_TRAILING_WINDOW_FILLER_RE = re.compile(
+    r"(?:[\s,]+(?:please|now|right\s+now|for\s+me|alfred))+$",
+    re.IGNORECASE,
+)
+_DIRECT_ORB_RE = re.compile(
+    r"^(?:"
+    r"(?:switch|go|move|change|collapse|minimize|shrink|return|drop|flip|put\s+(?:yourself|it)|go\s+back|switch\s+back|move\s+back|back)"
+    r"\s+(?:back\s+)?(?:to\s+)?(?:the\s+)?orb(?:\s+(?:view|mode))?"
+    r"|(?:show\s+)?(?:the\s+)?orb\s+(?:view|mode)"
+    r"|(?:hide|close|minimize|collapse)\s+(?:the\s+)?(?:full\s+)?hud(?:\s+(?:view|window|mode|dashboard))?"
+    r")$",
+    re.IGNORECASE,
+)
+_DIRECT_HUD_RE = re.compile(
+    r"^(?:"
+    r"(?:switch|go|move|change|open|show|expand|restore|bring\s+up|go\s+back|switch\s+back|move\s+back|back)"
+    r"\s+(?:back\s+)?(?:to\s+)?(?:the\s+)?(?:full\s+)?hud(?:\s+(?:view|window|mode|dashboard))?"
+    r"|(?:the\s+)?(?:full\s+)?hud\s+(?:view|mode|window)"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def match_direct_window_mode(user_text: str) -> str | None:
+    """Match unambiguous standalone commands to switch Alfred between 'orb' and 'hud'."""
+    cleaned = " ".join((user_text or "").strip().split()).rstrip("?.!,;:")
+    if not cleaned:
+        return None
+    for _ in range(2):
+        cleaned = _LEADING_WINDOW_FILLER_RE.sub("", cleaned).strip(" ,")
+        cleaned = _TRAILING_WINDOW_FILLER_RE.sub("", cleaned).strip(" ,")
+    if _DIRECT_ORB_RE.fullmatch(cleaned):
+        return "orb"
+    if _DIRECT_HUD_RE.fullmatch(cleaned):
+        return "hud"
+    return None
+
 
 def resolve_effort(mode: str, user_text: str, input_source: str = "text") -> str:
     """Resolve Splash reasoning_effort from configured mode, prompt, and input source."""
@@ -163,6 +204,40 @@ class Agent:
 
                 history = self.memory.get_messages(sid, limit=30)
                 self.memory.append_message(sid, "user", user_text)
+
+                direct_mode = match_direct_window_mode(user_text)
+                if (
+                    direct_mode is not None
+                    and self.registry is not None
+                    and "set_window_mode" in self.registry.tools
+                ):
+                    tc = ToolCallRequest(
+                        id=f"direct_{uuid.uuid4().hex[:8]}",
+                        name="set_window_mode",
+                        arguments_json=json.dumps({"mode": direct_mode}),
+                    )
+                    await _emit(on_tool_call, tc)
+                    raw_output = await self._execute_tool_call(tc)
+                    try:
+                        parsed = json.loads(raw_output)
+                    except json.JSONDecodeError:
+                        parsed = {}
+                    if isinstance(parsed, dict) and parsed.get("ok") is True:
+                        reply = (
+                            "Switched to orb view."
+                            if direct_mode == "orb"
+                            else "Switched to HUD view."
+                        )
+                    else:
+                        err = (
+                            parsed.get("error", "desktop UI did not respond")
+                            if isinstance(parsed, dict)
+                            else "desktop UI did not respond"
+                        )
+                        reply = f"Couldn't switch view: {err}"
+                    await _emit(on_delta, reply)
+                    self.memory.append_message(sid, "assistant", reply)
+                    return reply
 
                 messages: list[dict[str, Any]] = [
                     {"role": "system", "content": self.build_system_prompt()},
