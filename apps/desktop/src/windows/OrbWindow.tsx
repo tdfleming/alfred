@@ -10,7 +10,9 @@ const DRAG_THRESHOLD_PX = 4;
 
 /** Frameless transparent floating Orb window; drag to reposition, click to open Full HUD. */
 export function OrbWindow() {
-  const { state, audioLevel, sidecarError } = useAlfred();
+  const { state, audioLevel, sidecarError } = useAlfred({
+    handleCaptureVisibility: true,
+  });
   const dragOriginRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
 
   const openHud = () => {

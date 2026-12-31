@@ -50,7 +50,7 @@ export function HudWindow() {
     deleteMemory,
     refreshLogs,
     clearError,
-  } = useAlfred();
+  } = useAlfred({ handleCaptureVisibility: false });
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
   const prevConnectedRef = useRef(false);

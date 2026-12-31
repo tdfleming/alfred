@@ -71,6 +71,9 @@ async fn trigger_emergency_stop(
     let result = tauri::async_runtime::spawn_blocking(move || sidecar_clone.trigger_emergency_stop())
         .await
         .map_err(|err| format!("Emergency stop task failed: {err}"))?;
+    if let Err(ref err) = result {
+        let _ = app.emit("sidecar_error", err.clone());
+    }
     let _ = app.emit("emergency_stop", ());
     result
 }
@@ -133,6 +136,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 thread::spawn(move || {
                     if let Err(err) = sidecar.trigger_emergency_stop() {
                         eprintln!("[alfred] Tray Emergency Stop failed: {err}");
+                        let _ = handle.emit("sidecar_error", err);
                     }
                     let _ = handle.emit("emergency_stop", ());
                 });

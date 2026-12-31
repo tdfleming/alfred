@@ -298,6 +298,7 @@ class LocalTTS:
                 "--data-format=LEF32@22050",
                 "-o",
                 str(tmp_wav),
+                "--",
                 text,
             ]
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

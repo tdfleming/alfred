@@ -51,7 +51,7 @@ DEFAULT_BLOCKED_SHELL_PATTERNS: tuple[str, ...] = (
     r"(?i)diskutil\s+erase",
     r"(?i)\bmkfs(?:\.\w+)?\b",
     r"(?i)\bdd\s+if=",
-    r"(?i)\b(curl|wget)\b[^|]*\|\s*(?:/\S*/)?(sh|bash|zsh)\b",
+    r"(?i)\b(curl|wget)\b[^;&\n]*\|\s*(?:/\S*/)?(sh|bash|zsh)\b",
 )
 
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (

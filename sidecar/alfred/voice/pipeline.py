@@ -208,29 +208,38 @@ class VoicePipeline:
 
         with self._lock:
             if target_enabled == self._enabled:
-                return
-            self._enabled = target_enabled
-            if not target_enabled:
-                self._speak_generation += 1
-                self._speaking_confirmation = False
-                self._listen_gen += 1
-                self._listen_deadline = None
-                self._confirm_request_id = None
-                self._confirm_destructive = False
-                self._confirm_reprompt_count = 0
-                self._last_confirm_reprompt_at = float("-inf")
-                self._barge_in_speech_ms = 0.0
-                self._barge_in_buffer.clear()
-                self._segmenter.reset()
-                if self._capture_active:
-                    self._capture_active = False
-                    stop_cap = True
-                if self._followup_task is not None:
-                    tasks_to_cancel.append(self._followup_task)
-                    self._followup_task = None
-            elif self._started and not self._capture_active:
-                self._capture_active = True
-                start_cap = True
+                if target_enabled and self._started and self._state == VoiceState.STOPPED:
+                    self._barge_in_speech_ms = 0.0
+                    self._barge_in_buffer.clear()
+                    self._segmenter.reset()
+                    if not self._capture_active:
+                        self._capture_active = True
+                        start_cap = True
+                else:
+                    return
+            else:
+                self._enabled = target_enabled
+                if not target_enabled:
+                    self._speak_generation += 1
+                    self._speaking_confirmation = False
+                    self._listen_gen += 1
+                    self._listen_deadline = None
+                    self._confirm_request_id = None
+                    self._confirm_destructive = False
+                    self._confirm_reprompt_count = 0
+                    self._last_confirm_reprompt_at = float("-inf")
+                    self._barge_in_speech_ms = 0.0
+                    self._barge_in_buffer.clear()
+                    self._segmenter.reset()
+                    if self._capture_active:
+                        self._capture_active = False
+                        stop_cap = True
+                    if self._followup_task is not None:
+                        tasks_to_cancel.append(self._followup_task)
+                        self._followup_task = None
+                elif self._started and not self._capture_active:
+                    self._capture_active = True
+                    start_cap = True
 
         if not target_enabled:
             self._safe_stop_audio_and_tts()
@@ -259,6 +268,7 @@ class VoicePipeline:
             if not self._enabled:
                 return
             current = self._state
+            started = self._started
             confirm_active = self._confirm_request_id is not None
 
         if current == VoiceState.SPEAKING:
@@ -271,6 +281,9 @@ class VoicePipeline:
             return
 
         if current == VoiceState.STOPPED:
+            if not started:
+                return
+            self._enter_listening_window(source="hotkey", allow_from_stopped=True)
             return
 
         self._enter_listening_window(source="hotkey")
@@ -294,6 +307,12 @@ class VoicePipeline:
                 target = VoiceState.AWAITING_CONFIRMATION
             else:
                 target = next_state
+
+            if target == VoiceState.STOPPED:
+                self._confirm_request_id = None
+                self._confirm_destructive = False
+                self._confirm_reprompt_count = 0
+                self._last_confirm_reprompt_at = float("-inf")
 
             if target != VoiceState.LISTENING:
                 self._listen_gen += 1
@@ -553,11 +572,18 @@ class VoicePipeline:
                 confirm_destructive=confirm_destructive,
             )
 
-    def _enter_listening_window(self, *, source: str) -> bool:
+    def _enter_listening_window(
+        self,
+        *,
+        source: str,
+        allow_from_stopped: bool = False,
+    ) -> bool:
         deadline = self._clock() + max(0.0, float(self.settings.voice.followup_seconds))
         old_task: asyncio.Task[None] | None = None
         with self._lock:
-            if not self._enabled or self._state == VoiceState.STOPPED:
+            if not self._enabled or (
+                not allow_from_stopped and self._state == VoiceState.STOPPED
+            ):
                 return False
             self._listen_gen += 1
             gen = self._listen_gen
@@ -570,7 +596,8 @@ class VoicePipeline:
 
         _cancel_task(old_task)
 
-        self._set_state(VoiceState.LISTENING, skip_if_current={VoiceState.STOPPED})
+        skip = None if allow_from_stopped else {VoiceState.STOPPED}
+        self._set_state(VoiceState.LISTENING, skip_if_current=skip)
 
         if loop is None:
             try:

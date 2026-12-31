@@ -16,6 +16,31 @@ import type {
   WsEvent,
 } from "../lib/types";
 
+export interface UseAlfredOptions {
+  handleCaptureVisibility?: boolean;
+}
+
+export function shouldHandleCaptureVisibility(search?: string): boolean {
+  const query =
+    search !== undefined
+      ? search
+      : typeof window !== "undefined"
+        ? window.location.search
+        : "";
+  const view = new URLSearchParams(query).get("view");
+  return view === null || view === "orb";
+}
+
+export function nextStateFromAudioLevel(
+  current: AlfredState,
+  incoming?: AlfredState,
+): AlfredState {
+  if (!incoming || current === "stopped") {
+    return current;
+  }
+  return incoming;
+}
+
 export interface UseAlfredResult {
   connected: boolean;
   sidecarError: string | null;
@@ -58,7 +83,9 @@ function makeMessageId(): string {
  * Connects a Tauri webview to the Alfred sidecar over REST + WebSocket and
  * bridges Tauri lifecycle, visibility, and hotkey events.
  */
-export function useAlfred(): UseAlfredResult {
+export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
+  const handleCaptureVisibility =
+    options.handleCaptureVisibility ?? shouldHandleCaptureVisibility();
   const clientRef = useRef<AlfredClient | null>(null);
   const connectedRef = useRef(false);
   const sessionIdRef = useRef<string | null>(null);
@@ -121,7 +148,8 @@ export function useAlfred(): UseAlfredResult {
       case "audio_level":
         setAudioLevel(Math.max(0, Math.min(1, event.payload.level)));
         if (event.payload.state) {
-          setState(event.payload.state);
+          const incoming = event.payload.state;
+          setState((prev) => nextStateFromAudioLevel(prev, incoming));
         }
         break;
       case "transcript":
@@ -280,16 +308,21 @@ export function useAlfred(): UseAlfredResult {
 
       clientRef.current?.disconnect();
       const client = new AlfredClient(conn, {
-        onHideForCapture: async () => {
-          if (isTauriRuntime()) {
-            await invoke("hide_for_capture");
-          }
-        },
-        onRestoreAfterCapture: async () => {
-          if (isTauriRuntime()) {
-            await invoke("restore_after_capture");
-          }
-        },
+        handleCaptureVisibility,
+        onHideForCapture: handleCaptureVisibility
+          ? async () => {
+              if (isTauriRuntime()) {
+                await invoke("hide_for_capture");
+              }
+            }
+          : undefined,
+        onRestoreAfterCapture: handleCaptureVisibility
+          ? async () => {
+              if (isTauriRuntime()) {
+                await invoke("restore_after_capture");
+              }
+            }
+          : undefined,
         onConnectionChange: (isConn) => {
           connectedRef.current = isConn;
           setConnected(isConn);
@@ -306,7 +339,7 @@ export function useAlfred(): UseAlfredResult {
       clientRef.current = client;
       client.connect(handleWsEvent);
     },
-    [handleWsEvent, refreshStatus],
+    [handleCaptureVisibility, handleWsEvent, refreshStatus],
   );
 
   useEffect(() => {

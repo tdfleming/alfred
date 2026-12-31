@@ -39,6 +39,7 @@ pub fn build_plugin<R: Runtime>() -> TauriPlugin<R> {
                 thread::spawn(move || {
                     if let Err(err) = sidecar.trigger_emergency_stop() {
                         eprintln!("[alfred] Ctrl+Alt+Q emergency stop failed: {err}");
+                        let _ = handle.emit("sidecar_error", err);
                     }
                     let _ = handle.emit("emergency_stop", ());
                 });

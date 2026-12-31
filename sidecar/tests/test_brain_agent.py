@@ -267,3 +267,117 @@ async def test_splash_client_accumulates_tool_calls_and_formats_vision(
         "type": "image_url",
         "image_url": {"url": expected_url},
     }
+
+
+async def test_agent_concurrent_turns_track_independent_cancel_state(tmp_path: Path) -> None:
+    settings = Settings(data_dir=str(tmp_path))
+    memory = MemoryStore(settings.db_path)
+
+    tool_started = asyncio.Event()
+    tool_cancelled = asyncio.Event()
+
+    class _SlowToolRegistry:
+        def openai_schemas(self) -> list[dict[str, Any]]:
+            return [{"type": "function", "function": {"name": "slow_tool"}}]
+
+        async def execute(self, _name: str, _args: dict[str, Any]) -> str:
+            tool_started.set()
+            try:
+                await asyncio.sleep(10.0)
+                return "done"
+            except asyncio.CancelledError:
+                tool_cancelled.set()
+                raise
+
+    class _ToolThenReplyClient:
+        def __init__(self) -> None:
+            self.call_count = 0
+
+        async def stream_chat(
+            self,
+            _messages: list[dict[str, Any]],
+            *,
+            effort: str = "low",
+            tools: list[dict[str, Any]] | None = None,
+            cancel_event: asyncio.Event | None = None,
+        ):
+            self.call_count += 1
+            if self.call_count == 1:
+                yield ChatChunk(
+                    tool_calls=[
+                        ToolCallRequest(id="tc1", name="slow_tool", arguments_json="{}")
+                    ]
+                )
+            else:
+                yield ChatChunk(delta_text="Unexpected reply")
+
+    client = _ToolThenReplyClient()
+    agent = Agent(
+        client=client,  # type: ignore[arg-type]
+        memory=memory,
+        settings=settings,
+        registry=_SlowToolRegistry(),
+    )
+
+    turn1 = asyncio.create_task(agent.run_turn("first turn"))
+    await asyncio.wait_for(tool_started.wait(), timeout=2.0)
+
+    turn2 = asyncio.create_task(agent.run_turn("second turn"))
+    await asyncio.sleep(0.02)
+
+    assert len(agent._active_turns) == 2
+    events = [t.cancel_event for t in agent._active_turns.values()]
+    assert events[0] is not events[1]
+    assert not any(ev.is_set() for ev in events)
+
+    agent.cancel()
+    res1, res2 = await asyncio.wait_for(asyncio.gather(turn1, turn2), timeout=2.0)
+
+    assert res1 == ""
+    assert res2 == ""
+    assert tool_cancelled.is_set()
+    assert all(ev.is_set() for ev in events)
+    assert client.call_count == 1
+    assert len(agent._active_turns) == 0
+
+
+async def test_agent_concurrent_turns_serialize_history_without_clobbering(tmp_path: Path) -> None:
+    settings = Settings(data_dir=str(tmp_path))
+    memory = MemoryStore(settings.db_path)
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+
+    class _OrderedClient:
+        def __init__(self) -> None:
+            self.seen_user_history: list[list[str]] = []
+
+        async def stream_chat(
+            self,
+            messages: list[dict[str, Any]],
+            *,
+            effort: str = "low",
+            tools: list[dict[str, Any]] | None = None,
+            cancel_event: asyncio.Event | None = None,
+        ):
+            user_msgs = [m["content"] for m in messages if m["role"] == "user"]
+            self.seen_user_history.append(user_msgs)
+            if len(self.seen_user_history) == 1:
+                first_entered.set()
+                await release_first.wait()
+                yield ChatChunk(delta_text="Reply 1")
+            else:
+                yield ChatChunk(delta_text="Reply 2")
+
+    client = _OrderedClient()
+    agent = Agent(client=client, memory=memory, settings=settings)  # type: ignore[arg-type]
+
+    turn1 = asyncio.create_task(agent.run_turn("One"))
+    await asyncio.wait_for(first_entered.wait(), timeout=2.0)
+    turn2 = asyncio.create_task(agent.run_turn("Two"))
+    await asyncio.sleep(0.02)
+    release_first.set()
+
+    assert await asyncio.wait_for(turn1, timeout=2.0) == "Reply 1"
+    assert await asyncio.wait_for(turn2, timeout=2.0) == "Reply 2"
+    assert client.seen_user_history == [["One"], ["One", "Two"]]
+    assert len(agent._active_turns) == 0

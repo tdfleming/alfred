@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nextStateFromAudioLevel, shouldHandleCaptureVisibility } from "../hooks/useAlfred";
 import { AlfredClient } from "./client";
 import type { WsEvent } from "./types";
 
@@ -212,5 +213,55 @@ describe("AlfredClient", () => {
     client.connect(() => {});
     expect(MockWebSocket.instances).toHaveLength(0);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("skips capture-hide IPC and ack on non-orb views when handleCaptureVisibility is false", async () => {
+    const onHideForCapture = vi.fn();
+    const onRestoreAfterCapture = vi.fn();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new AlfredClient(
+      {
+        base_url: "http://127.0.0.1:50002",
+        ws_url: "ws://127.0.0.1:50002/ws",
+        token: "tok-non-orb",
+      },
+      {
+        handleCaptureVisibility: false,
+        onHideForCapture,
+        onRestoreAfterCapture,
+      },
+    );
+
+    const events: WsEvent[] = [];
+    client.connect((event) => events.push(event));
+    const ws = MockWebSocket.instances[0];
+
+    ws.emitMessage({ type: "hide_for_capture", payload: {} });
+    ws.emitMessage({ type: "restore_after_capture", payload: {} });
+    await Promise.resolve();
+
+    expect(onHideForCapture).not.toHaveBeenCalled();
+    expect(onRestoreAfterCapture).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(events.map((e) => e.type)).toEqual([
+      "hide_for_capture",
+      "restore_after_capture",
+    ]);
+
+    expect(shouldHandleCaptureVisibility("")).toBe(true);
+    expect(shouldHandleCaptureVisibility("?view=orb")).toBe(true);
+    expect(shouldHandleCaptureVisibility("?view=hud")).toBe(false);
+    expect(shouldHandleCaptureVisibility("?view=confirm")).toBe(false);
+
+    client.disconnect();
+  });
+
+  it("keeps stopped state when audio_level arrives with idle", () => {
+    expect(nextStateFromAudioLevel("stopped", "idle")).toBe("stopped");
+    expect(nextStateFromAudioLevel("stopped", "listening")).toBe("stopped");
+    expect(nextStateFromAudioLevel("idle", "listening")).toBe("listening");
+    expect(nextStateFromAudioLevel("listening", undefined)).toBe("listening");
   });
 });

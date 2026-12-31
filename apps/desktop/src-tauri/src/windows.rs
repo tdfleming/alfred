@@ -37,16 +37,53 @@ pub fn compute_confirm_position(
     (x, y)
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SavedVisibility {
     orb: bool,
     confirm: bool,
     hud: bool,
 }
 
+#[derive(Debug, Default)]
+struct CaptureVisibilityInner {
+    in_capture: bool,
+    saved: Option<SavedVisibility>,
+}
+
 #[derive(Default)]
 pub struct CaptureVisibilityState {
-    saved: Mutex<Option<SavedVisibility>>,
+    inner: Mutex<CaptureVisibilityInner>,
+}
+
+impl CaptureVisibilityState {
+    fn begin_capture<F>(&self, snapshot: F) -> bool
+    where
+        F: FnOnce() -> SavedVisibility,
+    {
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.in_capture {
+            return false;
+        }
+        guard.in_capture = true;
+        guard.saved = Some(snapshot());
+        true
+    }
+
+    fn end_capture(&self) -> Option<SavedVisibility> {
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.in_capture = false;
+        guard.saved.take()
+    }
+}
+
+pub fn should_show_confirm_popover(requested: bool, hud_visible: bool, orb_visible: bool) -> bool {
+    requested && !hud_visible && orb_visible
 }
 
 pub fn set_window_mode<R: Runtime>(app: &AppHandle<R>, mode: &str) -> Result<(), String> {
@@ -114,6 +151,19 @@ pub fn set_confirm_popover_visible<R: Runtime>(
         return Ok(());
     }
 
+    let hud_visible = app
+        .get_webview_window(HUD_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let orb_visible = app
+        .get_webview_window(ORB_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if !should_show_confirm_popover(visible, hud_visible, orb_visible) {
+        let _ = confirm.hide();
+        return Ok(());
+    }
+
     if let Some(orb) = app.get_webview_window(ORB_LABEL) {
         if let (Ok(orb_pos), Ok(orb_size)) = (orb.outer_position(), orb.outer_size()) {
             let monitor = orb
@@ -164,23 +214,16 @@ pub fn hide_windows_for_capture<R: Runtime>(
     app: &AppHandle<R>,
     state: &CaptureVisibilityState,
 ) -> Result<(), String> {
-    let mut guard = match state.saved.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
+    let is_vis = |label: &str| {
+        app.get_webview_window(label)
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false)
     };
-    if guard.is_none() {
-        let is_vis = |label: &str| {
-            app.get_webview_window(label)
-                .and_then(|w| w.is_visible().ok())
-                .unwrap_or(false)
-        };
-        *guard = Some(SavedVisibility {
-            orb: is_vis(ORB_LABEL),
-            confirm: is_vis(CONFIRM_LABEL),
-            hud: is_vis(HUD_LABEL),
-        });
-    }
-    drop(guard);
+    state.begin_capture(|| SavedVisibility {
+        orb: is_vis(ORB_LABEL),
+        confirm: is_vis(CONFIRM_LABEL),
+        hud: is_vis(HUD_LABEL),
+    });
 
     for label in [ORB_LABEL, CONFIRM_LABEL, HUD_LABEL] {
         if let Some(window) = app.get_webview_window(label) {
@@ -194,11 +237,7 @@ pub fn restore_windows_after_capture<R: Runtime>(
     app: &AppHandle<R>,
     state: &CaptureVisibilityState,
 ) -> Result<(), String> {
-    let saved = match state.saved.lock() {
-        Ok(mut g) => g.take(),
-        Err(poisoned) => poisoned.into_inner().take(),
-    };
-    if let Some(vis) = saved {
+    if let Some(vis) = state.end_capture() {
         for (label, should_show) in [
             (ORB_LABEL, vis.orb),
             (CONFIRM_LABEL, vis.confirm),
@@ -254,5 +293,44 @@ mod tests {
         let (x, y) = compute_confirm_position(orb, 320.0, 160.0, screen);
         assert_eq!(x, 968.0);
         assert_eq!(y, 740.0);
+    }
+
+    #[test]
+    fn test_capture_visibility_preserves_original_snapshot_on_duplicate_hide() {
+        let state = CaptureVisibilityState::default();
+        let initial = SavedVisibility {
+            orb: true,
+            confirm: false,
+            hud: false,
+        };
+        let hidden = SavedVisibility {
+            orb: false,
+            confirm: false,
+            hud: false,
+        };
+
+        assert!(state.begin_capture(|| initial));
+        assert!(!state.begin_capture(|| hidden));
+
+        assert_eq!(state.end_capture(), Some(initial));
+        assert_eq!(state.end_capture(), None);
+
+        let hud_open = SavedVisibility {
+            orb: false,
+            confirm: false,
+            hud: true,
+        };
+        assert!(state.begin_capture(|| hud_open));
+        assert_eq!(state.end_capture(), Some(hud_open));
+    }
+
+    #[test]
+    fn test_should_show_confirm_popover() {
+        assert!(should_show_confirm_popover(true, false, true));
+        assert!(!should_show_confirm_popover(true, true, false));
+        assert!(!should_show_confirm_popover(true, true, true));
+        assert!(!should_show_confirm_popover(true, false, false));
+        assert!(!should_show_confirm_popover(false, false, true));
+        assert!(!should_show_confirm_popover(false, true, false));
     }
 }

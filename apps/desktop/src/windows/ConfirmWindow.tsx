@@ -6,7 +6,9 @@ import { isTauriRuntime } from "../lib/client";
 
 /** Auto-shown floating confirmation popover positioned adjacent to the Orb. */
 export function ConfirmWindow() {
-  const { pendingConfirm, resolveConfirm } = useAlfred();
+  const { pendingConfirm, resolveConfirm } = useAlfred({
+    handleCaptureVisibility: false,
+  });
   const isVisible = pendingConfirm !== null;
 
   useEffect(() => {

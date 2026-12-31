@@ -280,7 +280,7 @@ def test_emergency_stop_endpoint_cancels_pending_confirmations(tmp_path: Path) -
             loop.close()
             assert result_holder["outcome"] == (False, "cancelled")
             assert agent.cancelled is True
-            assert voice.interrupt_calls == [VoiceState.IDLE]
+            assert voice.interrupt_calls == [VoiceState.STOPPED]
 
             seen_events = [ws.receive_json(), ws.receive_json()]
             event_types = [e["type"] for e in seen_events]
@@ -618,7 +618,7 @@ def test_stop_cancels_inflight_chat_and_stale_voice_confirm_task(tmp_path: Path)
         assert chat_result["status"].json()["cancelled"] is True
         assert confirm_result["outcome"] == (False, "cancelled")
         assert voice.enter_confirm_cancelled.wait(timeout=1.0)
-        assert voice.interrupt_calls == [VoiceState.IDLE]
+        assert voice.interrupt_calls == [VoiceState.STOPPED]
 
 
 async def test_voice_preamble_before_confirm_tool_does_not_self_cancel(tmp_path: Path) -> None:
@@ -849,3 +849,109 @@ def test_uvicorn_config_disables_access_log_to_protect_ws_token(
             with client.websocket_connect(f"/ws?token={secret_token}") as ws:
                 ws.send_text("ping")
     assert all(secret_token not in rec.getMessage() for rec in caplog.records)
+
+
+def test_stop_transitions_voice_pipeline_to_stopped_drops_audio_level_and_resumes(
+    tmp_path: Path,
+) -> None:
+    import numpy as np
+
+    from alfred.voice.pipeline import VoicePipeline
+
+    class _NoopAudioIO:
+        aec_active = True
+
+        def start_capture(self, _on_frame: Any) -> None:
+            return None
+
+        def stop_capture(self) -> None:
+            return None
+
+        def play_pcm(self, _pcm: np.ndarray, _sample_rate: int) -> None:
+            return None
+
+        def stop_playback(self) -> None:
+            return None
+
+        def is_playing(self) -> bool:
+            return False
+
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    audio = _NoopAudioIO()
+    clock_val = [10.0]
+    pipeline = VoicePipeline(
+        settings,
+        audio,  # type: ignore[arg-type]
+        stt=None,
+        tts=None,
+        clock=lambda: clock_val[0],
+    )
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=_FakeAgent(memory),  # type: ignore[arg-type]
+        voice_pipeline=pipeline,
+    )
+    runtime = app.state.runtime
+    pipeline.on_event = runtime.handle_voice_event
+    pipeline.on_interrupt = runtime.cancel_active_voice_turn
+
+    with TestClient(app) as client:
+        asyncio.run_coroutine_threadsafe(pipeline.start(), runtime._loop).result(timeout=2.0)
+
+        with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
+            # First POST /api/stop sets VoiceState.STOPPED (not IDLE).
+            stop_resp = client.post("/api/stop", headers=_auth_headers())
+            assert stop_resp.status_code == 200
+            assert stop_resp.json()["state"] == "stopped"
+            assert pipeline.state == VoiceState.STOPPED
+            assert pipeline.enabled is True
+
+            # Drain state_changed events emitted by stop.
+            first = ws.receive_json()
+            second = ws.receive_json()
+            assert first["type"] == "state_changed"
+            assert first["payload"]["state"] == "stopped"
+            assert second["type"] == "state_changed"
+            assert second["payload"]["state"] == "stopped"
+
+            # Audio frames while STOPPED emit no audio_level and never trigger wake listening.
+            clock_val[0] = 20.0
+            pipeline.handle_audio_frame(np.full(1600, 0.2, dtype=np.float32), rms=0.2)
+            assert pipeline.state == VoiceState.STOPPED
+
+            # Stale in-flight audio_level with state="idle" is dropped by handle_voice_event.
+            asyncio.run_coroutine_threadsafe(
+                runtime.handle_voice_event("audio_level", {"level": 0.4, "state": "idle"}),
+                runtime._loop,
+            ).result(timeout=2.0)
+            assert pipeline.state == VoiceState.STOPPED
+
+            # Explicit POST /api/voice/listen resumes cleanly from STOPPED -> LISTENING.
+            listen_resp = client.post("/api/voice/listen", headers=_auth_headers())
+            assert listen_resp.status_code == 200
+            assert listen_resp.json() == {"state": "listening"}
+            assert pipeline.state == VoiceState.LISTENING
+            next_ev = ws.receive_json()
+            assert next_ev == {
+                "type": "state_changed",
+                "payload": {"state": "listening", "previous": "stopped"},
+            }
+
+            # Stop again, then verify POST /api/voice/toggle {"enabled": true} resumes -> IDLE.
+            stop_resp2 = client.post("/api/stop", headers=_auth_headers())
+            assert stop_resp2.status_code == 200
+            assert pipeline.state == VoiceState.STOPPED
+
+            toggle_resp = client.post(
+                "/api/voice/toggle",
+                headers=_auth_headers(),
+                json={"enabled": True},
+            )
+            assert toggle_resp.status_code == 200
+            assert toggle_resp.json() == {"enabled": True, "voice_state": "idle"}
+            assert pipeline.state == VoiceState.IDLE

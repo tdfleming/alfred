@@ -10,6 +10,7 @@ import type {
 } from "./types";
 
 export interface AlfredClientHooks {
+  handleCaptureVisibility?: boolean;
   onHideForCapture?: () => Promise<void> | void;
   onRestoreAfterCapture?: () => Promise<void> | void;
   onConnectionChange?: (connected: boolean) => void;
@@ -175,9 +176,10 @@ export class AlfredClient {
         if (!parsed || typeof parsed.type !== "string") {
           return;
         }
-        if (parsed.type === "hide_for_capture") {
+        const shouldHandleCapture = this.hooks.handleCaptureVisibility ?? true;
+        if (shouldHandleCapture && parsed.type === "hide_for_capture") {
           void this.handleHideForCapture();
-        } else if (parsed.type === "restore_after_capture") {
+        } else if (shouldHandleCapture && parsed.type === "restore_after_capture") {
           void this.handleRestoreAfterCapture();
         }
         this.onEvent?.(parsed);

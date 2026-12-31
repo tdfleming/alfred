@@ -47,4 +47,4 @@ safety:
     - "(?i)diskutil\\s+erase"
     - "(?i)\\bmkfs\\b"
     - "(?i)\\bdd\\s+if="
-    - "(?i)(curl|wget)\\s+[^|]+\\|\\s*(sh|bash|zsh)"
+    - "(?i)\\b(curl|wget)\\b[^;&\\n]*\\|\\s*(?:/\\S*/)?(sh|bash|zsh)\\b"

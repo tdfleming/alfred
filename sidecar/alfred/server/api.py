@@ -432,6 +432,13 @@ class _ServerRuntime:
             and payload.get("state") in {"listening", "stopped"}
         ):
             self.cancel_active_voice_turn()
+        if event_type == "audio_level":
+            with self._lock:
+                pipeline = self.voice_pipeline
+            if pipeline is not None and pipeline.state == VoiceState.STOPPED:
+                return
+            if payload.get("state") == VoiceState.STOPPED.value:
+                return
         await self.event_bus.broadcast(event_type, payload)
 
     async def emergency_stop(self, *, emit_event: bool = True) -> int:
@@ -453,7 +460,7 @@ class _ServerRuntime:
 
         if pipeline is not None:
             try:
-                pipeline.interrupt(VoiceState.IDLE)
+                pipeline.interrupt(VoiceState.STOPPED)
             except Exception:
                 logger.debug("Ignoring voice interrupt error during emergency stop", exc_info=True)
 

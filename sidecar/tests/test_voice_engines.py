@@ -153,8 +153,39 @@ def test_tts_kokoro_error_falls_back_to_say(tmp_path: Path, monkeypatch) -> None
     pcm, sr = tts.synthesize("Fallback works.")
     assert calls
     assert calls[0][0] == "/usr/bin/say"
+    assert calls[0][-2:] == ["--", "Fallback works."]
     assert sr == 22050
     assert pcm.dtype == np.float32
+    assert np.allclose(pcm, expected, atol=1e-6)
+
+
+def test_tts_say_passes_end_of_options_before_leading_dash_text(monkeypatch) -> None:
+    calls: list[list[str]] = []
+    expected = np.linspace(-0.25, 0.25, 1102, dtype=np.float32)
+
+    class FakeProc:
+        def __init__(self, cmd: list[str], **_kwargs) -> None:
+            calls.append(cmd)
+            out_idx = cmd.index("-o") + 1
+            _write_test_wav(Path(cmd[out_idx]), expected, sample_rate=22050)
+            self.returncode = 0
+
+        def communicate(self, timeout=None) -> tuple[bytes, bytes]:
+            return b"", b""
+
+        def poll(self) -> int:
+            return 0
+
+        def terminate(self) -> None:
+            pass
+
+    monkeypatch.setattr("alfred.voice.tts.subprocess.Popen", FakeProc)
+
+    tts = LocalTTS(voice="bm_george", fallback_voice="Daniel", enable_kokoro=False)
+    pcm, sr = tts.synthesize("-5 degrees")
+    assert calls
+    assert calls[0][-2:] == ["--", "-5 degrees"]
+    assert sr == 22050
     assert np.allclose(pcm, expected, atol=1e-6)
 
 

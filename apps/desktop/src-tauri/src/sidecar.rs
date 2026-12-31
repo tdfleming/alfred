@@ -356,14 +356,53 @@ impl SidecarSupervisor {
     }
 
     pub fn trigger_emergency_stop(&self) -> Result<(), String> {
+        self.trigger_emergency_stop_with_timeouts(EMERGENCY_STOP_TIMEOUT, SHUTDOWN_GRACE)
+    }
+
+    fn force_terminate_process_group(&self, grace: Duration) -> bool {
+        let (mut child, pgid) = match self.process.lock() {
+            Ok(mut guard) => (guard.child.take(), guard.pgid.take()),
+            Err(poisoned) => {
+                let mut guard = poisoned.into_inner();
+                (guard.child.take(), guard.pgid.take())
+            }
+        };
+        self.ready.store(false, Ordering::Release);
+        if let Some(pgid) = pgid {
+            terminate_process_group(pgid, &mut child, grace);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn trigger_emergency_stop_with_timeouts(
+        &self,
+        http_timeout: Duration,
+        kill_grace: Duration,
+    ) -> Result<(), String> {
         let url = format!("{}/api/stop", self.connection.base_url);
-        let resp = self
+        let resp = match self
             .http
             .post(&url)
             .bearer_auth(&self.connection.token)
-            .timeout(EMERGENCY_STOP_TIMEOUT)
+            .timeout(http_timeout)
             .send()
-            .map_err(|err| format!("POST /api/stop failed: {err}"))?;
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                eprintln!(
+                    "[alfred] POST /api/stop failed ({err}); activating hard emergency-stop fallback"
+                );
+                let terminated = self.force_terminate_process_group(kill_grace);
+                let detail = if terminated {
+                    "hard fallback terminated sidecar process group"
+                } else {
+                    "hard fallback skipped (no managed process group)"
+                };
+                return Err(format!("POST /api/stop failed ({err}); {detail}"));
+            }
+        };
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().unwrap_or_default();
@@ -568,5 +607,94 @@ mod tests {
         terminate_process_group(pgid, &mut opt_child, Duration::from_millis(300));
         assert!(opt_child.is_none());
         assert!(!process_group_alive(pgid));
+    }
+
+    #[test]
+    fn test_emergency_stop_hard_fallback_terminates_unresponsive_sidecar() {
+        let listener = TcpListener::bind((LOOPBACK_HOST, 0)).expect("bind hanging server");
+        listener
+            .set_nonblocking(true)
+            .expect("set listener nonblocking");
+        let port = listener.local_addr().unwrap().port();
+        let stop_server = std::sync::Arc::new(AtomicBool::new(false));
+        let stop_flag = stop_server.clone();
+        let server_thread = thread::spawn(move || {
+            let mut held_stream = None;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !stop_flag.load(Ordering::Acquire) && Instant::now() < deadline {
+                if held_stream.is_none() {
+                    if let Ok((stream, _)) = listener.accept() {
+                        held_stream = Some(stream);
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            drop(held_stream);
+        });
+
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn().expect("spawn dummy sidecar group");
+        let pgid = child.id();
+        assert!(process_group_alive(pgid));
+
+        let http = Client::builder().no_proxy().build().unwrap();
+        let sup = SidecarSupervisor {
+            connection: SidecarConnection::from_port_and_token(port, "test-tok".to_string()),
+            process: Mutex::new(ProcessState {
+                child: Some(child),
+                pgid: Some(pgid),
+            }),
+            ready: AtomicBool::new(true),
+            http,
+        };
+
+        let err = sup
+            .trigger_emergency_stop_with_timeouts(
+                Duration::from_millis(150),
+                Duration::from_millis(300),
+            )
+            .expect_err("timeout should return error after hard fallback");
+        stop_server.store(true, Ordering::Release);
+        let _ = server_thread.join();
+
+        assert!(err.contains("hard fallback terminated sidecar process group"));
+        assert!(!sup.is_ready());
+        assert!(!process_group_alive(pgid));
+    }
+
+    #[test]
+    fn test_emergency_stop_hard_fallback_without_pgid_does_not_panic() {
+        let port = allocate_free_port().unwrap();
+        let http = Client::builder().no_proxy().build().unwrap();
+        let sup = SidecarSupervisor {
+            connection: SidecarConnection::from_port_and_token(port, "test-tok".to_string()),
+            process: Mutex::new(ProcessState {
+                child: None,
+                pgid: None,
+            }),
+            ready: AtomicBool::new(true),
+            http,
+        };
+
+        let err = sup
+            .trigger_emergency_stop_with_timeouts(
+                Duration::from_millis(150),
+                Duration::from_millis(100),
+            )
+            .expect_err("dead endpoint should return error");
+        assert!(err.contains("hard fallback skipped"));
+        assert!(!sup.is_ready());
     }
 }
