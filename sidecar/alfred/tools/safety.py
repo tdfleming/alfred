@@ -243,11 +243,18 @@ class SafetyGuard:
     """Path, shell command, secret, and argument-redaction policy engine."""
 
     def __init__(self, settings: Settings) -> None:
+        self.reload(settings)
+
+    def reload(self, settings: Settings) -> None:
+        """Rebuild the path and shell rules from current settings."""
         path_patterns = list(
             dict.fromkeys(
                 [
                     *DEFAULT_DENIED_PATH_PATTERNS,
                     str(settings.mcp_config_path),  # holds MCP server API keys
+                    # The model must not edit its own settings or database through file tools.
+                    str(settings.user_settings_path),
+                    f"{settings.db_path}*",
                     *settings.safety.denied_path_patterns,
                 ]
             )

@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import json
-import logging
 import os
 from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
-logger = logging.getLogger(__name__)
-
+from alfred.user_settings import apply_user_settings
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "settings.yaml"
 
@@ -94,6 +91,19 @@ class Settings(BaseModel):
     safety: SafetySettings = Field(default_factory=SafetySettings)
     coding: CodingSettings = Field(default_factory=CodingSettings)
 
+    # Values before user changes, and dotted keys fixed by environment variables.
+    _defaults: Settings | None = PrivateAttr(default=None)
+    _environment_keys: frozenset[str] = PrivateAttr(default=frozenset())
+
+    def defaults_snapshot(self) -> Settings:
+        """Return these settings as they were before settings.json was applied."""
+        return (self._defaults or self).model_copy(deep=True)
+
+    @property
+    def environment_keys(self) -> frozenset[str]:
+        """Return the dotted names of settings fixed by environment variables."""
+        return self._environment_keys
+
     @property
     def resolved_data_dir(self) -> Path:
         """Return the expanded, resolved data directory path."""
@@ -126,12 +136,17 @@ class Settings(BaseModel):
 
     @property
     def voice_prefs_path(self) -> Path:
-        """Return the persisted user voice preference JSON path."""
+        """Return the voice preference path used before settings.json existed."""
         return self.resolved_data_dir / "voice.json"
+
+    @property
+    def user_settings_path(self) -> Path:
+        """Return the path of the user's saved setting changes."""
+        return self.resolved_data_dir / "settings.json"
 
 
 def load_settings(config_path: Path | None = None) -> Settings:
-    """Load Settings from YAML and apply ALFRED_* environment variable overrides."""
+    """Load settings from YAML, then the user's saved changes, then ALFRED_* variables."""
     raw: dict = {}
     if config_path is not None:
         resolved_cfg = Path(config_path)
@@ -147,26 +162,17 @@ def load_settings(config_path: Path | None = None) -> Settings:
 
     if env_data_dir := os.environ.get("ALFRED_DATA_DIR"):
         settings.data_dir = env_data_dir
+
+    settings._defaults = settings.model_copy(deep=True)
+    apply_user_settings(settings)
+
+    environment_keys: set[str] = set()
     if env_splash_url := os.environ.get("ALFRED_SPLASH_URL"):
         settings.splash.base_url = env_splash_url
+        environment_keys.add("splash.base_url")
     if env_model := os.environ.get("ALFRED_MODEL"):
         settings.splash.model = env_model
-
-    if settings.voice_prefs_path.is_file():
-        try:
-            prefs = json.loads(settings.voice_prefs_path.read_text(encoding="utf-8"))
-            if isinstance(prefs, dict):
-                voice = prefs.get("tts_voice")
-                if isinstance(voice, str) and voice.strip():
-                    settings.voice.tts_voice = voice.strip()
-                speed = prefs.get("tts_speed")
-                if isinstance(speed, (int, float)) and not isinstance(speed, bool):
-                    settings.voice.tts_speed = max(0.75, min(1.4, float(speed)))
-        except Exception as exc:
-            logger.warning(
-                "Ignoring invalid voice preferences at %s: %s",
-                settings.voice_prefs_path,
-                exc,
-            )
+        environment_keys.add("splash.model")
+    settings._environment_keys = frozenset(environment_keys)
 
     return settings

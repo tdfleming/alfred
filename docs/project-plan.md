@@ -93,7 +93,7 @@ All user state lives outside git under `~/.alfred/` (overridable via `ALFRED_DAT
 - `alfred.db` — SQLite database (`memories`, `sessions`, `messages`, `action_logs`, `kv_state`, `coding_jobs`). `messages.tool_records` keeps a redacted, shortened record of each reply's tool calls; the column is added to older databases on startup.
 - `actions.log` — Append-only redacted JSONL audit trail of every tool execution attempt.
 - `mcp.json` — Local stdio MCP server definitions (`0600` file permissions).
-- `voice.json` — Selected TTS voice ID and playback speed persisted from the HUD.
+- `settings.json` — Settings the user has changed, layered over `config/settings.yaml` (`0600` file permissions). Replaces `voice.json`, which is renamed `voice.json.migrated` on first start.
 - `window_state.json` — Last Floating Orb screen coordinates persisted by the Rust shell.
 - `models/kokoro/` — Local ONNX weights (`kokoro-v1.0.onnx`, `voices-v1.0.bin`).
 - `notes/` & `plugins/` — Local Markdown notes and user drop-in Python `ToolProvider` modules.

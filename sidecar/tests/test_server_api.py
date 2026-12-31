@@ -1442,7 +1442,7 @@ def test_voice_config_preview_and_status_fields(tmp_path: Path, monkeypatch) -> 
             "tts_engine": "kokoro",
         }
         assert voice.tts.voice == "bm_daniel"  # type: ignore[attr-defined]
-        assert settings.voice_prefs_path.is_file()
+        assert settings.user_settings_path.is_file()
 
         monkeypatch.setenv("ALFRED_DATA_DIR", str(settings.resolved_data_dir))
         reloaded = load_settings()

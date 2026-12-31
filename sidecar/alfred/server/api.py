@@ -6,8 +6,6 @@ import asyncio
 import hmac
 import json
 import logging
-import os
-import tempfile
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
@@ -23,6 +21,7 @@ from alfred.brain.client import SplashClient, ToolCallRequest
 from alfred.brain.memory import CodingJobRecord, MemoryStore
 from alfred.cli import build_tool_registry
 from alfred.config import Settings
+from alfred.server.settings_routes import SettingsService, register_settings_routes
 from alfred.server.ws import EventBus
 from alfred.tools.coding import CodingJobManager
 from alfred.tools.mcp import (
@@ -39,6 +38,7 @@ from alfred.tools.system import (
     check_macos_permissions,
     request_macos_permission,
 )
+from alfred.user_settings import SettingsStore
 from alfred.voice.pipeline import VoicePipeline, VoiceState
 from alfred.voice.tts import KOKORO_VOICE_CATALOG, _find_kokoro_assets
 
@@ -83,23 +83,6 @@ class VoicePreviewBody(BaseModel):
     """Request body for POST /api/voice/preview."""
 
     text: str = "At your service, sir. Kokoro neural voice is active."
-
-
-def _save_voice_prefs(settings: Settings, voice: str, speed: float) -> None:
-    """Atomically persist user voice selection and speed to ~/.alfred/voice.json."""
-    prefs_path: Path = settings.voice_prefs_path
-    prefs_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({"tts_voice": voice, "tts_speed": float(speed)}, indent=2) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=".voice.", suffix=".tmp", dir=str(prefs_path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-        os.replace(tmp_path, prefs_path)
-    except Exception:
-        with suppress(OSError):
-            tmp_path.unlink(missing_ok=True)
-        raise
 
 
 class PermissionRequestBody(BaseModel):
@@ -640,6 +623,7 @@ def create_app(
     if not auth_token or not auth_token.strip():
         raise ValueError("auth_token must be a non-empty string")
 
+    settings_store = SettingsStore(settings)
     bus = event_bus or EventBus(capture_ack_timeout=capture_ack_timeout)
     resolved_memory = memory or MemoryStore(settings.db_path)
     owns_client = client is None
@@ -682,6 +666,17 @@ def create_app(
         confirm_mgr=resolved_confirm,
         voice_pipeline=voice_pipeline,
         coding_manager=resolved_coding,
+    )
+
+    settings_service = SettingsService(
+        settings_store,
+        agent=resolved_agent,  # type: ignore[arg-type]
+        client=resolved_client,
+        confirm_mgr=resolved_confirm,
+        guards=(guard, registry.safety_guard),
+        event_bus=bus,
+        get_voice_pipeline=lambda: runtime.voice_pipeline,
+        has_active_turn=runtime.has_active_turn,
     )
 
     if resolved_confirm.on_request is None:
@@ -793,7 +788,7 @@ def create_app(
             "https://tauri.localhost",
         ],
         allow_credentials=False,
-        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )
     app.state.event_bus = bus
@@ -949,8 +944,10 @@ def create_app(
 
     @app.post("/api/config/effort", dependencies=[Depends(require_auth)])
     async def post_effort(body: EffortBody) -> dict[str, str]:
-        updated = resolved_agent.set_effort_mode(body.mode)
-        return {"effort_mode": updated}
+        await settings_service.update({"effort_mode": body.mode})
+        return {"effort_mode": resolved_agent.effort_mode}
+
+    register_settings_routes(app, settings_service, require_auth)
 
     @app.post("/api/voice/toggle", dependencies=[Depends(require_auth)])
     async def post_voice_toggle(body: VoiceToggleBody) -> dict[str, Any]:
@@ -984,16 +981,12 @@ def create_app(
             next_voice = cleaned
         next_speed = settings.voice.tts_speed if body.speed is None else float(body.speed)
 
-        settings.voice.tts_voice = next_voice
-        settings.voice.tts_speed = next_speed
+        await settings_service.update(
+            {"voice.tts_voice": next_voice, "voice.tts_speed": next_speed}
+        )
 
         pipeline = runtime.voice_pipeline
         tts_obj = getattr(pipeline, "tts", None) if pipeline is not None else None
-        if tts_obj is not None and hasattr(tts_obj, "set_voice"):
-            tts_obj.set_voice(next_voice, speed=next_speed)
-
-        _save_voice_prefs(settings, next_voice, next_speed)
-
         if tts_obj is not None and hasattr(tts_obj, "engine"):
             tts_engine = str(tts_obj.engine)
         else:

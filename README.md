@@ -16,7 +16,7 @@ Verify Splash is reachable and reports vision support:
 curl -s http://127.0.0.1:8001/v1/models
 ```
 
-Configuration lives in [`config/settings.yaml`](config/settings.yaml) (persona, Splash URL/model profiles, wake word, effort defaults, and safety denylists/blocklists). Persistent memory (`alfred.db`), notes (`notes/`), and the JSONL audit log (`actions.log`) are stored under `~/.alfred/` by default.
+Default configuration lives in [`config/settings.yaml`](config/settings.yaml) (persona, Splash URL/model profiles, wake word, effort defaults, and safety denylists/blocklists). Your own changes are saved separately in `~/.alfred/settings.json`, which takes priority over the defaults. Persistent memory (`alfred.db`), notes (`notes/`), and the JSONL audit log (`actions.log`) are stored under `~/.alfred/` by default.
 
 ## Quick Start
 
