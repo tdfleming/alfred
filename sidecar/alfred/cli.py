@@ -1,19 +1,61 @@
-"""Standalone CLI runner for Alfred (Stage 1/2: Brain, Memory & Voice)."""
+"""Standalone CLI runner for Alfred (Brain, Memory, Voice & macOS Hands)."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
+import select
 import sys
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
 from alfred.brain.agent import VALID_EFFORT_MODES, Agent
-from alfred.brain.client import SplashClient
+from alfred.brain.client import SplashClient, ToolCallRequest
 from alfred.brain.memory import MemoryStore
 from alfred.config import Settings, load_settings
+from alfred.tools.files import FilesToolProvider
+from alfred.tools.input import InputToolProvider, is_accessibility_trusted
+from alfred.tools.memory_tools import MemoryToolProvider
+from alfred.tools.registry import ToolRegistry
+from alfred.tools.safety import (
+    AuditLogger,
+    ConfirmRequest,
+    ConfirmationManager,
+    SafetyGuard,
+)
+from alfred.tools.system import SystemToolProvider, check_macos_permissions
+
+logger = logging.getLogger(__name__)
+
+_KEYCODE_Q = 12
+
+
+def build_tool_registry(
+    settings: Settings,
+    memory: MemoryStore,
+    *,
+    confirm_mgr: ConfirmationManager | None = None,
+) -> tuple[ToolRegistry, ConfirmationManager]:
+    """Construct ToolRegistry with built-in providers and discovered plugins."""
+    guard = SafetyGuard(settings)
+    audit = AuditLogger(settings.actions_log_path, memory, guard)
+    mgr = confirm_mgr or ConfirmationManager(
+        timeout_seconds=float(settings.safety.confirm_timeout_seconds)
+    )
+    registry = ToolRegistry(guard, mgr, audit)
+    registry.register_provider(SystemToolProvider())
+    registry.register_provider(InputToolProvider(guard))
+    registry.register_provider(FilesToolProvider(settings, guard))
+    registry.register_provider(MemoryToolProvider(memory))
+
+    bundled_plugins_dir = Path(__file__).resolve().parent / "tools" / "plugins"
+    user_plugins_dir = settings.resolved_data_dir / "plugins"
+    registry.discover_plugins(bundled_plugins_dir)
+    registry.discover_plugins(user_plugins_dir)
+    return registry, mgr
 
 
 def _print_help() -> None:
@@ -22,13 +64,21 @@ def _print_help() -> None:
     print("  /memories                      List persistent memories")
     print("  /remember <fact>               Save a persistent memory")
     print("  /forget <id>                   Delete a memory by ID")
+    print("  /permissions                   Check macOS permissions")
+    print("  /stop                          Emergency stop active turn and pending confirmations")
     print("  /listen                        Run microphone diagnostic or trigger voice listen")
     print("  /status                        Check Splash server health")
     print("  /quit                          Exit Alfred CLI")
 
 
-def _handle_slash_command(line: str, agent: Agent, memory: MemoryStore) -> str | None:
-    """Handle synchronous slash commands; return 'quit', 'status', or None."""
+def _handle_slash_command(
+    line: str,
+    agent: Agent,
+    memory: MemoryStore,
+    *,
+    on_stop: Callable[[], None] | None = None,
+) -> str | None:
+    """Handle synchronous slash commands; return 'quit', 'status', 'listen', or None."""
     parts = line.strip().split(maxsplit=1)
     cmd = parts[0].lower()
     arg = parts[1].strip() if len(parts) > 1 else ""
@@ -42,6 +92,23 @@ def _handle_slash_command(line: str, agent: Agent, memory: MemoryStore) -> str |
         return "status"
     if cmd == "/listen":
         return "listen"
+    if cmd == "/stop":
+        if on_stop is not None:
+            on_stop()
+        else:
+            agent.cancel()
+        print("Emergency stop triggered.")
+        return None
+    if cmd == "/permissions":
+        status = check_macos_permissions()
+        print(
+            f"Microphone: {'ok' if status.microphone else 'missing'} | "
+            f"Accessibility: {'ok' if status.accessibility else 'missing'} | "
+            f"Screen Recording: {'ok' if status.screen_recording else 'missing'}"
+        )
+        for tip in status.missing_instructions():
+            print(f"  - {tip}")
+        return None
     if cmd == "/effort":
         if not arg:
             print(f"Current effort mode: {agent.effort_mode}")
@@ -78,6 +145,111 @@ def _handle_slash_command(line: str, agent: Agent, memory: MemoryStore) -> str |
 
     print(f"Unknown command: {cmd}. Type /help for available commands.")
     return None
+
+
+def _parse_cli_confirm_answer(text: str) -> bool | None:
+    cleaned = text.strip().lower()
+    if cleaned in {"y", "yes", "allow", "approve"}:
+        return True
+    if cleaned in {"n", "no", "deny", "cancel"}:
+        return False
+    return None
+
+
+def _read_line_interruptible(stop_event: threading.Event) -> str | None:
+    """Read one line from stdin while allowing stop_event to abort waiting promptly."""
+    if hasattr(sys.stdin, "fileno"):
+        try:
+            fd = sys.stdin.fileno()
+        except Exception:
+            fd = -1
+        if fd >= 0:
+            while not stop_event.is_set():
+                try:
+                    ready, _, _ = select.select([fd], [], [], 0.1)
+                except (OSError, ValueError):
+                    return None
+                if ready:
+                    line = sys.stdin.readline()
+                    return line if line != "" else None
+            return None
+    return sys.stdin.readline() if not stop_event.is_set() else None
+
+
+class _EmergencyStopHotkey:
+    """Optional global macOS Ctrl+Opt+Q hotkey implemented via Quartz CGEventTap."""
+
+    def __init__(self, on_trigger: Callable[[], None]) -> None:
+        self._on_trigger = on_trigger
+        self._thread: threading.Thread | None = None
+        self._run_loop: Any | None = None
+        self._quartz: Any | None = None
+        self._active = False
+        self._stop_requested = False
+
+    def start(self) -> bool:
+        if not is_accessibility_trusted():
+            logger.debug("Skipping global Ctrl+Opt+Q hotkey (Accessibility not granted).")
+            return False
+        try:
+            import Quartz
+        except Exception:
+            return False
+
+        self._quartz = Quartz
+        ready = threading.Event()
+        started_ok = {"value": False}
+
+        def _tap_callback(_proxy: Any, event_type: int, event: Any, _refcon: Any) -> Any:
+            if event_type == Quartz.kCGEventKeyDown:
+                keycode = Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode)
+                flags = Quartz.CGEventGetFlags(event)
+                required = Quartz.kCGEventFlagMaskControl | Quartz.kCGEventFlagMaskAlternate
+                if keycode == _KEYCODE_Q and (flags & required) == required:
+                    self._on_trigger()
+            return event
+
+        def _runner() -> None:
+            mask = Quartz.CGEventMaskBit(Quartz.kCGEventKeyDown)
+            tap = Quartz.CGEventTapCreate(
+                Quartz.kCGSessionEventTap,
+                Quartz.kCGHeadInsertEventTap,
+                Quartz.kCGEventTapOptionListenOnly,
+                mask,
+                _tap_callback,
+                None,
+            )
+            if tap is None:
+                ready.set()
+                return
+            source = Quartz.CFMachPortCreateRunLoopSource(None, tap, 0)
+            run_loop = Quartz.CFRunLoopGetCurrent()
+            Quartz.CFRunLoopAddSource(run_loop, source, Quartz.kCFRunLoopCommonModes)
+            Quartz.CGEventTapEnable(tap, True)
+            self._run_loop = run_loop
+            if self._stop_requested:
+                ready.set()
+                return
+            started_ok["value"] = True
+            ready.set()
+            Quartz.CFRunLoopRun()
+
+        self._thread = threading.Thread(target=_runner, name="alfred-stop-hotkey", daemon=True)
+        self._thread.start()
+        ready.wait(timeout=1.0)
+        self._active = started_ok["value"]
+        return self._active
+
+    def stop(self) -> None:
+        self._stop_requested = True
+        if self._run_loop is not None and self._quartz is not None:
+            try:
+                self._quartz.CFRunLoopStop(self._run_loop)
+            except Exception:
+                pass
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+        self._active = False
 
 
 async def _iter_delta_queue(queue: asyncio.Queue[str | None]) -> AsyncIterator[str]:
@@ -143,6 +315,7 @@ def _build_voice_pipeline(
     settings: Settings,
     agent: Agent,
     *,
+    confirm_mgr: ConfirmationManager | None = None,
     audio_io: Any | None = None,
     stt: Any | None = None,
     tts: Any | None = None,
@@ -255,8 +428,16 @@ def _build_voice_pipeline(
                     return
             queue.put_nowait(delta)
 
+        def _on_tool_call(tc: ToolCallRequest) -> None:
+            print(f"\n[tool] {tc.name}", flush=True)
+
         try:
-            await agent.run_turn(text, input_source="voice", on_delta=_on_delta)
+            await agent.run_turn(
+                text,
+                input_source="voice",
+                on_delta=_on_delta,
+                on_tool_call=_on_tool_call,
+            )
         finally:
             with turn_lock:
                 turn_state["done"] = True
@@ -272,6 +453,10 @@ def _build_voice_pipeline(
                 except asyncio.CancelledError:
                     pass
             print()
+
+    def _on_confirm_decision(request_id: str, approved: bool, source: str) -> None:
+        if confirm_mgr is not None:
+            confirm_mgr.resolve(request_id, approved, source)
 
     def _on_event(event_type: str, payload: dict[str, Any]) -> None:
         if event_type == "error":
@@ -289,6 +474,7 @@ def _build_voice_pipeline(
         stt=resolved_stt,
         tts=resolved_tts,
         on_utterance=_on_utterance,
+        on_confirm_decision=_on_confirm_decision,
         on_event=_on_event,
         on_interrupt=_cancel_active_turn,
     )
@@ -303,34 +489,160 @@ async def _run_cli(args: argparse.Namespace) -> int:
 
     memory = MemoryStore(settings.db_path)
     client = SplashClient(settings)
-    agent = Agent(client=client, memory=memory, settings=settings, registry=None)
-    pipeline: Any | None = None
+    pipeline_holder: dict[str, Any | None] = {"pipeline": None}
+    confirm_lock = threading.Lock()
+    confirm_state: dict[str, Any] = {
+        "active_id": None,
+        "stop_event": None,
+        "repl_busy": False,
+    }
+    bg_tasks: set[asyncio.Task[None]] = set()
+    loop = asyncio.get_running_loop()
+
+    def _track_bg(task: asyncio.Task[None]) -> None:
+        bg_tasks.add(task)
+        task.add_done_callback(bg_tasks.discard)
+
+    def _stop_prompt_waiter(request_id: str | None = None) -> None:
+        with confirm_lock:
+            if request_id is not None and confirm_state["active_id"] != request_id:
+                return
+            stop_ev: threading.Event | None = confirm_state["stop_event"]
+            confirm_state["active_id"] = None
+            confirm_state["stop_event"] = None
+        if stop_ev is not None:
+            stop_ev.set()
+
+    confirm_mgr_holder: dict[str, ConfirmationManager] = {}
+
+    async def _prompt_cli_confirm(req: ConfirmRequest, stop_ev: threading.Event) -> None:
+        raw = await asyncio.to_thread(_read_line_interruptible, stop_ev)
+        if stop_ev.is_set():
+            return
+        mgr = confirm_mgr_holder["mgr"]
+        if raw is None:
+            mgr.resolve(req.request_id, False, "cli")
+            return
+        decision = _parse_cli_confirm_answer(raw)
+        if decision is None:
+            print("[confirm] Unrecognized response; denying.", flush=True)
+            mgr.resolve(req.request_id, False, "cli")
+        else:
+            mgr.resolve(req.request_id, decision, "cli")
+
+    async def _on_confirm_request(req: ConfirmRequest) -> None:
+        tag = "CONFIRM - DESTRUCTIVE" if req.destructive else "CONFIRM"
+        print(f"\n[{tag}] {req.tool_name}: {req.summary}", flush=True)
+        stop_ev = threading.Event()
+        with confirm_lock:
+            confirm_state["active_id"] = req.request_id
+            confirm_state["stop_event"] = stop_ev
+            repl_busy = bool(confirm_state["repl_busy"])
+
+        prompt_hint = "[y/N] " if req.destructive else "[y/n] "
+        pipeline = pipeline_holder["pipeline"]
+        if pipeline is not None:
+            speech = (
+                f"Confirm destructive action: {req.summary}. Say yes confirm or no cancel."
+                if req.destructive
+                else f"Confirm {req.summary}. Say allow or deny."
+            )
+            _track_bg(
+                asyncio.create_task(
+                    pipeline.enter_confirmation(
+                        req.request_id, speech, destructive=req.destructive
+                    )
+                )
+            )
+            print(f"Approve via voice or type {prompt_hint}", end="", flush=True)
+        else:
+            print(f"Approve? {prompt_hint}", end="", flush=True)
+
+        if repl_busy:
+            _track_bg(asyncio.create_task(_prompt_cli_confirm(req, stop_ev)))
+
+    def _on_confirm_resolved(request_id: str, approved: bool, source: str) -> None:
+        _stop_prompt_waiter(request_id)
+        pipeline = pipeline_holder["pipeline"]
+        if pipeline is not None:
+            pipeline.exit_confirmation()
+        outcome = "approved" if approved else "denied"
+        print(f"\n[confirm] {outcome} ({source})", flush=True)
+
+    confirm_mgr = ConfirmationManager(
+        timeout_seconds=float(settings.safety.confirm_timeout_seconds),
+        on_request=_on_confirm_request,
+        on_resolved=_on_confirm_resolved,
+    )
+    confirm_mgr_holder["mgr"] = confirm_mgr
+
+    registry, confirm_mgr = build_tool_registry(settings, memory, confirm_mgr=confirm_mgr)
+    agent = Agent(client=client, memory=memory, settings=settings, registry=registry)
+
+    def _emergency_stop() -> None:
+        agent.cancel()
+        confirm_mgr.cancel_all()
+        _stop_prompt_waiter()
+        pipeline = pipeline_holder["pipeline"]
+        if pipeline is not None:
+            try:
+                pipeline.interrupt()
+            except Exception:
+                pass
+
+    def _schedule_emergency_stop() -> None:
+        if loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(_emergency_stop)
+        except RuntimeError:
+            pass
+
+    hotkey = _EmergencyStopHotkey(_schedule_emergency_stop)
+    hotkey_active = False
+
+    def _on_tool_call(tc: ToolCallRequest) -> None:
+        print(f"\n[tool] {tc.name}", flush=True)
 
     try:
         if args.once:
-            await agent.run_turn(
-                args.once,
-                input_source="text",
-                on_delta=lambda d: print(d, end="", flush=True),
-            )
+            with confirm_lock:
+                confirm_state["repl_busy"] = True
+            try:
+                await agent.run_turn(
+                    args.once,
+                    input_source="text",
+                    on_delta=lambda d: print(d, end="", flush=True),
+                    on_tool_call=_on_tool_call,
+                )
+            finally:
+                with confirm_lock:
+                    confirm_state["repl_busy"] = False
             print()
             return 0
 
+        hotkey_active = hotkey.start()
         status = await client.check_health()
         if status.online:
             vision_badge = "vision=yes" if status.vision else "vision=no"
             print(
                 f"Alfred CLI ready | Splash: online ({status.model}, {vision_badge}) "
-                f"| effort={agent.effort_mode}"
+                f"| effort={agent.effort_mode} | tools={len(registry.tools)}"
             )
         else:
             print(
                 f"Alfred CLI ready | Splash: offline ({status.error or 'unreachable'}) "
-                f"| effort={agent.effort_mode}"
+                f"| effort={agent.effort_mode} | tools={len(registry.tools)}"
             )
 
+        if hotkey_active:
+            print("Emergency stop hotkey active: Ctrl+Opt+Q (or /stop).")
+        else:
+            print("Emergency stop command: /stop (grant Accessibility for Ctrl+Opt+Q hotkey).")
+
         if args.voice:
-            pipeline = _build_voice_pipeline(settings, agent)
+            pipeline = _build_voice_pipeline(settings, agent, confirm_mgr=confirm_mgr)
+            pipeline_holder["pipeline"] = pipeline
             await pipeline.start()
             aec_badge = "AEC=on" if pipeline.audio_io.aec_active else "AEC=off"
             print(
@@ -352,13 +664,14 @@ async def _run_cli(args: argparse.Namespace) -> int:
                 continue
 
             if text.startswith("/"):
-                action = _handle_slash_command(text, agent, memory)
+                action = _handle_slash_command(text, agent, memory, on_stop=_emergency_stop)
                 if action == "quit":
                     break
                 if action == "status":
                     health = await client.check_health()
                     print(health.model_dump())
                 elif action == "listen":
+                    pipeline = pipeline_holder["pipeline"]
                     if pipeline is not None:
                         pipeline.trigger_listen()
                         print("Listening... speak now.")
@@ -366,14 +679,32 @@ async def _run_cli(args: argparse.Namespace) -> int:
                         await _run_mic_diagnostic(settings)
                 continue
 
+            with confirm_lock:
+                pending_id = confirm_state["active_id"]
+            if pending_id is not None:
+                parsed = _parse_cli_confirm_answer(text)
+                if parsed is not None:
+                    confirm_mgr.resolve(pending_id, parsed, "cli")
+                    continue
+
             print("alfred> ", end="", flush=True)
-            await agent.run_turn(
-                text,
-                input_source="text",
-                on_delta=lambda d: print(d, end="", flush=True),
-            )
+            with confirm_lock:
+                confirm_state["repl_busy"] = True
+            try:
+                await agent.run_turn(
+                    text,
+                    input_source="text",
+                    on_delta=lambda d: print(d, end="", flush=True),
+                    on_tool_call=_on_tool_call,
+                )
+            finally:
+                with confirm_lock:
+                    confirm_state["repl_busy"] = False
             print()
     finally:
+        hotkey.stop()
+        _emergency_stop()
+        pipeline = pipeline_holder["pipeline"]
         if pipeline is not None:
             await pipeline.stop()
         await client.aclose()

@@ -89,6 +89,7 @@ class Agent:
         self.session_id = session_id
         self.effort_mode: str = settings.effort_mode
         self._cancel_event: asyncio.Event | None = None
+        self._active_tool_task: asyncio.Task[str] | None = None
 
     def set_effort_mode(self, mode: str) -> str:
         """Update the active effort mode (auto, low, high, or xhigh)."""
@@ -105,6 +106,9 @@ class Agent:
         """Signal any in-flight turn to stop streaming and tool execution."""
         if self._cancel_event is not None:
             self._cancel_event.set()
+        task = self._active_tool_task
+        if task is not None and not task.done():
+            task.cancel()
 
     def build_system_prompt(self) -> str:
         """Build the system prompt combining configured persona and persistent memories."""
@@ -198,7 +202,17 @@ class Agent:
                     if cancel_event.is_set():
                         break
                     await _emit(on_tool_call, tc)
-                    tool_output = await self._execute_tool_call(tc)
+                    tool_task = asyncio.create_task(self._execute_tool_call(tc))
+                    self._active_tool_task = tool_task
+                    try:
+                        tool_output = await tool_task
+                    except asyncio.CancelledError:
+                        if cancel_event.is_set():
+                            break
+                        raise
+                    finally:
+                        if self._active_tool_task is tool_task:
+                            self._active_tool_task = None
                     messages.append(
                         {
                             "role": "tool",
@@ -217,6 +231,7 @@ class Agent:
         finally:
             if self._cancel_event is cancel_event:
                 self._cancel_event = None
+                self._active_tool_task = None
 
         reply = "".join(assistant_parts).strip()
         if reply:

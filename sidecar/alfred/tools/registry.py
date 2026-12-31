@@ -29,6 +29,7 @@ class Tool:
     handler: Callable[[dict[str, Any]], Any]
     destructive: bool = False
     summary_builder: Callable[[dict[str, Any]], str] | None = None
+    pre_check: Callable[[dict[str, Any]], str | None] | None = None
 
     def to_openai_schema(self) -> dict[str, Any]:
         """Serialize this tool into OpenAI function-calling schema format."""
@@ -161,6 +162,24 @@ class ToolRegistry:
                 summary=summary,
             )
             return json.dumps({"error": f"Tool '{tool.name}' is blocked by safety policy."})
+
+        if tool.pre_check is not None:
+            try:
+                block_reason = tool.pre_check(call_args)
+            except Exception as exc:
+                block_reason = f"Safety pre-check failed: {type(exc).__name__}: {exc}"
+            if block_reason:
+                redacted_reason = self.safety_guard.redact_text(str(block_reason))
+                self.audit_logger.record(
+                    tool_name=tool.name,
+                    safety_tier=tool.safety_tier,
+                    decision="blocked",
+                    status="blocked",
+                    duration_ms=self._elapsed_ms(start),
+                    args=call_args,
+                    summary=f"{summary} (blocked: {redacted_reason})",
+                )
+                return json.dumps({"error": redacted_reason, "status": "blocked"})
 
         if tool.safety_tier == SafetyTier.CONFIRM:
             redacted_args = self.safety_guard.redact_args(call_args)
