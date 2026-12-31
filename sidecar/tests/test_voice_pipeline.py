@@ -13,6 +13,7 @@ import pytest
 from alfred.config import Settings
 from alfred.voice.audio_io import CAPTURE_SAMPLE_RATE
 from alfred.voice.pipeline import VoicePipeline, VoiceState
+from alfred.voice.stt import NoiseFloor
 from alfred.voice.wake import WakeMatch, WakeWordMatcher, parse_voice_confirmation
 
 
@@ -135,6 +136,44 @@ def test_voice_confirmation_parser_rejects_ambiguous_utterances() -> None:
     assert parse_voice_confirmation("no, cancel", destructive=True) is False
     assert parse_voice_confirmation("yes, wait, no") is None
     assert parse_voice_confirmation("") is None
+
+
+async def test_wake_word_heard_over_noise_louder_than_the_fixed_threshold() -> None:
+    # macOS voice processing can amplify a quiet room to about 0.02 RMS.
+    noise, speech = 0.02, 0.1
+    heard: list[str] = []
+    pipeline = VoicePipeline(
+        Settings(),
+        _FakeAudioIO(),
+        stt=_FakeSTT(["", "Alfred, what time is it?"]),  # type: ignore[arg-type]
+        on_utterance=heard.append,
+    )
+    await pipeline.start()
+    assert noise > pipeline.vad_threshold
+
+    for amplitude, frames in ((noise, 100), (speech, 40), (noise, 60)):
+        for _ in range(frames):
+            pipeline.handle_audio_frame(_make_frame(20, amplitude))
+        await asyncio.sleep(0.05)
+    assert heard == ["what time is it?"]
+
+    # The same noise must not interrupt Alfred while speaking, but speech still does.
+    pipeline._set_state(VoiceState.SPEAKING)
+    for _ in range(50):
+        pipeline.handle_audio_frame(_make_frame(20, noise))
+    assert pipeline.state == VoiceState.SPEAKING
+    for _ in range(15):
+        pipeline.handle_audio_frame(_make_frame(20, speech))
+    assert pipeline.state == VoiceState.LISTENING
+    await pipeline.stop()
+
+
+def test_noise_floor_keeps_quiet_rooms_sensitive_and_never_blocks_loud_speech() -> None:
+    quiet = NoiseFloor()
+    assert [quiet.update(0.0005, 20) for _ in range(200)][-1] < 0.015
+    assert NoiseFloor().update(0.02, 20) == 0.0  # not enough history yet
+    loud = NoiseFloor()
+    assert [loud.update(0.3, 20) for _ in range(500)][-1] == NoiseFloor.MAX_THRESHOLD
 
 
 def test_barge_in_ignores_short_noise_and_interrupts_on_sustained_speech() -> None:
