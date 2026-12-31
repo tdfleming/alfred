@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from alfred.brain.memory import CodingJobRecord, MemoryStore
 from alfred.config import Settings
+from alfred.tools.approvals import ApprovalScope, display_path
 from alfred.tools.registry import Tool
 from alfred.tools.rex import RexClient, RexError, build_tool_env
 from alfred.tools.safety import SafetyGuard, SafetyTier
@@ -758,6 +759,7 @@ class CodingToolProvider:
                 },
                 safety_tier=SafetyTier.CONFIRM,
                 handler=self._run_coding_task,
+                approval_scope=self._coding_task_scope,
                 summary_builder=lambda args: (
                     f"Run {args.get('agent') or self.settings.coding.default_agent} edit task"
                     + (f" in {args.get('project')}" if args.get("project") else "")
@@ -925,6 +927,25 @@ class CodingToolProvider:
         payload = job.model_dump()
         payload["backgrounded"] = went_bg
         return payload
+
+    def _coding_task_scope(self, args: dict[str, Any]) -> ApprovalScope | None:
+        """Cover edits by one agent in one project."""
+        project, _err = resolve_project_path(
+            str(args["project"]) if args.get("project") else None,
+            settings=self.settings,
+            memory=self.memory,
+            safety_guard=self.safety_guard,
+        )
+        if project is None:
+            return None
+        agent = normalize_agent_name(
+            str(args["agent"]) if args.get("agent") else None, self.settings
+        )
+        return ApprovalScope(
+            "project",
+            json.dumps([agent, project]),
+            f"have {agent} edit code in {display_path(project)}",
+        )
 
     async def _run_coding_task(self, args: dict[str, Any]) -> dict[str, Any]:
         prompt = str(args.get("prompt", "")).strip()

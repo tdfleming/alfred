@@ -127,7 +127,11 @@ Tools define their own scopes in code. There are no free-form patterns, because 
 
 - **Shell rules match exactly.** A prefix rule for `git status` would also match `git status; rm -rf …`.
 - **Mouse and keyboard stay one at a time,** because a screen position does not say what is being clicked. Revisit with element control in Phase C.
-- **MCP rules are tied to the tool's definition.** If its description or parameters change, the rule stops applying and Alfred asks again.
+- **MCP rules are tied to the tool's definition and its server's command.** If either changes, the rule stops applying and Alfred asks again.
+- **Folder rules need a visible folder inside the home folder.** The home folder itself, `~/Library` and anything hidden (such as `.git` or `.zshrc`) always ask, because files there can change settings or run code.
+- **Some shell commands can't be saved:** those containing a secret, several lines, or more than 300 characters.
+- **More MCP tools always ask:** tools named for sharing, posting, paying, or running whatever they are given, such as `tool_call`. One approval of the last kind would cover everything.
+- **If the target changes while a card is open,** such as the active project, the call is refused.
 
 ### Coding agents
 
@@ -170,7 +174,7 @@ This replaces the earlier "Ask-Before-Block" request. Today any `rm -rf` on a pa
 
 ### Storage and API
 
-SQLite table `permission_rules`: `id`, `effect` (`allow`, `ask`, `deny`), `tool_name`, `scope_type`, `scope_value`, `tool_hash`, `created_at`, `expires_at`, `last_used_at`, `use_count`. Chat rules stay in memory, tied to the session, and end when Alfred restarts. `sessions` gains a `data_labels` column.
+SQLite table `permission_rules`: `id`, `effect` (`allow`, `ask`, `deny`), `tool_name`, `scope_type`, `scope_value`, `label`, `tool_hash`, `created_at`, `last_used_at`, `use_count`. Expiry is added with routines in Phase D. Chat rules stay in memory, tied to the session, and end when Alfred restarts. `sessions` gains a `data_labels` column.
 
 | Route | Behavior |
 |---|---|
@@ -201,7 +205,7 @@ MCP servers inherit all of Alfred's environment variables. Pass only basics (`PA
 ## Tests
 
 - **Settings:** precedence, reset, invalid values and files, voice migration, all-or-nothing `PATCH`, non-local URL rejected, model change during an active turn.
-- **Rules:** decision order, symlink and `..` escapes, exact shell matching, changed MCP definitions, expiry, chat rules not crossing sessions.
+- **Rules:** decision order, symlink and `..` escapes, exact shell matching, changed MCP definitions, chat rules not crossing sessions.
 - **Confirmation:** unknown option IDs rejected, two simultaneous responses, voice approves once only.
 - **Private data check:** hostile email then `open_url` asks; web-only research does not; labels survive a restart.
 - **Delete commands:** each example above, plus quoting, chaining and symlinks.

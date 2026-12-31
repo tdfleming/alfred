@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, Field
 
@@ -228,6 +228,13 @@ class SafetyTier(str, Enum):
     BLOCKED = "blocked"
 
 
+class ConfirmOption(BaseModel):
+    """A longer-lasting approval the user may choose instead of allowing one call."""
+
+    id: str
+    label: str
+
+
 class ConfirmRequest(BaseModel):
     """Payload emitted when a CONFIRM-tier tool requires explicit user approval."""
 
@@ -237,6 +244,7 @@ class ConfirmRequest(BaseModel):
     args_redacted: dict[str, Any] = Field(default_factory=dict)
     destructive: bool = False
     expires_at: float
+    options: tuple[ConfirmOption, ...] = ()
 
 
 class SafetyGuard:
@@ -379,11 +387,24 @@ ConfirmRequestCallback = Callable[[ConfirmRequest], Awaitable[None] | None]
 ConfirmResolvedCallback = Callable[[str, bool, str], Awaitable[None] | None]
 
 
+class ConfirmDecision(NamedTuple):
+    """The response that settled a confirmation request."""
+
+    approved: bool
+    source: str
+    # Which of the request's options was chosen; None allows only this one call.
+    option_id: str | None = None
+
+
+class UnknownConfirmOption(ValueError):
+    """A response chose an option that its request did not offer."""
+
+
 @dataclass
 class _PendingEntry:
-    future: asyncio.Future[tuple[bool, str]]
+    future: asyncio.Future[ConfirmDecision]
     request: ConfirmRequest
-    decision: tuple[bool, str] | None = None
+    decision: ConfirmDecision | None = None
 
 
 class ConfirmationManager:
@@ -417,11 +438,11 @@ class ConfirmationManager:
         entry: _PendingEntry,
         approved: bool,
         source: str,
-    ) -> tuple[bool, tuple[bool, str]]:
+    ) -> tuple[bool, ConfirmDecision]:
         """Atomically record decision and pop entry, or return the already-recorded winner."""
         with self._lock:
             if entry.decision is None:
-                decision = (bool(approved), source)
+                decision = ConfirmDecision(bool(approved), source)
                 entry.decision = decision
                 self._pending.pop(entry.request.request_id, None)
                 return True, decision
@@ -483,7 +504,7 @@ class ConfirmationManager:
 
     @staticmethod
     def _set_future_result(
-        future: asyncio.Future[tuple[bool, str]], value: tuple[bool, str]
+        future: asyncio.Future[ConfirmDecision], value: ConfirmDecision
     ) -> None:
         if not future.done():
             future.set_result(value)
@@ -491,8 +512,8 @@ class ConfirmationManager:
     @staticmethod
     def _resolve_future_on_loop(
         target_loop: asyncio.AbstractEventLoop,
-        future: asyncio.Future[tuple[bool, str]],
-        decision: tuple[bool, str],
+        future: asyncio.Future[ConfirmDecision],
+        decision: ConfirmDecision,
     ) -> None:
         if target_loop.is_closed():
             return
@@ -521,10 +542,26 @@ class ConfirmationManager:
         *,
         request_id: str | None = None,
     ) -> tuple[bool, str]:
+        """Ask for approval of one call and return (approved, source)."""
+        decision = await self.request_decision(
+            tool_name, summary, args_redacted, destructive, request_id=request_id
+        )
+        return decision.approved, decision.source
+
+    async def request_decision(
+        self,
+        tool_name: str,
+        summary: str,
+        args_redacted: dict[str, Any] | None = None,
+        destructive: bool = False,
+        *,
+        request_id: str | None = None,
+        options: tuple[ConfirmOption, ...] = (),
+    ) -> ConfirmDecision:
         """Register a pending confirmation, notify listeners, and wait for decision/timeout."""
         loop = asyncio.get_running_loop()
         req_id = request_id or uuid.uuid4().hex
-        future: asyncio.Future[tuple[bool, str]] = loop.create_future()
+        future: asyncio.Future[ConfirmDecision] = loop.create_future()
         req = ConfirmRequest(
             request_id=req_id,
             tool_name=tool_name,
@@ -532,6 +569,7 @@ class ConfirmationManager:
             args_redacted=dict(args_redacted or {}),
             destructive=bool(destructive),
             expires_at=time.time() + self.timeout_seconds,
+            options=options,
         )
         entry = _PendingEntry(future=future, request=req)
 
@@ -559,16 +597,14 @@ class ConfirmationManager:
                     if not entry.future.done():
                         entry.future.cancel()
                     self._notify_resolved(req_id, False, "error", loop)
-                    return False, "error"
                 return final_decision
 
         try:
             # Shield entry.future so wait_for timeout/cancellation never completes it
             # out from under self._lock; only the single winning claim resolves state.
-            approved, source = await asyncio.wait_for(
+            return await asyncio.wait_for(
                 asyncio.shield(entry.future), timeout=self.timeout_seconds
             )
-            return approved, source
         except asyncio.TimeoutError:
             won, final_decision = self._claim_or_read(entry, False, "timeout")
             if won:
@@ -584,13 +620,25 @@ class ConfirmationManager:
                 self._notify_resolved(req_id, False, "cancelled", loop)
             raise
 
-    def resolve(self, request_id: str, approved: bool, source: str = "ui_click") -> bool:
-        """Atomically resolve a pending confirmation; return True only for the first writer."""
+    def resolve(
+        self,
+        request_id: str,
+        approved: bool,
+        source: str = "ui_click",
+        option_id: str | None = None,
+    ) -> bool:
+        """Atomically resolve a pending confirmation; return True only for the first writer.
+
+        Raises UnknownConfirmOption, leaving the request pending, if option_id was not offered.
+        """
         with self._lock:
             entry = self._pending.get(request_id)
             if entry is None or entry.decision is not None:
                 return False
-            decision = (bool(approved), source)
+            offered = {option.id for option in entry.request.options}
+            if option_id is not None and (not approved or option_id not in offered):
+                raise UnknownConfirmOption(f"Option not offered for this request: {option_id}")
+            decision = ConfirmDecision(bool(approved), source, option_id)
             entry.decision = decision
             self._pending.pop(request_id, None)
 
@@ -605,14 +653,14 @@ class ConfirmationManager:
             items: list[_PendingEntry] = []
             for entry in self._pending.values():
                 if entry.decision is None:
-                    entry.decision = (False, "cancelled")
+                    entry.decision = ConfirmDecision(False, "cancelled")
                     items.append(entry)
             self._pending.clear()
 
         cancelled_count = 0
         for entry in items:
             target_loop = entry.future.get_loop()
-            decision = entry.decision or (False, "cancelled")
+            decision = entry.decision or ConfirmDecision(False, "cancelled")
             self._resolve_future_on_loop(target_loop, entry.future, decision)
             self._notify_resolved(
                 entry.request.request_id, decision[0], decision[1], target_loop

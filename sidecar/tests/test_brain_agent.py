@@ -283,7 +283,7 @@ async def test_agent_concurrent_turns_track_independent_cancel_state(tmp_path: P
         def openai_schemas(self) -> list[dict[str, Any]]:
             return [{"type": "function", "function": {"name": "slow_tool"}}]
 
-        async def execute(self, _name: str, _args: dict[str, Any]) -> str:
+        async def execute(self, _name: str, _args: dict[str, Any], **_kwargs: Any) -> str:
             tool_started.set()
             try:
                 await asyncio.sleep(10.0)
@@ -412,7 +412,7 @@ async def test_match_direct_window_mode_and_agent_fast_path(tmp_path: Path) -> N
             self.calls: list[tuple[str, dict[str, Any]]] = []
             self.ok = ok
 
-        async def execute(self, name: str, args: dict[str, Any]) -> str:
+        async def execute(self, name: str, args: dict[str, Any], **_kwargs: Any) -> str:
             self.calls.append((name, args))
             if self.ok:
                 return json.dumps({"ok": True, "mode": args["mode"]})
@@ -470,12 +470,16 @@ class _ScriptedRegistry:
     def __init__(self, *outputs: Any) -> None:
         self._outputs = list(outputs)
         self.calls: list[str] = []
+        self.session_ids: list[str | None] = []
 
     def openai_schemas(self) -> list[dict[str, Any]]:
         return []
 
-    async def execute(self, name: str, _args: dict[str, Any]) -> str:
+    async def execute(
+        self, name: str, _args: dict[str, Any], *, session_id: str | None = None
+    ) -> str:
         self.calls.append(name)
+        self.session_ids.append(session_id)
         return json.dumps(self._outputs.pop(0))
 
 
@@ -522,6 +526,16 @@ async def test_claims_made_before_a_tool_call_are_not_part_of_the_answer(
         assert events == ["<send_email>", "Sorry, it failed."]
     assert agent.session_id is not None
     assert agent.memory.get_messages(agent.session_id)[-1]["content"] == "Sorry, it failed."
+
+
+async def test_tool_calls_carry_their_chat(tmp_path: Path) -> None:
+    """Approvals given for one chat depend on this."""
+    registry = _ScriptedRegistry({"ok": True})
+    client = _ScriptedClient([_call()], [ChatChunk(delta_text="Done.")])
+    agent = _scripted_agent(tmp_path, client, registry)
+    chat = agent.memory.create_session()
+    await agent.run_turn("Go", session_id=chat)
+    assert registry.session_ids == [chat]
 
 
 async def test_reasoning_is_returned_within_the_turn(tmp_path: Path) -> None:
@@ -575,7 +589,7 @@ async def test_cancelled_tool_is_remembered(tmp_path: Path) -> None:
     started = asyncio.Event()
 
     class _HangingRegistry(_ScriptedRegistry):
-        async def execute(self, name: str, args: dict[str, Any]) -> str:
+        async def execute(self, name: str, args: dict[str, Any], **_kwargs: Any) -> str:
             started.set()
             await asyncio.sleep(10)
             return "{}"

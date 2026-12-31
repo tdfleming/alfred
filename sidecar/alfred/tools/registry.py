@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from alfred.tools.approvals import ApprovalScope, ApprovalStore, ApprovalVerdict
 from alfred.tools.safety import AuditLogger, ConfirmationManager, SafetyGuard, SafetyTier
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,8 @@ class Tool:
     pre_check: Callable[[dict[str, Any]], str | None] | None = None
     # Escalates an otherwise SAFE call to CONFIRM based on its arguments.
     confirm_when: Callable[[dict[str, Any]], bool] | None = None
+    # What approving this call could cover later. None means approval is always for one call.
+    approval_scope: Callable[[dict[str, Any]], ApprovalScope | None] | None = None
 
     def to_openai_schema(self) -> dict[str, Any]:
         """Serialize this tool into OpenAI function-calling schema format."""
@@ -62,10 +65,12 @@ class ToolRegistry:
         safety_guard: SafetyGuard,
         confirm_mgr: ConfirmationManager,
         audit_logger: AuditLogger,
+        approvals: ApprovalStore | None = None,
     ) -> None:
         self.safety_guard = safety_guard
         self.confirm_mgr = confirm_mgr
         self.audit_logger = audit_logger
+        self.approvals = approvals
         self._tools: dict[str, Tool] = {}
 
     @property
@@ -145,11 +150,58 @@ class ToolRegistry:
             needs_confirm = True
         return SafetyTier.CONFIRM if needs_confirm else SafetyTier.SAFE
 
+    def _judge(
+        self,
+        tool: Tool,
+        args: dict[str, Any],
+        tier: SafetyTier,
+        session_id: str | None,
+    ) -> tuple[ApprovalVerdict, ApprovalScope | None]:
+        """Apply saved rules to a call, asking the user if they cannot be evaluated."""
+        if self.approvals is None:
+            if tier == SafetyTier.SAFE:
+                return ApprovalVerdict("run", "auto_allowed"), None
+            return ApprovalVerdict("ask"), None
+        try:
+            scope = tool.approval_scope(args) if tool.approval_scope is not None else None
+            return self.approvals.evaluate(tool.name, tier, scope, session_id), scope
+        except Exception:
+            logger.exception("Approval rules failed for %s; asking instead", tool.name)
+            return ApprovalVerdict("ask"), None
+
+    @staticmethod
+    def _scope_changed(tool: Tool, args: dict[str, Any], approved: ApprovalScope | None) -> bool:
+        """Return whether a call now affects something other than what the card named."""
+        if approved is None or tool.approval_scope is None:
+            return False
+        try:
+            return tool.approval_scope(args) != approved
+        except Exception:
+            logger.exception("Could not recheck the approved scope for %s", tool.name)
+            return True
+
+    def _remember_choice(
+        self, tool: Tool, option_id: str, scope: ApprovalScope | None, session_id: str | None
+    ) -> None:
+        if self.approvals is None or scope is None:
+            return
+        try:
+            self.approvals.remember(option_id, tool.name, scope, session_id)
+        except Exception:
+            # The user approved this call, so it still runs. The next one asks again.
+            logger.exception("Could not save the approval for %s", tool.name)
+
     @staticmethod
     def _elapsed_ms(start: float) -> int:
         return int((time.monotonic() - start) * 1000)
 
-    async def execute(self, name: str, args: dict[str, Any] | None = None) -> str:
+    async def execute(
+        self,
+        name: str,
+        args: dict[str, Any] | None = None,
+        *,
+        session_id: str | None = None,
+    ) -> str:
         """Execute a tool under safety tier checks, timing, error containment, and auditing."""
         start = time.monotonic()
         call_args = args if isinstance(args, dict) else {}
@@ -200,23 +252,36 @@ class ToolRegistry:
                 )
                 return json.dumps({"error": redacted_reason, "status": "blocked"})
 
-        if tier == SafetyTier.CONFIRM:
+        verdict, scope = self._judge(tool, call_args, tier, session_id)
+        decision = verdict.decision
+        if verdict.action == "deny":
+            self.audit_logger.record(
+                tool_name=tool.name,
+                safety_tier=tier,
+                decision=f"denied:{decision}",
+                status="denied",
+                duration_ms=self._elapsed_ms(start),
+                args=call_args,
+                summary=summary,
+            )
+            return json.dumps(
+                {"error": "The user's saved rules do not allow this action.", "status": "denied"}
+            )
+
+        if verdict.action == "ask":
             redacted_args = self.safety_guard.redact_args(call_args)
             redacted_summary = self.safety_guard.redact_text(summary)
-            approved, source = await self.confirm_mgr.request(
+            approved, source, option_id = await self.confirm_mgr.request_decision(
                 tool_name=tool.name,
                 summary=redacted_summary,
                 args_redacted=redacted_args if isinstance(redacted_args, dict) else {},
                 destructive=tool.destructive,
+                options=verdict.options,
             )
+            if approved and self._scope_changed(tool, call_args, scope):
+                approved, source = False, "target_changed"
             if not approved:
-                status = (
-                    "timeout"
-                    if source == "timeout"
-                    else "cancelled"
-                    if source == "cancelled"
-                    else "denied"
-                )
+                status = source if source in {"timeout", "cancelled"} else "denied"
                 self.audit_logger.record(
                     tool_name=tool.name,
                     safety_tier=tier,
@@ -228,8 +293,9 @@ class ToolRegistry:
                 )
                 return json.dumps({"error": f"Action denied ({source}).", "status": status})
             decision = f"approved:{source}"
-        else:
-            decision = "auto_allowed"
+            if option_id is not None:
+                self._remember_choice(tool, option_id, scope, session_id)
+                decision += f":{option_id}"
 
         try:
             raw_result = tool.handler(call_args)
