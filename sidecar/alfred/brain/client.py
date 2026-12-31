@@ -40,6 +40,7 @@ class ChatChunk(BaseModel):
     delta_text: str = ""
     reasoning_delta: str = ""
     tool_calls: list[ToolCallRequest] = Field(default_factory=list)
+    finish_reason: str | None = None
 
 
 @dataclass
@@ -177,6 +178,7 @@ class SplashClient:
 
         stream = await self._client.chat.completions.create(**kwargs)
         accumulators: dict[int, _ToolCallAccumulator] = {}
+        finish_reason: str | None = None
 
         try:
             async for raw_chunk in stream:
@@ -188,6 +190,7 @@ class SplashClient:
                     continue
 
                 choice = choices[0]
+                finish_reason = getattr(choice, "finish_reason", None) or finish_reason
                 delta = getattr(choice, "delta", None)
                 if delta is None:
                     continue
@@ -215,9 +218,11 @@ class SplashClient:
                 if delta_text or reasoning_delta:
                     yield ChatChunk(delta_text=delta_text, reasoning_delta=reasoning_delta)
 
-            if accumulators and (cancel_event is None or not cancel_event.is_set()):
+            if (accumulators or finish_reason) and (
+                cancel_event is None or not cancel_event.is_set()
+            ):
                 completed = [accumulators[idx].to_request(idx) for idx in sorted(accumulators)]
-                yield ChatChunk(tool_calls=completed)
+                yield ChatChunk(tool_calls=completed, finish_reason=finish_reason)
         finally:
             await _close_stream(stream)
 

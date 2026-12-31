@@ -873,6 +873,9 @@ def create_app(
         async def _on_delta(delta: str) -> None:
             await bus.broadcast("token_delta", {"delta": delta, "session_id": session_id})
 
+        async def _on_draft_discarded() -> None:
+            await bus.broadcast("draft_discarded", {"session_id": session_id})
+
         async def _on_tool_call(tc: ToolCallRequest) -> None:
             await bus.broadcast(
                 "tool_call",
@@ -891,6 +894,7 @@ def create_app(
                 session_id=session_id,
                 on_delta=_on_delta,
                 on_tool_call=_on_tool_call,
+                on_draft_discarded=_on_draft_discarded,
             )
         )
         runtime.register_chat_task(chat_task)

@@ -212,6 +212,7 @@ export type WsEvent =
   | { type: "audio_level"; payload: { level: number; state: AlfredState } }
   | { type: "transcript"; payload: { text: string; command_text?: string; source?: string } }
   | { type: "token_delta"; payload: { delta: string; session_id: string | null } }
+  | { type: "draft_discarded"; payload: { session_id: string | null } }
   | {
       type: "turn_complete";
       payload: { reply: string; session_id: string | null; cancelled: boolean };

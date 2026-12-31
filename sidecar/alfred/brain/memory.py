@@ -134,6 +134,7 @@ class MemoryStore:
                     role TEXT NOT NULL,
                     content TEXT NOT NULL,
                     created_at TEXT NOT NULL,
+                    tool_records TEXT,
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 );
 
@@ -183,6 +184,10 @@ class MemoryStore:
                     ON coding_jobs(created_at DESC);
                 """
             )
+            # Databases created before tool_records existed need the column added.
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(messages)")}
+            if "tool_records" not in columns:
+                conn.execute("ALTER TABLE messages ADD COLUMN tool_records TEXT")
 
     def add_memory(self, content: str) -> MemoryFact:
         """Persist a new memory fact and return it."""
@@ -226,8 +231,18 @@ class MemoryStore:
             )
         return session_id
 
-    def append_message(self, session_id: str, role: str, content: str) -> None:
-        """Append a message to a session, auto-creating the session record if needed."""
+    def append_message(
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        *,
+        tool_records: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Append a message to a session, auto-creating the session record if needed.
+
+        tool_records describes the tool calls made while producing an assistant message.
+        """
         now = _utc_now_iso()
         with self._lock, closing(self._connect()) as conn, conn:
             conn.execute(
@@ -235,8 +250,17 @@ class MemoryStore:
                 (session_id, now),
             )
             conn.execute(
-                "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-                (session_id, role, content, now),
+                """
+                INSERT INTO messages (session_id, role, content, created_at, tool_records)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    role,
+                    content,
+                    now,
+                    json.dumps(tool_records, ensure_ascii=False) if tool_records else None,
+                ),
             )
             if role == "user":
                 snippet = _summarize_title(content)
@@ -250,15 +274,17 @@ class MemoryStore:
                         (snippet, session_id),
                     )
 
-    def get_messages(self, session_id: str, limit: int | None = None) -> list[dict[str, str]]:
+    def get_messages(
+        self, session_id: str, limit: int | None = None, *, include_tool_records: bool = False
+    ) -> list[dict[str, Any]]:
         """Return messages for a session in chronological order."""
         with self._lock, closing(self._connect()) as conn:
             if limit is not None:
                 rows = conn.execute(
                     """
-                    SELECT id, role, content, created_at
+                    SELECT id, role, content, created_at, tool_records
                     FROM (
-                        SELECT id, role, content, created_at
+                        SELECT id, role, content, created_at, tool_records
                         FROM messages
                         WHERE session_id = ?
                         ORDER BY id DESC
@@ -271,7 +297,7 @@ class MemoryStore:
             else:
                 rows = conn.execute(
                     """
-                    SELECT id, role, content, created_at
+                    SELECT id, role, content, created_at, tool_records
                     FROM messages
                     WHERE session_id = ?
                     ORDER BY id ASC
@@ -284,6 +310,11 @@ class MemoryStore:
                 "role": row["role"],
                 "content": row["content"],
                 "created_at": row["created_at"],
+                **(
+                    {"tool_records": json.loads(row["tool_records"] or "[]")}
+                    if include_tool_records
+                    else {}
+                ),
             }
             for row in rows
         ]

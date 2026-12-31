@@ -344,4 +344,37 @@ describe("useAlfred session management", () => {
       }),
     );
   });
+
+  it("withdraws text streamed before a tool call but keeps the tool badge", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: false, status: 503, json: async () => ({}), text: async () => "" })),
+    );
+    const { result } = renderHook(() => useAlfred());
+    await vi.waitFor(() => {
+      expect(MockWebSocket.instances).toHaveLength(1);
+    });
+    const emit = (event: WsEvent) =>
+      act(async () => {
+        MockWebSocket.instances[0].emitMessage(event);
+      });
+
+    await emit({ type: "token_delta", payload: { delta: "Done!", session_id: "s1" } });
+    expect(result.current.messages[0].content).toBe("Done!");
+    await emit({ type: "draft_discarded", payload: { session_id: "s1" } });
+    expect(result.current.messages[0].content).toBe("");
+    await emit({
+      type: "tool_call",
+      payload: { id: "1", name: "set_volume", arguments_json: "{}", session_id: "s1" },
+    });
+    await emit({ type: "token_delta", payload: { delta: "It failed.", session_id: "s1" } });
+    await emit({
+      type: "turn_complete",
+      payload: { reply: "It failed.", session_id: "s1", cancelled: false },
+    });
+
+    expect(result.current.messages).toHaveLength(1);
+    expect(result.current.messages[0].content).toBe("It failed.");
+    expect(result.current.messages[0].toolCalls).toHaveLength(1);
+  });
 });

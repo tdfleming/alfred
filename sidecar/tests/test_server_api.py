@@ -172,6 +172,7 @@ class _FakeAgent:
         on_delta: Any = None,
         on_reasoning_delta: Any = None,
         on_tool_call: Any = None,
+        on_draft_discarded: Any = None,
     ) -> str:
         sid = session_id or self.session_id or self.memory.create_session()
         self.session_id = sid
@@ -714,6 +715,7 @@ async def test_voice_preamble_before_confirm_tool_does_not_self_cancel(tmp_path:
             session_id: str | None = None,
             on_delta: Any = None,
             on_tool_call: Any = None,
+            on_draft_discarded: Any = None,
         ) -> str:
             assert input_source == "voice"
             self.session_id = session_id or self.memory.create_session()
@@ -804,6 +806,7 @@ async def test_chat_endpoint_cancels_chat_task_on_client_disconnect(tmp_path: Pa
             session_id: str | None = None,
             on_delta: Any = None,
             on_tool_call: Any = None,
+            on_draft_discarded: Any = None,
         ) -> str:
             self.session_id = session_id or self.memory.create_session()
             started.set()
@@ -1538,6 +1541,7 @@ def test_voice_barge_in_yes_confirm_completes_tool_and_speaks_reply(tmp_path: Pa
             on_delta: Any = None,
             on_reasoning_delta: Any = None,
             on_tool_call: Any = None,
+            on_draft_discarded: Any = None,
         ) -> str:
             sid = session_id or self.session_id or self.memory.create_session()
             self.session_id = sid
@@ -1839,3 +1843,35 @@ def test_auth_token_is_not_inherited_by_child_processes(monkeypatch) -> None:
         check=True,
     )
     assert child.stdout.strip() == "False"
+
+
+def test_chat_withdraws_text_streamed_before_a_tool_call(tmp_path: Path) -> None:
+    from alfred.brain.client import ChatChunk
+
+    rounds = [
+        [
+            ChatChunk(delta_text="Done!"),
+            ChatChunk(tool_calls=[ToolCallRequest(id="1", name="get_time", arguments_json="{}")]),
+        ],
+        [ChatChunk(delta_text="It is noon.")],
+    ]
+
+    class _Client(_FakeSplashClient):
+        async def stream_chat(self, _messages: Any, **_kwargs: Any) -> Any:
+            for chunk in rounds.pop(0):
+                yield chunk
+
+    app = create_app(
+        _make_settings(tmp_path), auth_token=_TEST_TOKEN, start_voice=False, client=_Client()
+    )
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
+            resp = client.post("/api/chat", headers=_auth_headers(), json={"message": "Time?"})
+            assert resp.json()["reply"] == "It is noon."
+            assert [ws.receive_json()["type"] for _ in range(5)] == [
+                "token_delta",
+                "draft_discarded",
+                "tool_call",
+                "token_delta",
+                "turn_complete",
+            ]
