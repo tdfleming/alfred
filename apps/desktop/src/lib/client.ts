@@ -2,6 +2,8 @@ import type {
   ActionLogEntry,
   AlfredState,
   ChatResponse,
+  CodingJobRecord,
+  CodingJobsResponse,
   EffortMode,
   MCPSafetyMode,
   MCPServerStatus,
@@ -212,6 +214,31 @@ export class AlfredClient {
     return this.request(`/api/mcp/servers/${encodeURIComponent(name)}`, {
       method: "DELETE",
     });
+  }
+
+  getCodingJobs(limit = 30): Promise<CodingJobsResponse> {
+    return this.request(
+      `/api/coding/jobs?limit=${encodeURIComponent(String(limit))}`,
+    );
+  }
+
+  cancelCodingJob(jobId: string): Promise<{ job: CodingJobRecord }> {
+    return this.request(
+      `/api/coding/jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: "POST" },
+    );
+  }
+
+  openCodingJobInRex(jobId: string): Promise<{
+    job: CodingJobRecord | null;
+    session_id?: string | null;
+    block_id?: string | null;
+    focused_app?: boolean;
+  }> {
+    return this.request(
+      `/api/coding/jobs/${encodeURIComponent(jobId)}/open`,
+      { method: "POST" },
+    );
   }
 
   getSessions(limit = 50): Promise<SessionsResponse> {

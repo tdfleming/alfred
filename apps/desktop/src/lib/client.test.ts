@@ -193,8 +193,11 @@ describe("AlfredClient", () => {
     await client.setVoiceConfig({ voice: "bm_daniel", speed: 1.05 });
     await client.previewVoice("Hello sir.");
     await client.ackWindowMode("mode-req-1");
+    await client.getCodingJobs(20);
+    await client.cancelCodingJob("job 1");
+    await client.openCodingJobInRex("job 1");
 
-    expect(fetchMock).toHaveBeenCalledTimes(23);
+    expect(fetchMock).toHaveBeenCalledTimes(26);
     for (const [, init] of fetchMock.mock.calls) {
       const headers = new Headers(init?.headers);
       expect(headers.get("Authorization")).toBe("Bearer bearer-xyz");
@@ -249,6 +252,17 @@ describe("AlfredClient", () => {
     expect(fetchMock.mock.calls[21][1]?.method).toBe("POST");
     expect(fetchMock.mock.calls[22][0]).toBe("http://127.0.0.1:51000/api/window/mode-ack");
     expect(fetchMock.mock.calls[22][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[23][0]).toBe(
+      "http://127.0.0.1:51000/api/coding/jobs?limit=20",
+    );
+    expect(fetchMock.mock.calls[24][0]).toBe(
+      "http://127.0.0.1:51000/api/coding/jobs/job%201/cancel",
+    );
+    expect(fetchMock.mock.calls[24][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[25][0]).toBe(
+      "http://127.0.0.1:51000/api/coding/jobs/job%201/open",
+    );
+    expect(fetchMock.mock.calls[25][1]?.method).toBe("POST");
   });
 
   it("refuses REST and WS calls when token is empty", async () => {

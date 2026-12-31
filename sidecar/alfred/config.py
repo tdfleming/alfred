@@ -62,6 +62,20 @@ class SafetySettings(BaseModel):
     blocked_shell_patterns: list[str] = Field(default_factory=list)
 
 
+class CodingSettings(BaseModel):
+    """External coding agent CLI (agy, claude) and Rex workspace configuration."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    projects_root: str = "~/Projects"
+    default_agent: Literal["agy", "claude"] = "agy"
+    inline_wait_seconds: float = 12.0
+    job_timeout_seconds: float = 600.0
+    agy_binary: str = ""
+    claude_binary: str = ""
+    rex_binary: str = ""
+
+
 class Settings(BaseModel):
     """Root application settings for Alfred."""
 
@@ -78,6 +92,7 @@ class Settings(BaseModel):
     )
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     safety: SafetySettings = Field(default_factory=SafetySettings)
+    coding: CodingSettings = Field(default_factory=CodingSettings)
 
     @property
     def resolved_data_dir(self) -> Path:

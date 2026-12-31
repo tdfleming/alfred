@@ -1681,3 +1681,96 @@ def test_set_window_mode_tool_broadcasts_over_ws_and_validates(tmp_path: Path) -
             )
             assert ws.receive_json()["type"] == "set_window_mode"
             assert "error" in res_timeout
+
+
+def test_coding_jobs_rest_endpoints_auth_list_cancel_open(tmp_path: Path) -> None:
+    import stat as _stat
+
+    fake_rex = tmp_path / "rex"
+    fake_rex.write_text(
+        """#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args[0] in ("new", "window", "split"):
+    print(json.dumps({"session_id": "session:7", "window_id": "win:7", "block_ids": ["block:7"]}))
+else:
+    print("ok")
+""",
+        encoding="utf-8",
+    )
+    fake_rex.chmod(fake_rex.stat().st_mode | _stat.S_IXUSR)
+
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    fake_agy.chmod(fake_agy.stat().st_mode | _stat.S_IXUSR)
+
+    settings = _make_settings(tmp_path)
+    settings.coding.rex_binary = str(fake_rex)
+    settings.coding.agy_binary = str(fake_agy)
+    memory = MemoryStore(settings.db_path)
+    memory.set_kv("active_project", str(tmp_path))
+    job = memory.create_coding_job(
+        agent="agy",
+        mode="edit",
+        project_path=str(tmp_path),
+        prompt="Update README",
+        status="running",
+        cli_session_id="conv-77",
+    )
+
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+    )
+
+    with TestClient(app) as client:
+        # Startup cleanup marks orphaned running jobs as failed.
+        assert client.get("/api/coding/jobs").status_code == 401
+        assert client.post(f"/api/coding/jobs/{job.id}/cancel").status_code == 401
+        assert client.post(f"/api/coding/jobs/{job.id}/open").status_code == 401
+
+        list_resp = client.get("/api/coding/jobs?limit=10", headers=_auth_headers())
+        assert list_resp.status_code == 200
+        body = list_resp.json()
+        assert body["active_project"] == str(tmp_path)
+        assert len(body["jobs"]) == 1
+        assert body["jobs"][0]["id"] == job.id
+        assert body["jobs"][0]["status"] == "failed"
+
+        # 404 on unknown job
+        assert (
+            client.post("/api/coding/jobs/missing/cancel", headers=_auth_headers()).status_code
+            == 404
+        )
+        assert (
+            client.post("/api/coding/jobs/missing/open", headers=_auth_headers()).status_code
+            == 404
+        )
+
+        # Open existing job in Rex and persist session/block IDs
+        open_resp = client.post(
+            f"/api/coding/jobs/{job.id}/open", headers=_auth_headers()
+        )
+        assert open_resp.status_code == 200
+        open_body = open_resp.json()
+        assert open_body["session_id"] == "session:7"
+        assert open_body["block_id"] == "block:7"
+        assert open_body["job"]["rex_session_id"] == "session:7"
+        assert open_body["job"]["rex_block_id"] == "block:7"
+
+        # Cancel a newly inserted queued job
+        queued = memory.create_coding_job(
+            agent="agy",
+            mode="plan",
+            project_path=str(tmp_path),
+            prompt="Plan feature",
+            status="queued",
+        )
+        cancel_resp = client.post(
+            f"/api/coding/jobs/{queued.id}/cancel", headers=_auth_headers()
+        )
+        assert cancel_resp.status_code == 200
+        assert cancel_resp.json()["job"]["status"] == "cancelled"

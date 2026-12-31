@@ -49,3 +49,12 @@ safety:
     - "(?i)\\bmkfs\\b"
     - "(?i)\\bdd\\s+if="
     - "(?i)\\b(curl|wget)\\b[^;&\\n]*\\|\\s*(?:/\\S*/)?(sh|bash|zsh)\\b"
+
+coding:
+  projects_root: "~/Projects"
+  default_agent: "agy"
+  inline_wait_seconds: 12.0
+  job_timeout_seconds: 600.0
+  agy_binary: ""
+  claude_binary: ""
+  rex_binary: ""

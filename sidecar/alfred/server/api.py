@@ -20,10 +20,11 @@ from pydantic import BaseModel, Field
 
 from alfred.brain.agent import Agent
 from alfred.brain.client import SplashClient, ToolCallRequest
-from alfred.brain.memory import MemoryStore
+from alfred.brain.memory import CodingJobRecord, MemoryStore
 from alfred.cli import build_tool_registry
 from alfred.config import Settings
 from alfred.server.ws import EventBus
+from alfred.tools.coding import CodingJobManager
 from alfred.tools.mcp import (
     MCPManager,
     MCPSafetyMode,
@@ -31,7 +32,8 @@ from alfred.tools.mcp import (
     parse_mcp_json_snippet,
     validate_server_name,
 )
-from alfred.tools.safety import ConfirmRequest, ConfirmationManager
+from alfred.tools.rex import RexClient, RexError
+from alfred.tools.safety import ConfirmRequest, ConfirmationManager, SafetyGuard
 from alfred.tools.system import (
     PermissionStatus,
     check_macos_permissions,
@@ -619,6 +621,8 @@ def create_app(
     confirm_mgr: ConfirmationManager | None = None,
     event_bus: EventBus | None = None,
     mcp_manager: MCPManager | None = None,
+    rex_client: RexClient | None = None,
+    coding_manager: CodingJobManager | None = None,
     audio_io: Any | None = None,
     stt: Any | None = None,
     tts: Any | None = None,
@@ -635,6 +639,11 @@ def create_app(
     resolved_confirm = confirm_mgr or ConfirmationManager(
         timeout_seconds=float(settings.safety.confirm_timeout_seconds)
     )
+    guard = SafetyGuard(settings)
+    resolved_rex = rex_client or RexClient(settings, guard)
+    resolved_coding = coding_manager or CodingJobManager(
+        settings, resolved_memory, guard, resolved_rex
+    )
 
     registry, resolved_confirm = build_tool_registry(
         settings,
@@ -642,6 +651,8 @@ def create_app(
         client=resolved_client,  # type: ignore[arg-type]
         confirm_mgr=resolved_confirm,
         visibility_hook=bus,
+        rex_client=resolved_rex,
+        coding_manager=resolved_coding,
     )
     resolved_mcp = mcp_manager or MCPManager(
         settings.mcp_config_path, safety_guard=registry.safety_guard
@@ -669,10 +680,49 @@ def create_app(
     if resolved_confirm.on_resolved is None:
         resolved_confirm.on_resolved = runtime.on_confirm_resolved
 
+    async def _on_coding_job_updated(job: CodingJobRecord, announce: bool) -> None:
+        await bus.broadcast(
+            "coding_job_updated",
+            {
+                "job": job.model_dump(),
+                "active_project": resolved_memory.get_kv("active_project"),
+            },
+        )
+        if not announce or job.status not in {"completed", "failed", "cancelled", "timed_out"}:
+            return
+        pipeline = runtime.voice_pipeline
+        if (
+            pipeline is None
+            or not getattr(pipeline, "enabled", False)
+            or getattr(pipeline, "state", None) != VoiceState.IDLE
+            or runtime.has_active_turn()
+        ):
+            return
+        project_name = Path(job.project_path).name or "project"
+        if job.status == "completed":
+            line = f"{job.agent} finished your {job.mode} task in {project_name}."
+        elif job.status == "timed_out":
+            line = f"{job.agent} timed out on your task in {project_name}."
+        elif job.status == "cancelled":
+            line = f"{job.agent} task in {project_name} was cancelled."
+        else:
+            line = f"{job.agent} hit an error in {project_name}."
+        if hasattr(pipeline, "speak_stream"):
+            task = asyncio.create_task(pipeline.speak_stream([line]))
+            runtime._track_bg(task)
+
+    if resolved_coding.on_job_updated is None:
+        resolved_coding.on_job_updated = _on_coding_job_updated
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         loop = asyncio.get_running_loop()
         runtime.bind_loop(loop)
+
+        try:
+            await resolved_coding.start()
+        except Exception:
+            logger.exception("Failed to initialize coding job manager")
 
         try:
             await resolved_mcp.start(registry)
@@ -704,6 +754,10 @@ def create_app(
             yield
         finally:
             await runtime.emergency_stop(emit_event=False)
+            try:
+                await resolved_coding.aclose()
+            except Exception:
+                logger.debug("Ignoring coding_manager.aclose error on shutdown", exc_info=True)
             try:
                 await resolved_mcp.aclose()
             except Exception:
@@ -741,6 +795,8 @@ def create_app(
     app.state.voice_pipeline = runtime.voice_pipeline
     app.state.runtime = runtime
     app.state.mcp_manager = resolved_mcp
+    app.state.rex_client = resolved_rex
+    app.state.coding_manager = resolved_coding
 
     def require_auth(authorization: str | None = Header(default=None)) -> None:
         if not authorization:
@@ -1096,6 +1152,41 @@ def create_app(
         if not removed:
             raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found")
         return {"deleted": True, "name": name}
+
+    @app.get("/api/coding/jobs", dependencies=[Depends(require_auth)])
+    async def get_coding_jobs(
+        limit: int = Query(default=30, ge=1, le=100),
+    ) -> dict[str, Any]:
+        jobs = resolved_memory.list_coding_jobs(limit=limit)
+        return {
+            "jobs": [job.model_dump() for job in jobs],
+            "active_project": resolved_memory.get_kv("active_project"),
+        }
+
+    @app.post("/api/coding/jobs/{job_id}/cancel", dependencies=[Depends(require_auth)])
+    async def post_cancel_coding_job(job_id: str) -> dict[str, Any]:
+        job = await resolved_coding.cancel_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Coding job '{job_id}' not found")
+        return {"job": job.model_dump()}
+
+    @app.post("/api/coding/jobs/{job_id}/open", dependencies=[Depends(require_auth)])
+    async def post_open_coding_job(job_id: str) -> dict[str, Any]:
+        try:
+            opened = await resolved_coding.open_in_rex(job_id=job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Coding job '{job_id}' not found") from exc
+        except (ValueError, PermissionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except RexError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        updated = resolved_memory.get_coding_job(job_id)
+        return {
+            **opened,
+            "job": updated.model_dump() if updated is not None else None,
+        }
 
     @app.get("/api/memory", dependencies=[Depends(require_auth)])
     async def get_memory() -> dict[str, list[dict[str, Any]]]:

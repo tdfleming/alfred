@@ -16,12 +16,14 @@ from alfred.brain.agent import VALID_EFFORT_MODES, Agent
 from alfred.brain.client import SplashClient, ToolCallRequest
 from alfred.brain.memory import MemoryStore
 from alfred.config import Settings, load_settings
+from alfred.tools.coding import CodingJobManager, CodingToolProvider
 from alfred.tools.eyes import EyesToolProvider, WindowVisibilityHook
 from alfred.tools.files import FilesToolProvider
 from alfred.tools.input import InputToolProvider, is_accessibility_trusted
 from alfred.tools.mcp import MCPManager
 from alfred.tools.memory_tools import MemoryToolProvider
 from alfred.tools.registry import ToolRegistry
+from alfred.tools.rex import RexClient, RexToolProvider
 from alfred.tools.safety import (
     AuditLogger,
     ConfirmRequest,
@@ -42,6 +44,8 @@ def build_tool_registry(
     client: SplashClient | None = None,
     confirm_mgr: ConfirmationManager | None = None,
     visibility_hook: WindowVisibilityHook | None = None,
+    rex_client: RexClient | None = None,
+    coding_manager: CodingJobManager | None = None,
 ) -> tuple[ToolRegistry, ConfirmationManager]:
     """Construct ToolRegistry with built-in providers and discovered plugins."""
     guard = SafetyGuard(settings)
@@ -50,6 +54,10 @@ def build_tool_registry(
         timeout_seconds=float(settings.safety.confirm_timeout_seconds)
     )
     vision_client = client or SplashClient(settings)
+    resolved_rex = rex_client or RexClient(settings, guard)
+    resolved_coding = coding_manager or CodingJobManager(
+        settings, memory, guard, resolved_rex
+    )
     registry = ToolRegistry(guard, mgr, audit)
     registry.register_provider(SystemToolProvider(window_mode_hook=visibility_hook))
     registry.register_provider(InputToolProvider(guard))
@@ -63,6 +71,8 @@ def build_tool_registry(
     )
     registry.register_provider(FilesToolProvider(settings, guard))
     registry.register_provider(MemoryToolProvider(memory))
+    registry.register_provider(RexToolProvider(resolved_rex, guard))
+    registry.register_provider(CodingToolProvider(settings, memory, guard, resolved_coding))
 
     bundled_plugins_dir = Path(__file__).resolve().parent / "tools" / "plugins"
     user_plugins_dir = settings.resolved_data_dir / "plugins"
@@ -688,9 +698,18 @@ async def _run_cli(args: argparse.Namespace) -> int:
     )
     coordinator.confirm_mgr = confirm_mgr
 
+    guard = SafetyGuard(settings)
+    rex_client = RexClient(settings, guard)
+    coding_manager = CodingJobManager(settings, memory, guard, rex_client)
     registry, confirm_mgr = build_tool_registry(
-        settings, memory, client=client, confirm_mgr=confirm_mgr
+        settings,
+        memory,
+        client=client,
+        confirm_mgr=confirm_mgr,
+        rex_client=rex_client,
+        coding_manager=coding_manager,
     )
+    await coding_manager.start()
     mcp_manager = MCPManager(settings.mcp_config_path, safety_guard=registry.safety_guard)
     await mcp_manager.start(registry)
     agent = Agent(client=client, memory=memory, settings=settings, registry=registry)
@@ -807,6 +826,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
     finally:
         hotkey.stop()
         coordinator.emergency_stop()
+        await coding_manager.aclose()
         await mcp_manager.aclose()
         pipeline = coordinator.pipeline
         if pipeline is not None:

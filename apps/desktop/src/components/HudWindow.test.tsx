@@ -5,6 +5,7 @@ import type { UseAlfredResult } from "../hooks/useAlfred";
 import type {
   ActionLogEntry,
   ChatMessage,
+  CodingJobRecord,
   ConfirmRequest,
   MCPServerStatus,
   MemoryFact,
@@ -142,6 +143,8 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     pendingConfirm: null,
     memories,
     mcpServers,
+    codingJobs: [] as CodingJobRecord[],
+    activeProject: "/Users/tony/Projects/Alfred",
     logs,
     sending: false,
     sendMessage: vi.fn().mockResolvedValue(undefined),
@@ -154,6 +157,9 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     reloadMcpServer: vi.fn().mockResolvedValue(undefined),
     updateMcpServer: vi.fn().mockResolvedValue(undefined),
     deleteMcpServer: vi.fn().mockResolvedValue(undefined),
+    refreshCodingJobs: vi.fn().mockResolvedValue(undefined),
+    cancelCodingJob: vi.fn().mockResolvedValue(undefined),
+    openCodingJobInRex: vi.fn().mockResolvedValue(undefined),
     resolveConfirm: vi.fn().mockResolvedValue(undefined),
     setEffort: vi.fn().mockResolvedValue(undefined),
     toggleVoice: vi.fn().mockResolvedValue(undefined),
@@ -786,5 +792,73 @@ describe("HudWindow", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Preview Voice/i }));
     expect(previewVoice).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens Coding Jobs modal, shows running count, expands details, triggers Open in Rex and Cancel, and closes on Escape", async () => {
+    const refreshCodingJobs = vi.fn().mockResolvedValue(undefined);
+    const cancelCodingJob = vi.fn().mockResolvedValue(undefined);
+    const openCodingJobInRex = vi.fn().mockResolvedValue(undefined);
+    const codingJobs: CodingJobRecord[] = [
+      {
+        id: "job_run1",
+        agent: "claude",
+        mode: "edit",
+        project_path: "/Users/tony/Projects/Alfred",
+        prompt: "Refactor Rex wrapper",
+        status: "running",
+        cli_session_id: "sess-run-1",
+        rex_session_id: null,
+        rex_block_id: null,
+        output: "Working...",
+        error: "",
+        exit_code: null,
+        created_at: "2026-12-31T05:00:00Z",
+        started_at: "2026-12-31T05:00:01Z",
+        finished_at: null,
+      },
+    ];
+
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        codingJobs,
+        refreshCodingJobs,
+        cancelCodingJob,
+        openCodingJobInRex,
+      }),
+    );
+
+    render(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const jobsBtn = screen.getByRole("button", { name: /Coding Jobs/i });
+    expect(jobsBtn).toHaveTextContent("Jobs (1)");
+    fireEvent.click(jobsBtn);
+
+    expect(screen.getByRole("dialog", { name: /Coding Jobs/i })).toBeInTheDocument();
+    expect(screen.getByText("/Users/tony/Projects/Alfred")).toBeInTheDocument();
+    expect(screen.getByText("Refactor Rex wrapper")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByText("sess-run-1")).toBeInTheDocument();
+    expect(screen.getByText("Working...")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Open in Rex" }));
+      await Promise.resolve();
+    });
+    expect(openCodingJobInRex).toHaveBeenCalledWith("job_run1");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await Promise.resolve();
+    });
+    expect(cancelCodingJob).toHaveBeenCalledWith("job_run1");
+
+    invokeMock.mockClear();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: /Coding Jobs/i })).not.toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith("set_window_mode", { mode: "orb" });
   });
 });

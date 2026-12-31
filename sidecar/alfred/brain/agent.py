@@ -168,13 +168,16 @@ class Agent:
                 task.cancel()
 
     def build_system_prompt(self) -> str:
-        """Build the system prompt combining configured persona and persistent memories."""
-        base = self.settings.persona.strip()
+        """Build the system prompt combining configured persona, active project, and memories."""
+        parts = [self.settings.persona.strip()]
+        active_project = self.memory.get_kv("active_project")
+        if active_project:
+            parts.append(f"Active coding project: {active_project}")
         memories = self.memory.list_memories()
-        if not memories:
-            return base
-        facts_block = "\n".join(f"- [{fact.id}] {fact.content}" for fact in memories)
-        return f"{base}\n\nPersistent user memories:\n{facts_block}"
+        if memories:
+            facts_block = "\n".join(f"- [{fact.id}] {fact.content}" for fact in memories)
+            parts.append(f"Persistent user memories:\n{facts_block}")
+        return "\n\n".join(parts)
 
     async def run_turn(
         self,

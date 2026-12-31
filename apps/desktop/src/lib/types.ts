@@ -146,6 +146,38 @@ export interface MCPServerUpsertPayload {
   safety?: MCPSafetyMode;
 }
 
+export type CodingJobStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "timed_out"
+  | string;
+
+export interface CodingJobRecord {
+  id: string;
+  agent: "agy" | "claude" | string;
+  mode: "plan" | "edit" | string;
+  project_path: string;
+  prompt: string;
+  status: CodingJobStatus;
+  cli_session_id: string | null;
+  rex_session_id: string | null;
+  rex_block_id: string | null;
+  output: string;
+  error: string;
+  exit_code: number | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface CodingJobsResponse {
+  jobs: CodingJobRecord[];
+  active_project: string | null;
+}
+
 export interface ActionLogEntry {
   id: number | null;
   timestamp: string;
@@ -195,4 +227,8 @@ export type WsEvent =
     }
   | { type: "splash_status"; payload: SplashStatus }
   | { type: "session_changed"; payload: { session_id: string | null } }
+  | {
+      type: "coding_job_updated";
+      payload: { job: CodingJobRecord; active_project: string | null };
+    }
   | { type: "error"; payload: { source: string; message: string } };

@@ -6,6 +6,7 @@ import type {
   ActionLogEntry,
   AlfredState,
   ChatMessage,
+  CodingJobRecord,
   ConfirmRequest,
   EffortMode,
   MCPSafetyMode,
@@ -71,6 +72,8 @@ export interface UseAlfredResult {
   pendingConfirm: ConfirmRequest | null;
   memories: MemoryFact[];
   mcpServers: MCPServerStatus[];
+  codingJobs: CodingJobRecord[];
+  activeProject: string | null;
   logs: ActionLogEntry[];
   sending: boolean;
   sendMessage: (text: string) => Promise<void>;
@@ -89,6 +92,9 @@ export interface UseAlfredResult {
     patch: { enabled?: boolean; safety?: MCPSafetyMode },
   ) => Promise<void>;
   deleteMcpServer: (name: string) => Promise<void>;
+  refreshCodingJobs: (limit?: number) => Promise<void>;
+  cancelCodingJob: (jobId: string) => Promise<void>;
+  openCodingJobInRex: (jobId: string) => Promise<void>;
   resolveConfirm: (requestId: string, approved: boolean) => Promise<void>;
   setEffort: (mode: EffortMode) => Promise<void>;
   toggleVoice: (enabled?: boolean) => Promise<void>;
@@ -157,6 +163,8 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
   const [pendingConfirm, setPendingConfirm] = useState<ConfirmRequest | null>(null);
   const [memories, setMemories] = useState<MemoryFact[]>([]);
   const [mcpServers, setMcpServers] = useState<MCPServerStatus[]>([]);
+  const [codingJobs, setCodingJobs] = useState<CodingJobRecord[]>([]);
+  const [activeProject, setActiveProject] = useState<string | null>(null);
   const [logs, setLogs] = useState<ActionLogEntry[]>([]);
   const [sending, setSending] = useState(false);
 
@@ -383,6 +391,20 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
               });
           }
         }
+        break;
+      }
+      case "coding_job_updated": {
+        const incoming = event.payload.job;
+        setActiveProject(event.payload.active_project);
+        setCodingJobs((prev) => {
+          const idx = prev.findIndex((item) => item.id === incoming.id);
+          if (idx === -1) {
+            return [incoming, ...prev];
+          }
+          const next = [...prev];
+          next[idx] = incoming;
+          return next;
+        });
         break;
       }
       case "error":
@@ -872,6 +894,53 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     setMcpServers((prev) => prev.filter((item) => item.name !== name));
   }, []);
 
+  const refreshCodingJobs = useCallback(async (limit = 30) => {
+    const client = clientRef.current;
+    if (!client || !client.hasValidToken) {
+      return;
+    }
+    try {
+      const res = await client.getCodingJobs(limit);
+      setCodingJobs(res.jobs);
+      setActiveProject(res.active_project);
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const cancelCodingJob = useCallback(async (jobId: string) => {
+    const client = clientRef.current;
+    if (!client || !client.hasValidToken) {
+      throw new Error("Sidecar is offline.");
+    }
+    const res = await client.cancelCodingJob(jobId);
+    setCodingJobs((prev) => {
+      const idx = prev.findIndex((item) => item.id === res.job.id);
+      if (idx === -1) return [res.job, ...prev];
+      const next = [...prev];
+      next[idx] = res.job;
+      return next;
+    });
+  }, []);
+
+  const openCodingJobInRex = useCallback(async (jobId: string) => {
+    const client = clientRef.current;
+    if (!client || !client.hasValidToken) {
+      throw new Error("Sidecar is offline.");
+    }
+    const res = await client.openCodingJobInRex(jobId);
+    if (res.job) {
+      const updatedJob = res.job;
+      setCodingJobs((prev) => {
+        const idx = prev.findIndex((item) => item.id === updatedJob.id);
+        if (idx === -1) return [updatedJob, ...prev];
+        const next = [...prev];
+        next[idx] = updatedJob;
+        return next;
+      });
+    }
+  }, []);
+
   const refreshLogs = useCallback(async (limit = 100) => {
     const client = clientRef.current;
     if (!client || !client.hasValidToken) {
@@ -912,6 +981,8 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     pendingConfirm,
     memories,
     mcpServers,
+    codingJobs,
+    activeProject,
     logs,
     sending,
     sendMessage,
@@ -924,6 +995,9 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     reloadMcpServer,
     updateMcpServer,
     deleteMcpServer,
+    refreshCodingJobs,
+    cancelCodingJob,
+    openCodingJobInRex,
     resolveConfirm,
     setEffort,
     toggleVoice,
