@@ -389,11 +389,22 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
         setLastError(`${event.payload.source}: ${event.payload.message}`);
         setSendingState(false);
         break;
+      case "set_window_mode": {
+        const mode = event.payload.mode;
+        if (
+          handleCaptureVisibility &&
+          isTauriRuntime() &&
+          (mode === "orb" || mode === "hud")
+        ) {
+          void invoke("set_window_mode", { mode });
+        }
+        break;
+      }
       case "hide_for_capture":
       case "restore_after_capture":
         break;
     }
-  }, [setActiveSession, setSendingState]);
+  }, [handleCaptureVisibility, setActiveSession, setSendingState]);
 
   const connectWith = useCallback(
     (conn: SidecarConnection) => {

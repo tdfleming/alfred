@@ -1592,3 +1592,67 @@ def test_voice_barge_in_yes_confirm_completes_tool_and_speaks_reply(tmp_path: Pa
             assert turn_complete["payload"]["cancelled"] is False
             assert turn_complete["payload"]["reply"] == "Done, sir."
             assert any("Done, sir." in s for s in tts.synthesized)
+
+
+def test_set_window_mode_tool_broadcasts_over_ws_and_validates(tmp_path: Path) -> None:
+    import json as _json
+
+    from alfred.tools.safety import SafetyTier
+
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+    )
+    runtime = app.state.runtime
+    registry = app.state.agent.registry
+
+    with TestClient(app) as client:
+        tool = registry.tools["set_window_mode"]
+        assert tool.safety_tier == SafetyTier.SAFE
+
+        # Invalid mode returns error without needing UI.
+        bad = _json.loads(
+            asyncio.run_coroutine_threadsafe(
+                registry.execute("set_window_mode", {"mode": "fullscreen"}),
+                runtime._loop,
+            ).result(timeout=2.0)
+        )
+        assert "error" in bad
+
+        # Without a connected WS client, reports disconnected cleanly.
+        no_ui = _json.loads(
+            asyncio.run_coroutine_threadsafe(
+                registry.execute("set_window_mode", {"mode": "orb"}),
+                runtime._loop,
+            ).result(timeout=2.0)
+        )
+        assert no_ui == {"error": "Alfred desktop UI is not connected."}
+
+        # With a connected WS client, broadcasts set_window_mode for both orb and hud.
+        with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
+            res_orb = _json.loads(
+                asyncio.run_coroutine_threadsafe(
+                    registry.execute("set_window_mode", {"mode": "orb"}),
+                    runtime._loop,
+                ).result(timeout=2.0)
+            )
+            assert res_orb == {"ok": True, "mode": "orb"}
+            assert ws.receive_json() == {
+                "type": "set_window_mode",
+                "payload": {"mode": "orb"},
+            }
+
+            res_hud = _json.loads(
+                asyncio.run_coroutine_threadsafe(
+                    registry.execute("set_window_mode", {"mode": "hud"}),
+                    runtime._loop,
+                ).result(timeout=2.0)
+            )
+            assert res_hud == {"ok": True, "mode": "hud"}
+            assert ws.receive_json() == {
+                "type": "set_window_mode",
+                "payload": {"mode": "hud"},
+            }

@@ -51,7 +51,7 @@ def build_tool_registry(
     )
     vision_client = client or SplashClient(settings)
     registry = ToolRegistry(guard, mgr, audit)
-    registry.register_provider(SystemToolProvider())
+    registry.register_provider(SystemToolProvider(window_mode_hook=visibility_hook))
     registry.register_provider(InputToolProvider(guard))
     registry.register_provider(
         EyesToolProvider(

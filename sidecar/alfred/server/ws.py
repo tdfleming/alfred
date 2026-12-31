@@ -129,3 +129,10 @@ class EventBus:
     async def restore_after_capture(self) -> None:
         """Broadcast restore_after_capture to connected UI clients."""
         await self.broadcast("restore_after_capture", {})
+
+    async def set_window_mode(self, mode: str) -> bool:
+        """Broadcast set_window_mode to connected UI clients; return True if delivered."""
+        if not self._clients:
+            return False
+        await self.broadcast("set_window_mode", {"mode": mode})
+        return True

@@ -235,5 +235,69 @@ describe("useAlfred session management", () => {
     });
     expect(result.current.activeSessionId).toBeNull();
     expect(result.current.messages).toEqual([]);
+
+    // Non-orb view (handleCaptureVisibility: false) ignores set_window_mode WS events.
+    invokeMock.mockClear();
+    await act(async () => {
+      MockWebSocket.instances[0].emitMessage({
+        type: "set_window_mode",
+        payload: { mode: "orb" },
+      });
+      await Promise.resolve();
+    });
+    expect(invokeMock).not.toHaveBeenCalledWith("set_window_mode", expect.anything());
+  });
+
+  it("bridges set_window_mode WebSocket events to Tauri IPC from the orb view", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        splash: {
+          online: true,
+          model: "Qwen4-35B-A3B",
+          vision: true,
+          reasoning_efforts: ["low", "high"],
+          error: null,
+        },
+        permissions: {
+          microphone: true,
+          accessibility: true,
+          screen_recording: true,
+          all_granted: true,
+          instructions: [],
+        },
+        effort_mode: "auto",
+        voice_state: "idle",
+        voice_enabled: false,
+        aec_active: false,
+      }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderHook(() => useAlfred({ handleCaptureVisibility: true }));
+    await vi.waitFor(() => {
+      expect(MockWebSocket.instances).toHaveLength(1);
+    });
+
+    await act(async () => {
+      MockWebSocket.instances[0].emitOpen();
+      await Promise.resolve();
+    });
+
+    invokeMock.mockClear();
+    await act(async () => {
+      MockWebSocket.instances[0].emitMessage({
+        type: "set_window_mode",
+        payload: { mode: "orb" },
+      });
+      MockWebSocket.instances[0].emitMessage({
+        type: "set_window_mode",
+        payload: { mode: "hud" },
+      });
+      await Promise.resolve();
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith("set_window_mode", { mode: "orb" });
+    expect(invokeMock).toHaveBeenCalledWith("set_window_mode", { mode: "hud" });
   });
 });
