@@ -54,8 +54,13 @@ def validate_loopback_host(host: str) -> str:
 
 
 def resolve_auth_token(env_token: str | None = None) -> str:
-    """Read ALFRED_AUTH_TOKEN or generate an ephemeral token with a warning for dev mode."""
-    token = (env_token if env_token is not None else os.environ.get("ALFRED_AUTH_TOKEN", "")).strip()
+    """Read ALFRED_AUTH_TOKEN or generate an ephemeral token with a warning for dev mode.
+
+    The variable is removed from the environment so that coding agents, MCP servers, and shell
+    commands cannot inherit it and approve their own confirmations through the API.
+    """
+    inherited = os.environ.pop("ALFRED_AUTH_TOKEN", "")
+    token = (env_token if env_token is not None else inherited).strip()
     if token:
         return token
     generated = secrets.token_urlsafe(32)

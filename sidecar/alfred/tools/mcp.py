@@ -507,7 +507,11 @@ class StdioMCPClient:
         return tools
 
     async def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> str:
-        """Invoke an MCP tool, attempting one clean reconnect if the subprocess exited."""
+        """Invoke an MCP tool at most once, reconnecting first if the subprocess has exited.
+
+        A call that fails after being sent is never resent: the server may already have
+        acted on it (e.g. sent an email), so the caller is told the outcome is unknown.
+        """
         if not self.is_running:
             await self.connect()
         try:
@@ -515,12 +519,18 @@ class StdioMCPClient:
                 "tools/call",
                 {"name": tool_name, "arguments": arguments},
             )
-        except (ConnectionError, BrokenPipeError, OSError):
-            await self.connect()
-            res = await self._request(
-                "tools/call",
-                {"name": tool_name, "arguments": arguments},
-            )
+        except TimeoutError as exc:
+            raise TimeoutError(
+                f"MCP tool '{tool_name}' timed out; it may still have taken effect. "
+                "Check before trying again."
+            ) from exc
+        except OSError as exc:
+            # Drop the dead subprocess so the next call starts from a clean connection.
+            await self.aclose()
+            raise ConnectionError(
+                f"Lost connection to MCP server '{self.name}' during '{tool_name}' ({exc}); "
+                "it may still have taken effect. Check before trying again."
+            ) from exc
         return format_mcp_call_result(res)
 
     async def aclose(self) -> None:

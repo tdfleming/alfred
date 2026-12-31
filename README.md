@@ -44,7 +44,7 @@ pnpm tauri dev
 | Shortcut | Action |
 |---|---|
 | `Option+Space` | Tap-to-listen (immediately starts listening, or interrupts TTS and listens) |
-| `Ctrl+Opt+Q` | Global Emergency Stop (halts LLM generation, TTS playback, and pending confirmations) |
+| `Ctrl+Opt+Q` | Global Emergency Stop (halts LLM generation, TTS playback, pending confirmations, and running coding jobs) |
 
 Tray menu items (`Show/Hide Orb`, `Open Full HUD`, `Toggle Voice`, `Emergency Stop (⌃⌥Q)`, `Quit Alfred`) are always available in the macOS menu bar.
 

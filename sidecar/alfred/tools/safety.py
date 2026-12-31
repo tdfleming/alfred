@@ -32,6 +32,11 @@ DEFAULT_DENIED_PATH_PATTERNS: tuple[str, ...] = (
     "~/.aws/*",
     "~/.gnupg/*",
     "~/.config/gh/*",
+    "~/.netrc",
+    "~/.npmrc",
+    "~/.git-credentials",
+    "~/.kube/config",
+    "~/.docker/config.json",
     "**/.env",
     "**/.env.*",
     "*.pem",
@@ -239,7 +244,13 @@ class SafetyGuard:
 
     def __init__(self, settings: Settings) -> None:
         path_patterns = list(
-            dict.fromkeys([*DEFAULT_DENIED_PATH_PATTERNS, *settings.safety.denied_path_patterns])
+            dict.fromkeys(
+                [
+                    *DEFAULT_DENIED_PATH_PATTERNS,
+                    str(settings.mcp_config_path),  # holds MCP server API keys
+                    *settings.safety.denied_path_patterns,
+                ]
+            )
         )
         shell_patterns = list(
             dict.fromkeys(

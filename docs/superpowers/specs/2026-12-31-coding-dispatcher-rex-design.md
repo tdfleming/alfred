@@ -24,7 +24,7 @@ In addition, Claude Code ships with a local Rex skill (`~/.claude/skills/rex/SKI
    - Tools:
      - `rex_list_sessions` (`SAFE`) — list Rex sessions and their windows/focused block IDs.
      - `rex_capture_pane` (`SAFE`) — capture pane scrollback tail (redacted).
-     - `rex_open_tab` (`SAFE`) — create a new Rex session/tab/split in a project directory, optionally running a command and focusing the session in the Rex app (`rex do session.select`, best-effort).
+     - `rex_open_tab` (`SAFE`; `CONFIRM` when a `command` is given) — create a new Rex session/tab/split in a project directory, optionally running a command and focusing the session in the Rex app (`rex do session.select`, best-effort).
      - `rex_send_input` (`CONFIRM`) — pre-checked with `SafetyGuard.check_shell_command` on `text`, sends text and/or a key to an existing Rex block.
 
 3. **Coding Dispatcher & Job Manager (`sidecar/alfred/tools/coding.py`):**

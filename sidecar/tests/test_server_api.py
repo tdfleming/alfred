@@ -1774,3 +1774,42 @@ else:
         )
         assert cancel_resp.status_code == 200
         assert cancel_resp.json()["job"]["status"] == "cancelled"
+
+
+def test_stop_endpoint_cancels_running_coding_jobs(tmp_path: Path) -> None:
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+    fake_agy.chmod(0o755)
+    settings = _make_settings(tmp_path)
+    settings.coding.agy_binary = str(fake_agy)
+    app = create_app(
+        settings, auth_token=_TEST_TOKEN, start_voice=False, client=_FakeSplashClient()
+    )
+
+    with TestClient(app) as client:
+        manager = app.state.coding_manager
+        job, _ = client.portal.call(
+            lambda: manager.start_job(
+                agent="agy", mode="edit", project_path=str(tmp_path), prompt="go"
+            )
+        )
+        assert client.post("/api/stop", headers=_auth_headers()).status_code == 200
+        jobs = client.get("/api/coding/jobs", headers=_auth_headers()).json()["jobs"]
+        assert [(j["id"], j["status"]) for j in jobs] == [(job.id, "cancelled")]
+
+
+def test_auth_token_is_not_inherited_by_child_processes(monkeypatch) -> None:
+    import subprocess
+    import sys
+
+    from alfred.main import resolve_auth_token
+
+    monkeypatch.setenv("ALFRED_AUTH_TOKEN", "super-secret")
+    assert resolve_auth_token() == "super-secret"
+    child = subprocess.run(
+        [sys.executable, "-c", "import os; print('ALFRED_AUTH_TOKEN' in os.environ)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert child.stdout.strip() == "False"

@@ -639,3 +639,61 @@ async def test_cli_confirm_resolution_cancels_queued_and_inflight_voice_prompt(
     assert len(exit_calls) == 3
     assert coordinator._confirm_tasks == {}
 
+
+
+async def test_read_file_denies_credential_files_and_redacts_secrets(
+    tmp_path: Path, monkeypatch
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    settings, _memory, guard, _mgr, _seen, registry = _make_harness(tmp_path)
+    registry.register_provider(FilesToolProvider(settings, guard))
+
+    targets = [
+        home / ".netrc",
+        home / ".npmrc",
+        home / ".git-credentials",
+        home / ".kube" / "config",
+        home / ".docker" / "config.json",
+        settings.mcp_config_path,
+    ]
+    link = tmp_path / "innocent.txt"
+    link.symlink_to(settings.mcp_config_path)
+    for target in [*targets, link]:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("hunter2", encoding="utf-8")
+        raw = await registry.execute("read_file", {"path": str(target)})
+        assert json.loads(raw)["status"] == "blocked", target
+        assert "hunter2" not in raw
+
+    source = tmp_path / "app.py"
+    source.write_text("name = 'x'\nAPI_KEY=sk-proj-1234567890abcdefghij\n", encoding="utf-8")
+    result = json.loads(await registry.execute("read_file", {"path": str(source)}))
+    assert result["redacted"] is True
+    assert "sk-proj-" not in result["content"]
+    assert "name = 'x'" in result["content"]
+
+    source.write_text("name = 'x'\n", encoding="utf-8")
+    clean = json.loads(await registry.execute("read_file", {"path": str(source)}))
+    assert clean["redacted"] is False
+    assert clean["content"] == "name = 'x'\n"
+
+
+async def test_cli_emergency_stop_cancels_coding_jobs() -> None:
+    from alfred.cli import _CLIRuntimeCoordinator
+
+    cancelled = asyncio.Event()
+
+    class _Agent:
+        def cancel(self) -> None:
+            pass
+
+    class _CodingManager:
+        async def cancel_all(self) -> int:
+            cancelled.set()
+            return 1
+
+    coordinator = _CLIRuntimeCoordinator(agent=_Agent())  # type: ignore[arg-type]
+    coordinator.coding_manager = _CodingManager()  # type: ignore[assignment]
+    coordinator.emergency_stop()
+    await asyncio.wait_for(cancelled.wait(), timeout=1.0)

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -243,6 +246,30 @@ else:
     assert "sk-proj-" not in captured["output"]
     assert "[REDACTED]" in captured["output"]
 
+    # Running a command needs approval, and the prompt must show the command.
+    asked: list[str] = []
+
+    def _answer(approved: bool):
+        def _on_request(req) -> None:
+            asked.append(req.summary)
+            confirm_mgr.resolve(req.request_id, approved, "test")
+
+        return _on_request
+
+    confirm_mgr.on_request = _answer(False)
+    for command in (["python3", "-c", "print(1)"], "python3 -c 'print(1)'"):
+        refused = json.loads(await registry.execute("rex_open_tab", {"command": command}))
+        assert refused["status"] == "denied"
+        assert "python3 -c 'print(1)'" in asked[-1]
+    assert memory.list_actions(limit=1)[0].safety_tier == "confirm"
+
+    # Opening a plain tab does not prompt.
+    asked.clear()
+    plain = json.loads(await registry.execute("rex_open_tab", {"cwd": str(tmp_path)}))
+    assert plain["session_id"] == "session:2"
+    assert asked == []
+
+    confirm_mgr.on_request = _answer(True)
     opened = json.loads(
         await registry.execute(
             "rex_open_tab", {"cwd": str(tmp_path), "label": "Work", "command": ["echo", "hi"]}
@@ -405,3 +432,56 @@ async def test_rex_client_handles_missing_binary(tmp_path: Path) -> None:
     client = RexClient(settings, guard)
     with pytest.raises(RexError, match="not found"):
         await client.list_sessions()
+
+
+def _process_running(pid: int) -> bool:
+    """Return True if pid exists and is not a zombie awaiting reaping."""
+    out = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    return bool(out) and not out.startswith("Z")
+
+
+async def test_cancel_all_kills_stubborn_job_tree_within_stop_timeout(tmp_path: Path) -> None:
+    pid_file = tmp_path / "pids"
+    # The leader exits on SIGTERM; its child ignores SIGTERM and holds the pipes open.
+    agent = _make_executable(
+        tmp_path / "claude",
+        f"""#!/bin/sh
+(trap '' TERM; while :; do sleep 0.2; done) &
+echo "$$ $!" > {pid_file}.tmp && mv {pid_file}.tmp {pid_file}
+wait
+""",
+    )
+    settings = _make_settings(tmp_path, default_agent="claude", claude_binary=str(agent))
+    guard = SafetyGuard(settings)
+    memory = MemoryStore(settings.db_path)
+    events: list[tuple[str, bool]] = []
+    mgr = CodingJobManager(
+        settings,
+        memory,
+        guard,
+        RexClient(settings, guard),
+        on_job_updated=lambda job, announce: events.append((job.status, announce)),
+    )
+    assert await mgr.cancel_all() == 0
+
+    job, _ = await mgr.start_job(
+        agent=None, mode="edit", project_path=str(tmp_path), prompt="go"
+    )
+    for _ in range(100):
+        if pid_file.exists():
+            break
+        await asyncio.sleep(0.05)
+    pids = [int(p) for p in pid_file.read_text().split()]
+    assert all(_process_running(p) for p in pids)
+
+    started = time.monotonic()
+    assert await mgr.cancel_all() == 1
+    assert time.monotonic() - started < 2.0  # desktop shell's /api/stop timeout
+
+    stopped = memory.get_coding_job(job.id)
+    assert stopped is not None and stopped.status == "cancelled"
+    assert events[-1] == ("cancelled", False)  # no spoken announcement after a stop
+    assert not any(_process_running(p) for p in pids)
+    await mgr.aclose()

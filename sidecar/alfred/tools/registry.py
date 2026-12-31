@@ -30,6 +30,8 @@ class Tool:
     destructive: bool = False
     summary_builder: Callable[[dict[str, Any]], str] | None = None
     pre_check: Callable[[dict[str, Any]], str | None] | None = None
+    # Escalates an otherwise SAFE call to CONFIRM based on its arguments.
+    confirm_when: Callable[[dict[str, Any]], bool] | None = None
 
     def to_openai_schema(self) -> dict[str, Any]:
         """Serialize this tool into OpenAI function-calling schema format."""
@@ -132,6 +134,18 @@ class ToolRegistry:
             return tool.name
 
     @staticmethod
+    def _effective_tier(tool: Tool, args: dict[str, Any]) -> SafetyTier:
+        """Return the tier for this call, failing closed if confirm_when raises."""
+        if tool.safety_tier != SafetyTier.SAFE or tool.confirm_when is None:
+            return tool.safety_tier
+        try:
+            needs_confirm = tool.confirm_when(args)
+        except Exception:
+            logger.exception("confirm_when failed for %s; requiring confirmation", tool.name)
+            needs_confirm = True
+        return SafetyTier.CONFIRM if needs_confirm else SafetyTier.SAFE
+
+    @staticmethod
     def _elapsed_ms(start: float) -> int:
         return int((time.monotonic() - start) * 1000)
 
@@ -154,11 +168,12 @@ class ToolRegistry:
             return json.dumps({"error": f"Unknown tool: {name}"})
 
         summary = self._build_summary(tool, call_args)
+        tier = self._effective_tier(tool, call_args)
 
-        if tool.safety_tier == SafetyTier.BLOCKED:
+        if tier == SafetyTier.BLOCKED:
             self.audit_logger.record(
                 tool_name=tool.name,
-                safety_tier=tool.safety_tier,
+                safety_tier=tier,
                 decision="blocked",
                 status="blocked",
                 duration_ms=self._elapsed_ms(start),
@@ -176,7 +191,7 @@ class ToolRegistry:
                 redacted_reason = self.safety_guard.redact_text(str(block_reason))
                 self.audit_logger.record(
                     tool_name=tool.name,
-                    safety_tier=tool.safety_tier,
+                    safety_tier=tier,
                     decision="blocked",
                     status="blocked",
                     duration_ms=self._elapsed_ms(start),
@@ -185,7 +200,7 @@ class ToolRegistry:
                 )
                 return json.dumps({"error": redacted_reason, "status": "blocked"})
 
-        if tool.safety_tier == SafetyTier.CONFIRM:
+        if tier == SafetyTier.CONFIRM:
             redacted_args = self.safety_guard.redact_args(call_args)
             redacted_summary = self.safety_guard.redact_text(summary)
             approved, source = await self.confirm_mgr.request(
@@ -204,7 +219,7 @@ class ToolRegistry:
                 )
                 self.audit_logger.record(
                     tool_name=tool.name,
-                    safety_tier=tool.safety_tier,
+                    safety_tier=tier,
                     decision=f"denied:{source}",
                     status=status,
                     duration_ms=self._elapsed_ms(start),
@@ -227,7 +242,7 @@ class ToolRegistry:
         except asyncio.CancelledError:
             self.audit_logger.record(
                 tool_name=tool.name,
-                safety_tier=tool.safety_tier,
+                safety_tier=tier,
                 decision=decision,
                 status="cancelled",
                 duration_ms=self._elapsed_ms(start),
@@ -241,7 +256,7 @@ class ToolRegistry:
             )
             self.audit_logger.record(
                 tool_name=tool.name,
-                safety_tier=tool.safety_tier,
+                safety_tier=tier,
                 decision=decision,
                 status="error",
                 duration_ms=self._elapsed_ms(start),
@@ -252,7 +267,7 @@ class ToolRegistry:
 
         self.audit_logger.record(
             tool_name=tool.name,
-            safety_tier=tool.safety_tier,
+            safety_tier=tier,
             decision=decision,
             status="ok",
             duration_ms=self._elapsed_ms(start),
