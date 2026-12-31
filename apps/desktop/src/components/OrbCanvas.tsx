@@ -11,16 +11,74 @@ export interface OrbCanvasProps {
 interface StatePalette {
   coreInner: string;
   coreOuter: string;
+  /** Lower-right rim color; defaults to coreInner. */
+  rimEnd?: string;
   glow: string;
   ring: string;
 }
 
+const WAVE_STEPS = 32;
+
+/** Draw the logo's glass rim, inner ring, waveform, and highlight over the core. */
+function drawGlass(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  palette: StatePalette,
+  level: number,
+  t: number,
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.clip();
+
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+  ctx.lineWidth = Math.max(0.75, radius * 0.04);
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius * 0.42, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const amplitude = radius * (0.16 + level * 0.4);
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.7)";
+  ctx.lineWidth = Math.max(1, radius * 0.05);
+  ctx.beginPath();
+  for (let i = 0; i <= WAVE_STEPS; i += 1) {
+    const u = (i / WAVE_STEPS) * 2 - 1;
+    // Taper to zero at the rim, as in the logo.
+    const y = Math.sin(u * Math.PI * 1.5 + t * 2) * amplitude * (1 - u * u);
+    ctx.lineTo(cx + u * radius, cy + y);
+  }
+  ctx.stroke();
+
+  const hx = cx - radius * 0.38;
+  const hy = cy - radius * 0.45;
+  const highlight = ctx.createRadialGradient(hx, hy, 0, hx, hy, radius * 0.55);
+  highlight.addColorStop(0, "rgba(255, 255, 255, 0.55)");
+  highlight.addColorStop(1, "rgba(255, 255, 255, 0)");
+  ctx.fillStyle = highlight;
+  ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+  ctx.restore();
+
+  const rim = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
+  rim.addColorStop(0.15, palette.coreInner);
+  rim.addColorStop(0.85, palette.rimEnd ?? palette.coreInner);
+  ctx.strokeStyle = rim;
+  ctx.lineWidth = Math.max(1.25, radius * 0.08);
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
 const PALETTES: Record<AlfredState, StatePalette> = {
+  // The logo's teal-to-violet glass; the other states keep their own signal colors.
   idle: {
-    coreInner: "#7dd3fc",
-    coreOuter: "#0284c7",
-    glow: "rgba(56, 189, 248, 0.35)",
-    ring: "rgba(125, 211, 252, 0.55)",
+    coreInner: "#5ee0e6",
+    coreOuter: "#4338ca",
+    rimEnd: "#d58cf5",
+    glow: "rgba(96, 165, 250, 0.38)",
+    ring: "rgba(203, 213, 225, 0.55)",
   },
   listening: {
     coreInner: "#5eead4",
@@ -144,6 +202,9 @@ export function OrbCanvas({
       ctx.beginPath();
       ctx.arc(cx, cy, coreRadius, 0, Math.PI * 2);
       ctx.fill();
+
+      const isStill = currentState === "offline" || currentState === "stopped";
+      drawGlass(ctx, cx, cy, coreRadius, palette, level, isStill ? 0 : t);
 
       // State-specific outer ring / orbital motion
       ctx.strokeStyle = palette.ring;

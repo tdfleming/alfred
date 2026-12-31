@@ -1,3 +1,4 @@
+import emblemUrl from "../assets/alfred-emblem.webp";
 import type { AlfredState, EffortMode, SplashStatus } from "../lib/types";
 
 export interface HudHeaderProps {
@@ -65,6 +66,7 @@ export function HudHeader({
     <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-800/80 bg-slate-950/75 px-4 backdrop-blur-xl">
       <div className="flex min-w-0 items-center gap-3">
         <div className="flex items-center gap-2">
+          <img src={emblemUrl} alt="" className="h-9 w-9" />
           <span
             aria-hidden="true"
             className={`h-2.5 w-2.5 rounded-full ${stateDotColor(connected, state)}`}

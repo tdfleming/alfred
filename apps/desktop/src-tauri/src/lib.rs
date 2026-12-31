@@ -113,7 +113,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
-    let mut builder = TrayIconBuilder::with_id("alfred-tray")
+    TrayIconBuilder::with_id("alfred-tray")
+        // Template images are tinted by macOS to suit the light or dark menu bar.
+        .icon(tauri::include_image!("icons/tray.png"))
+        .icon_as_template(true)
         .menu(&menu)
         .tooltip("Alfred")
         .show_menu_on_left_click(true)
@@ -152,13 +155,8 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 app.exit(0);
             }
             _ => {}
-        });
-
-    if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon);
-    }
-
-    builder.build(app)?;
+        })
+        .build(app)?;
     Ok(())
 }
 
