@@ -96,12 +96,29 @@ class SplashClient:
             self.base_url = settings.splash.base_url
             self.model = settings.splash.model
         self.timeout_seconds = settings.splash.timeout_seconds
-        self._client = AsyncOpenAI(
+        self._client = self._build_client()
+        self._pending_endpoint: tuple[str, str] | None = None
+
+    def _build_client(self) -> AsyncOpenAI:
+        return AsyncOpenAI(
             base_url=self.base_url,
             api_key="splash",
             timeout=self.timeout_seconds,
             max_retries=0,
         )
+
+    def set_endpoint(self, base_url: str, model: str) -> None:
+        """Request a new server and model, used once apply_pending_endpoint is called."""
+        self._pending_endpoint = (base_url, model)
+
+    async def apply_pending_endpoint(self) -> None:
+        """Switch to a requested endpoint. Call between turns so a turn never changes model."""
+        if self._pending_endpoint is None:
+            return
+        self.base_url, self.model = self._pending_endpoint
+        self._pending_endpoint = None
+        previous, self._client = self._client, self._build_client()
+        await previous.close()
 
     async def aclose(self) -> None:
         """Close underlying HTTP connections."""

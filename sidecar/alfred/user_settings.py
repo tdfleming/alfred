@@ -1,0 +1,404 @@
+"""User-editable settings: validation, ~/.alfred/settings.json, and change tracking.
+
+The file holds only values that differ from the defaults, keyed by dotted name, for example
+{"voice.tts_speed": 1.1}. Reading it has no side effects; only SettingsStore changes files.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import os
+import re
+import tempfile
+import threading
+from contextlib import suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, Any, Literal
+from urllib.parse import urlsplit
+
+from pydantic import AfterValidator, Field, TypeAdapter, ValidationError
+
+if TYPE_CHECKING:
+    from alfred.config import Settings
+
+logger = logging.getLogger(__name__)
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _not_blank(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("must not be blank")
+    if "\x00" in cleaned:
+        raise ValueError("must not contain null bytes")
+    return cleaned
+
+
+def _optional_path(value: str) -> str:
+    return _not_blank(value) if value.strip() else ""
+
+
+def _spoken(value: str) -> str:
+    cleaned = _not_blank(value)
+    if not any(ch.isalnum() for ch in cleaned):
+        raise ValueError("must contain a letter or number")
+    return cleaned
+
+
+def _loopback_url(value: str) -> str:
+    cleaned = _not_blank(value)
+    parts = urlsplit(cleaned)
+    if parts.scheme not in {"http", "https"} or parts.hostname not in _LOOPBACK_HOSTS:
+        raise ValueError("must be an http(s) address on this Mac, such as http://127.0.0.1:8001/v1")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("must not contain a username or password")
+    _ = parts.port  # raises ValueError if out of range
+    return cleaned
+
+
+def _regex(value: str) -> str:
+    if not value.strip():
+        raise ValueError("must not be blank")
+    try:
+        re.compile(value)
+    except re.error as exc:
+        raise ValueError(f"is not a valid pattern: {exc}") from exc
+    return value
+
+
+_Text = Annotated[str, Field(max_length=200), AfterValidator(_not_blank)]
+_Path = Annotated[str, Field(max_length=1024), AfterValidator(_not_blank)]
+_OptionalPath = Annotated[str, Field(max_length=1024), AfterValidator(_optional_path)]
+_Spoken = Annotated[str, Field(max_length=40), AfterValidator(_spoken)]
+
+
+def _number(low: float, high: float) -> Any:
+    return Annotated[float, Field(ge=low, le=high, allow_inf_nan=False)]
+
+
+@dataclass(frozen=True)
+class SettingSpec:
+    """One setting the user may change, and when a change takes effect."""
+
+    key: str
+    value_type: Any
+    applies: Literal["now", "next_use", "next_turn", "restart"]
+    # Users can add to the default list but not remove from it.
+    additive: bool = False
+
+    def validate(self, value: Any) -> Any:
+        """Return the cleaned value or raise ValueError with a readable message."""
+        try:
+            return TypeAdapter(self.value_type).validate_python(value, strict=True)
+        except ValidationError as exc:
+            message = exc.errors()[0]["msg"].removeprefix("Value error, ")
+            raise ValueError(message) from exc
+
+
+SETTING_SPECS: dict[str, SettingSpec] = {
+    spec.key: spec
+    for spec in (
+        SettingSpec(
+            "persona",
+            Annotated[str, Field(max_length=20_000), AfterValidator(_not_blank)],
+            "next_turn",
+        ),
+        SettingSpec("effort_mode", Literal["auto", "low", "high", "xhigh"], "next_turn"),
+        SettingSpec(
+            "splash.base_url",
+            Annotated[str, Field(max_length=500), AfterValidator(_loopback_url)],
+            "next_turn",
+        ),
+        SettingSpec("splash.model", _Text, "next_turn"),
+        SettingSpec("voice.tts_voice", _Text, "now"),
+        SettingSpec("voice.tts_speed", _number(0.75, 1.4), "now"),
+        SettingSpec("voice.wake_word", _Spoken, "now"),
+        SettingSpec("voice.aliases", Annotated[list[_Spoken], Field(max_length=20)], "now"),
+        SettingSpec("voice.followup_seconds", _number(1, 60), "next_use"),
+        SettingSpec("voice.stt_model", _Text, "restart"),
+        SettingSpec(
+            "safety.confirm_timeout_seconds", Annotated[int, Field(ge=10, le=600)], "next_use"
+        ),
+        SettingSpec("safety.denied_path_patterns", list[_Path], "now", additive=True),
+        SettingSpec(
+            "safety.blocked_shell_patterns",
+            list[Annotated[str, Field(max_length=500), AfterValidator(_regex)]],
+            "now",
+            additive=True,
+        ),
+        SettingSpec("coding.projects_root", _Path, "next_use"),
+        SettingSpec("coding.default_agent", Literal["agy", "claude"], "next_use"),
+        SettingSpec("coding.inline_wait_seconds", _number(0, 120), "next_use"),
+        SettingSpec("coding.job_timeout_seconds", _number(30, 86_400), "next_use"),
+        SettingSpec("coding.agy_binary", _OptionalPath, "next_use"),
+        SettingSpec("coding.claude_binary", _OptionalPath, "next_use"),
+        SettingSpec("coding.rex_binary", _OptionalPath, "next_use"),
+    )
+}
+
+
+class SettingsError(ValueError):
+    """A rejected update; `errors` maps each setting to what is wrong with it."""
+
+    def __init__(self, errors: dict[str, str]) -> None:
+        super().__init__("; ".join(f"{key} {message}" for key, message in errors.items()))
+        self.errors = errors
+
+
+@dataclass
+class UserSettingsFile:
+    """Contents of settings.json, split into usable values and problems."""
+
+    raw: dict[str, Any] = field(default_factory=dict)
+    values: dict[str, Any] = field(default_factory=dict)
+    problems: dict[str, str] = field(default_factory=dict)
+    state: Literal["ok", "missing", "corrupt", "unreadable"] = "ok"
+
+
+def get_value(settings: Settings, key: str) -> Any:
+    """Read a dotted setting."""
+    target: Any = settings
+    for part in key.split("."):
+        target = getattr(target, part)
+    return target
+
+
+def set_value(settings: Settings, key: str, value: Any) -> None:
+    """Assign a dotted setting in place, so everything sharing the object sees it."""
+    *parents, name = key.split(".")
+    target: Any = settings
+    for part in parents:
+        target = getattr(target, part)
+    setattr(target, name, copy.deepcopy(value))
+
+
+def _merge_default(spec: SettingSpec, default: Any, override: Any) -> Any:
+    if not spec.additive:
+        return override
+    return list(dict.fromkeys([*default, *override]))
+
+
+def read_user_settings(path: Path) -> UserSettingsFile:
+    """Read settings.json, skipping and reporting anything invalid."""
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return UserSettingsFile(state="missing")
+    except OSError as exc:
+        logger.warning("Could not read %s: %s", path, exc)
+        return UserSettingsFile(
+            state="unreadable", problems={"settings.json": f"could not be read: {exc}"}
+        )
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        logger.warning("Ignoring %s: not a JSON object", path)
+        return UserSettingsFile(
+            state="corrupt", problems={"settings.json": "could not be understood and was set aside"}
+        )
+
+    result = UserSettingsFile(raw=parsed)
+    for key, value in parsed.items():
+        spec = SETTING_SPECS.get(key)
+        if spec is None:
+            result.problems[key] = "is not a known setting"
+            continue
+        try:
+            result.values[key] = spec.validate(value)
+        except ValueError as exc:
+            result.problems[key] = str(exc)
+    for key, message in result.problems.items():
+        logger.warning("Ignoring %s in %s: %s", key, path, message)
+    return result
+
+
+def read_legacy_voice(path: Path) -> dict[str, Any]:
+    """Read voice and speed from the voice.json file used before settings.json."""
+    if not path.is_file():
+        return {}
+    try:
+        prefs = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.warning("Ignoring invalid voice preferences at %s: %s", path, exc)
+        return {}
+    if not isinstance(prefs, dict):
+        return {}
+    values: dict[str, Any] = {}
+    for key, value in (
+        ("voice.tts_voice", prefs.get("tts_voice")),
+        ("voice.tts_speed", prefs.get("tts_speed")),
+    ):
+        if key == "voice.tts_speed" and type(value) in (int, float):
+            value = max(0.75, min(1.4, float(value)))
+        with suppress(ValueError):
+            values[key] = SETTING_SPECS[key].validate(value)
+    return values
+
+
+def apply_user_settings(settings: Settings) -> None:
+    """Layer voice.json and then settings.json over settings, without changing either file."""
+    saved = read_user_settings(settings.user_settings_path).values
+    for key, value in {**read_legacy_voice(settings.voice_prefs_path), **saved}.items():
+        default = get_value(settings, key)
+        set_value(settings, key, _merge_default(SETTING_SPECS[key], default, value))
+
+
+class SettingsStore:
+    """Validates and saves user changes, and updates the shared Settings object in place."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.path = settings.user_settings_path
+        self._lock = threading.Lock()
+        self._defaults = settings.defaults_snapshot()
+        self._env_keys = settings.environment_keys
+
+        loaded = read_user_settings(self.path)
+        self._raw = loaded.raw
+        self._values = loaded.values
+        self._problems = loaded.problems
+        self._writable = loaded.state != "unreadable"
+        if loaded.state == "corrupt":
+            try:
+                os.replace(self.path, self.path.with_name(self.path.name + ".invalid"))
+            except OSError as exc:
+                logger.warning("Could not set aside %s: %s", self.path, exc)
+                self._writable = False
+        if self._writable:
+            self._migrate_voice()
+        for key in self._values:
+            if key not in self._env_keys:
+                set_value(settings, key, self._effective(key))
+        self._running = {
+            key: copy.deepcopy(get_value(settings, key))
+            for key, spec in SETTING_SPECS.items()
+            if spec.applies == "restart"
+        }
+
+    def _default(self, key: str) -> Any:
+        return copy.deepcopy(get_value(self._defaults, key))
+
+    def _effective(self, key: str) -> Any:
+        default = self._default(key)
+        if key not in self._values:
+            return default
+        return _merge_default(SETTING_SPECS[key], default, self._values[key])
+
+    def _migrate_voice(self) -> None:
+        """Move voice.json into settings.json, keeping the old file under a new name."""
+        legacy_path = self.settings.voice_prefs_path
+        legacy = read_legacy_voice(legacy_path)
+        if not legacy:
+            return
+        moved = {
+            key: value
+            for key, value in legacy.items()
+            if key not in self._raw and value != self._default(key)
+        }
+        try:
+            if moved:
+                self._write({**self._raw, **moved})
+            os.replace(legacy_path, legacy_path.with_name(legacy_path.name + ".migrated"))
+        except OSError as exc:
+            logger.warning("Could not move voice preferences into %s: %s", self.path, exc)
+        self._raw.update(moved)
+        self._values.update(moved)
+
+    def _write(self, raw: dict[str, Any]) -> None:
+        """Atomically replace settings.json; mkstemp creates it readable only by the user."""
+        if not self._writable:
+            raise OSError(f"{self.path} could not be read, so it was not overwritten")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(raw, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+        fd, tmp_name = tempfile.mkstemp(prefix=".settings.", suffix=".tmp", dir=self.path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            os.replace(tmp_name, self.path)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(tmp_name)
+            raise
+
+    def _to_override(self, key: str, value: Any) -> Any:
+        """Validate a new value and return what to store, or None if it equals the default."""
+        if key not in SETTING_SPECS:
+            raise ValueError("is not a known setting")
+        if key in self._env_keys:
+            raise ValueError("is set by an environment variable and cannot be changed here")
+        if value is None:
+            return None
+        spec = SETTING_SPECS[key]
+        cleaned = spec.validate(value)
+        default = self._default(key)
+        if spec.additive:
+            if any(item not in cleaned for item in default):
+                raise ValueError("must keep every built-in entry")
+            return [item for item in dict.fromkeys(cleaned) if item not in default] or None
+        return None if cleaned == default else cleaned
+
+    def update(self, changes: dict[str, Any]) -> set[str]:
+        """Save changes, where None resets a setting, and return the keys whose value changed.
+
+        Raises SettingsError without saving anything if any change is invalid.
+        """
+        with self._lock:
+            overrides: dict[str, Any] = {}
+            errors: dict[str, str] = {}
+            for key, value in changes.items():
+                try:
+                    overrides[key] = self._to_override(key, value)
+                except ValueError as exc:
+                    errors[key] = str(exc)
+            if errors:
+                raise SettingsError(errors)
+
+            raw = {key: value for key, value in self._raw.items() if key not in overrides}
+            raw.update({key: value for key, value in overrides.items() if value is not None})
+            if raw != self._raw:
+                self._write(raw)
+            self._raw = raw
+
+            changed: set[str] = set()
+            for key, value in overrides.items():
+                self._problems.pop(key, None)
+                self._values.pop(key, None)
+                if value is not None:
+                    self._values[key] = value
+                effective = self._effective(key)
+                if effective != get_value(self.settings, key):
+                    set_value(self.settings, key, effective)
+                    changed.add(key)
+            return changed
+
+    def describe(self) -> dict[str, Any]:
+        """Return every setting with its value, default, source, and when changes apply."""
+        with self._lock:
+            entries = {
+                key: {
+                    "value": copy.deepcopy(get_value(self.settings, key)),
+                    "default": self._default(key),
+                    "source": (
+                        "environment"
+                        if key in self._env_keys
+                        else "user"
+                        if key in self._values
+                        else "default"
+                    ),
+                    "applies": spec.applies,
+                }
+                for key, spec in SETTING_SPECS.items()
+            }
+            return {
+                "settings": entries,
+                "restart_required": [
+                    key
+                    for key, running in self._running.items()
+                    if get_value(self.settings, key) != running
+                ],
+                "problems": dict(self._problems),
+            }

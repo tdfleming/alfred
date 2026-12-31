@@ -10,7 +10,7 @@ from alfred.config import Settings, load_settings
 
 
 def test_load_settings_defaults_and_env_override(tmp_path: Path, monkeypatch) -> None:
-    # Keep the developer's own ~/.alfred/voice.json from overriding the defaults.
+    # Keep the developer's own ~/.alfred settings from overriding the defaults.
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("ALFRED_DATA_DIR", raising=False)
     monkeypatch.delenv("ALFRED_SPLASH_URL", raising=False)

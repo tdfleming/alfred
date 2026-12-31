@@ -307,6 +307,8 @@ class Agent:
             async with self._get_turn_lock():
                 if cancel_event.is_set():
                     return ""
+                if isinstance(self.client, SplashClient):
+                    await self.client.apply_pending_endpoint()
 
                 sid = session_id or self.session_id
                 if sid is None:

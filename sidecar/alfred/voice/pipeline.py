@@ -122,6 +122,13 @@ class VoicePipeline:
         self._utterance_gen = 0
         self._bg_tasks: set[asyncio.Task[None]] = set()
 
+    def reload_wake_words(self) -> None:
+        """Rebuild the wake matcher after the wake word or aliases change."""
+        self.wake_matcher = WakeWordMatcher(
+            wake_word=self.settings.voice.wake_word,
+            aliases=self.settings.voice.aliases,
+        )
+
     @property
     def state(self) -> VoiceState:
         """Current voice pipeline state."""
