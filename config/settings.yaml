@@ -19,7 +19,7 @@ voice:
   aliases:
     - "alfrad"
     - "alfredo"
-  followup_seconds: 8.0
+  followup_seconds: 5.0
   barge_in_min_speech_ms: 200
   stt_model: "mlx-community/whisper-large-v3-turbo"
   tts_voice: "bm_george"

@@ -22,7 +22,7 @@ def test_load_settings_defaults_and_env_override(tmp_path: Path, monkeypatch) ->
     assert "Alfred" in settings.persona
     assert settings.voice.wake_word == "alfred"
     assert "alfrad" in settings.voice.aliases
-    assert settings.voice.followup_seconds == 8.0
+    assert settings.voice.followup_seconds == 5.0
     assert settings.voice.barge_in_min_speech_ms == 200
     assert settings.voice.stt_model == "mlx-community/whisper-large-v3-turbo"
     assert settings.voice.tts_voice == "bm_george"

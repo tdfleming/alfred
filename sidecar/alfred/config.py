@@ -44,7 +44,7 @@ class VoiceSettings(BaseModel):
 
     wake_word: str = "alfred"
     aliases: list[str] = Field(default_factory=lambda: ["alfrad", "alfredo"])
-    followup_seconds: float = 8.0
+    followup_seconds: float = 5.0
     barge_in_min_speech_ms: int = 200
     stt_model: str = "mlx-community/whisper-large-v3-turbo"
     tts_voice: str = "bm_george"
