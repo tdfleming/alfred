@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -112,6 +113,7 @@ class LocalSTT:
     ) -> None:
         self.model_name = model_name
         self._transcribe_fn = transcribe_fn
+        self._lock = threading.Lock()
 
     def _get_transcribe_fn(self) -> Callable[..., Any]:
         if self._transcribe_fn is None:
@@ -128,8 +130,9 @@ class LocalSTT:
         if sample_rate != CAPTURE_SAMPLE_RATE:
             audio = resample_audio(audio, sample_rate, CAPTURE_SAMPLE_RATE)
 
-        fn = self._get_transcribe_fn()
-        result = fn(audio, path_or_hf_repo=self.model_name)
+        with self._lock:
+            fn = self._get_transcribe_fn()
+            result = fn(audio, path_or_hf_repo=self.model_name)
         if isinstance(result, dict):
             return str(result.get("text", "")).strip()
         return str(result).strip()

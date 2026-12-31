@@ -598,3 +598,157 @@ async def test_cli_voice_pipeline_waits_for_first_delta_and_cancels_promptly() -
     finally:
         await pipeline.stop()
 
+
+async def test_pipeline_two_step_wake_word_delivers_followup_command() -> None:
+    settings = Settings()
+    settings.voice.followup_seconds = 5.0
+    audio = _FakeAudioIO(aec_active=True)
+    stt = _FakeSTT(["Hey Alfred", "What time is it?"])
+    utterances: list[str] = []
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    def _on_utterance(text: str) -> None:
+        utterances.append(text)
+
+    def _on_event(event_type: str, payload: dict[str, Any]) -> None:
+        events.append((event_type, payload))
+
+    pipeline = VoicePipeline(
+        settings,
+        audio,
+        stt=stt,
+        tts=None,
+        on_utterance=_on_utterance,
+        on_event=_on_event,
+    )
+    await pipeline.start()
+    try:
+        # Step 1: Say wake word alone in IDLE -> transitions to LISTENING.
+        pipeline.handle_audio_frame(_make_frame(300, 0.1), rms=0.1)
+        pipeline.handle_audio_frame(_make_frame(800, 0.001), rms=0.001)
+        for _ in range(50):
+            if pipeline.state == VoiceState.LISTENING:
+                break
+            await asyncio.sleep(0.01)
+        assert pipeline.state == VoiceState.LISTENING
+        assert utterances == []
+
+        # Step 2: Say command while in LISTENING -> must be delivered to on_utterance.
+        pipeline.handle_audio_frame(_make_frame(300, 0.1), rms=0.1)
+        pipeline.handle_audio_frame(_make_frame(800, 0.001), rms=0.001)
+        for _ in range(50):
+            if utterances:
+                break
+            await asyncio.sleep(0.01)
+        assert utterances == ["What time is it?"]
+        transcript_events = [p for e, p in events if e == "transcript"]
+        assert transcript_events[-1]["command_text"] == "What time is it?"
+    finally:
+        await pipeline.stop()
+
+
+async def test_pipeline_wake_word_preserves_early_command_speech_and_inflight_utterance() -> None:
+    # Case A: user begins speaking the command BEFORE STT finishes transcribing "Alfred".
+    wake_gate = threading.Event()
+    calls_a = {"n": 0}
+
+    class _SlowWakeSTT:
+        def transcribe(self, _pcm: np.ndarray, sample_rate: int = CAPTURE_SAMPLE_RATE) -> str:
+            calls_a["n"] += 1
+            if calls_a["n"] == 1:
+                wake_gate.wait(timeout=2.0)
+                return "Alfred"
+            return "Check my email"
+
+    settings = Settings()
+    settings.voice.followup_seconds = 5.0
+    audio_a = _FakeAudioIO(aec_active=True)
+    utterances_a: list[str] = []
+    pipeline_a = VoicePipeline(
+        settings,
+        audio_a,
+        stt=_SlowWakeSTT(),
+        tts=None,
+        on_utterance=lambda text: utterances_a.append(text),
+    )
+    await pipeline_a.start()
+    try:
+        # Finish speaking "Alfred" (triggers background STT blocked on wake_gate).
+        pipeline_a.handle_audio_frame(_make_frame(300, 0.1), rms=0.1)
+        pipeline_a.handle_audio_frame(_make_frame(800, 0.001), rms=0.001)
+        for _ in range(50):
+            if calls_a["n"] == 1:
+                break
+            await asyncio.sleep(0.01)
+        assert calls_a["n"] == 1
+
+        # Begin speaking "Check my email" while STT is still transcribing "Alfred".
+        pipeline_a.handle_audio_frame(_make_frame(300, 0.1), rms=0.1)
+        assert pipeline_a._segmenter._in_speech is True
+
+        # Release "Alfred" STT -> enters LISTENING while preserving in-progress speech.
+        wake_gate.set()
+        for _ in range(50):
+            if pipeline_a.state == VoiceState.LISTENING:
+                break
+            await asyncio.sleep(0.01)
+        assert pipeline_a.state == VoiceState.LISTENING
+        assert pipeline_a._segmenter._in_speech is True
+
+        # Trailing silence finishes "Check my email" -> delivered!
+        pipeline_a.handle_audio_frame(_make_frame(800, 0.001), rms=0.001)
+        for _ in range(50):
+            if utterances_a:
+                break
+            await asyncio.sleep(0.01)
+        assert utterances_a == ["Check my email"]
+    finally:
+        wake_gate.set()
+        await pipeline_a.stop()
+
+    # Case B: command finished segmenting while still in IDLE (mode="wake") and completes
+    # transcribing right after "Alfred" transitioned state to LISTENING (wake_followup).
+    cmd_gate = threading.Event()
+    calls_b = {"n": 0}
+
+    class _OverlappingSTT:
+        def transcribe(self, _pcm: np.ndarray, sample_rate: int = CAPTURE_SAMPLE_RATE) -> str:
+            calls_b["n"] += 1
+            if calls_b["n"] == 1:
+                return "Alfred"
+            cmd_gate.wait(timeout=2.0)
+            return "Open Safari"
+
+    audio_b = _FakeAudioIO(aec_active=True)
+    utterances_b: list[str] = []
+    pipeline_b = VoicePipeline(
+        settings,
+        audio_b,
+        stt=_OverlappingSTT(),
+        tts=None,
+        on_utterance=lambda text: utterances_b.append(text),
+    )
+    await pipeline_b.start()
+    try:
+        # Both utterances scheduled while still in IDLE (mode="wake").
+        pipeline_b.handle_audio_frame(_make_frame(300, 0.1), rms=0.1)
+        pipeline_b.handle_audio_frame(_make_frame(800, 0.001), rms=0.001)
+        pipeline_b.handle_audio_frame(_make_frame(300, 0.1), rms=0.1)
+        pipeline_b.handle_audio_frame(_make_frame(800, 0.001), rms=0.001)
+
+        for _ in range(50):
+            if pipeline_b.state == VoiceState.LISTENING and calls_b["n"] == 2:
+                break
+            await asyncio.sleep(0.01)
+        assert pipeline_b.state == VoiceState.LISTENING
+
+        cmd_gate.set()
+        for _ in range(50):
+            if utterances_b:
+                break
+            await asyncio.sleep(0.01)
+        assert utterances_b == ["Open Safari"]
+    finally:
+        cmd_gate.set()
+        await pipeline_b.stop()
+

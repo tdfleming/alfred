@@ -107,7 +107,7 @@ class VoicePipeline:
         self._barge_in_buffer: list[tuple[np.ndarray, float]] = []
 
         self._listen_deadline: float | None = None
-        self._listen_source = "wake"
+        self._listen_source = "wake_followup"
         self._listen_gen = 0
         self._followup_task: asyncio.Task[None] | None = None
 
@@ -577,6 +577,7 @@ class VoicePipeline:
         *,
         source: str,
         allow_from_stopped: bool = False,
+        preserve_speech: bool = False,
     ) -> bool:
         deadline = self._clock() + max(0.0, float(self.settings.voice.followup_seconds))
         old_task: asyncio.Task[None] | None = None
@@ -589,7 +590,8 @@ class VoicePipeline:
             gen = self._listen_gen
             self._listen_deadline = deadline
             self._listen_source = source
-            self._segmenter.reset()
+            if not (preserve_speech and self._segmenter._in_speech):
+                self._segmenter.reset()
             old_task = self._followup_task
             self._followup_task = None
             loop = self._loop
@@ -817,24 +819,31 @@ class VoicePipeline:
 
         if mode == "wake":
             with self._lock:
-                if self._state != VoiceState.IDLE:
+                state = self._state
+                listen_source = self._listen_source
+            if state == VoiceState.LISTENING and listen_source == "wake_followup":
+                # Promoted from an in-flight wake-mode utterance after wake word activated LISTENING.
+                mode = "wake_followup"
+            elif state != VoiceState.IDLE:
+                return
+            else:
+                match = self.wake_matcher.match(text)
+                if not match.matched:
                     return
-            match = self.wake_matcher.match(text)
-            if not match.matched:
-                return
-            self._emit_event(
-                "transcript",
-                {
-                    "text": match.raw_text,
-                    "command_text": match.command_text,
-                    "source": "wake",
-                },
-            )
-            if not match.command_text:
-                self._enter_listening_window(source="wake")
-                return
-            command = match.command_text
-        else:
+                self._emit_event(
+                    "transcript",
+                    {
+                        "text": match.raw_text,
+                        "command_text": match.command_text,
+                        "source": "wake",
+                    },
+                )
+                if not match.command_text:
+                    self._enter_listening_window(source="wake_followup", preserve_speech=True)
+                    return
+                command = match.command_text
+
+        if mode != "wake":
             with self._lock:
                 if self._state not in {VoiceState.LISTENING, VoiceState.IDLE}:
                     return
@@ -846,7 +855,7 @@ class VoicePipeline:
 
             wake = self.wake_matcher.match(text)
             if wake.matched and not wake.command_text:
-                self._enter_listening_window(source=mode)
+                self._enter_listening_window(source=mode, preserve_speech=True)
                 return
             command = wake.command_text if wake.matched else text
             self._emit_event(
