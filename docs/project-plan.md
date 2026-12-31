@@ -175,6 +175,10 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 
 1. **Skills** in the open `SKILL.md` format, loaded when needed, by name or by voice. Skills never grant permission. Starter skills cover inbox triage, reply drafting, morning briefing, coding job review, research and meeting preparation.
 2. **Built-in page reading and search results,** so research works without an MCP server such as Firecrawl.
+   - Search uses a search service. Pages are fetched directly first, with an agent browser only for pages that need JavaScript.
+   - Put a small layer between Alfred and the browser so it can be swapped. Its actions are Alfred's own tools, under approval rules and the audit log.
+   - **Trial first:** run agent-browser (Chrome for Testing) and Blood Browser on the same 10 or so tasks with the local model, comparing success, speed and memory. Run Blood Browser sandboxed and record what it connects to: it is pre-alpha and has had no security audit. If it is not clearly better at reading pages, ship only agent-browser.
+   - Bundle a pinned version. Ask before downloading a separate browser. Use a separate profile that is not signed in to anything.
 3. **Search** across chats, notes and memories (FTS5), plus chat renaming and pinning.
 4. **Memory:** a small profile that is always loaded, with the rest searched when needed.
 5. **Folder search and PDF reading** with citations, for folders the user chooses.
@@ -189,9 +193,10 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 1. **Mail and calendar:** Apple Mail and Apple Calendar by default, with a setting to use an MCP server instead, such as Hyperbox. Draft first; sending always asks.
 2. **Outbound confirmation cards** with recipient, subject and body, editable before approval.
 3. **Coding agents:** live progress, a review step with diff and test results, agent questions answered from Alfred, a separate worktree per editing job, and project profiles.
-4. **Mac control:** trial Peekaboo over MCP, then element-based control; Shortcuts; app and window context; window capture and local OCR.
-5. **Chat history:** show saved tool activity when a past chat is reopened.
-6. **Voice:** evaluate neural voice detection (`silero-vad`), wake-word sensitivity and configurable hotkeys.
+4. **Website actions:** clicking and filling in forms through the Phase B browser. Submitting, buying and signing in always ask. Using the signed-in browser is a later opt-in.
+5. **Mac control:** trial Peekaboo over MCP, then element-based control; Shortcuts; app and window context; window capture and local OCR.
+6. **Chat history:** show saved tool activity when a past chat is reopened.
+7. **Voice:** evaluate neural voice detection (`silero-vad`), wake-word sensitivity and configurable hotkeys.
 
 **Exit Criteria:** Email triage through sending, reviewing a coding job, and common app tasks work by voice or HUD.
 
