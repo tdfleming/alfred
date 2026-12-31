@@ -40,6 +40,11 @@ export interface PermissionsStatus {
   instructions: string[];
 }
 
+export interface VoiceOption {
+  id: string;
+  label: string;
+}
+
 export interface StatusResponse {
   splash: SplashStatus;
   permissions: PermissionsStatus;
@@ -47,6 +52,10 @@ export interface StatusResponse {
   voice_state: AlfredState;
   voice_enabled: boolean;
   aec_active: boolean;
+  tts_voice?: string;
+  tts_speed?: number;
+  tts_engine?: "kokoro" | "say" | string;
+  available_voices?: VoiceOption[];
 }
 
 export interface ConfirmRequest {

@@ -19,6 +19,7 @@ import type {
   SplashStatus,
   StatusResponse,
   StoredMessage,
+  VoiceOption,
   WsEvent,
 } from "../lib/types";
 
@@ -60,6 +61,10 @@ export interface UseAlfredResult {
   effortMode: EffortMode;
   voiceEnabled: boolean;
   aecActive: boolean;
+  ttsVoice: string;
+  ttsSpeed: number;
+  ttsEngine: string;
+  availableVoices: VoiceOption[];
   messages: ChatMessage[];
   sessions: SessionSummary[];
   activeSessionId: string | null;
@@ -88,6 +93,8 @@ export interface UseAlfredResult {
   setEffort: (mode: EffortMode) => Promise<void>;
   toggleVoice: (enabled?: boolean) => Promise<void>;
   triggerListen: () => Promise<void>;
+  setVoiceConfig: (config: { voice?: string; speed?: number }) => Promise<void>;
+  previewVoice: (text?: string) => Promise<void>;
   emergencyStop: () => Promise<void>;
   refreshStatus: () => Promise<void>;
   requestPermission: (permission: PermissionKind) => Promise<void>;
@@ -140,6 +147,10 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
   const [effortMode, setEffortMode] = useState<EffortMode>("auto");
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [aecActive, setAecActive] = useState(false);
+  const [ttsVoice, setTtsVoice] = useState("bm_george");
+  const [ttsSpeed, setTtsSpeed] = useState(1.0);
+  const [ttsEngine, setTtsEngine] = useState("say");
+  const [availableVoices, setAvailableVoices] = useState<VoiceOption[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -166,6 +177,10 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     setEffortMode(next.effort_mode);
     setVoiceEnabled(next.voice_enabled);
     setAecActive(next.aec_active);
+    if (next.tts_voice) setTtsVoice(next.tts_voice);
+    if (typeof next.tts_speed === "number") setTtsSpeed(next.tts_speed);
+    if (next.tts_engine) setTtsEngine(next.tts_engine);
+    if (Array.isArray(next.available_voices)) setAvailableVoices(next.available_voices);
     setState(next.voice_state);
   }, []);
 
@@ -695,6 +710,36 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     }
   }, []);
 
+  const setVoiceConfig = useCallback(
+    async (config: { voice?: string; speed?: number }) => {
+      const client = clientRef.current;
+      if (!client || !client.hasValidToken) {
+        return;
+      }
+      try {
+        const res = await client.setVoiceConfig(config);
+        setTtsVoice(res.tts_voice);
+        setTtsSpeed(res.tts_speed);
+        setTtsEngine(res.tts_engine);
+      } catch (err) {
+        setLastError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [],
+  );
+
+  const previewVoice = useCallback(async (text?: string) => {
+    const client = clientRef.current;
+    if (!client || !client.hasValidToken) {
+      return;
+    }
+    try {
+      await client.previewVoice(text);
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
   const emergencyStop = useCallback(async () => {
     setPendingConfirm(null);
     setSendingState(false);
@@ -838,6 +883,10 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     effortMode,
     voiceEnabled,
     aecActive,
+    ttsVoice,
+    ttsSpeed,
+    ttsEngine,
+    availableVoices,
     messages,
     sessions,
     activeSessionId,
@@ -860,6 +909,8 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     setEffort,
     toggleVoice,
     triggerListen,
+    setVoiceConfig,
+    previewVoice,
     emergencyStop,
     refreshStatus,
     requestPermission,

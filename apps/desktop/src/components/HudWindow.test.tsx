@@ -129,6 +129,13 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     effortMode: "auto",
     voiceEnabled: true,
     aecActive: true,
+    ttsVoice: "bm_george",
+    ttsSpeed: 1.0,
+    ttsEngine: "kokoro",
+    availableVoices: [
+      { id: "bm_george", label: "George · British, warm" },
+      { id: "bm_daniel", label: "Daniel · British, crisp" },
+    ],
     messages,
     sessions,
     activeSessionId: "sess-latest",
@@ -151,6 +158,8 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     setEffort: vi.fn().mockResolvedValue(undefined),
     toggleVoice: vi.fn().mockResolvedValue(undefined),
     triggerListen: vi.fn().mockResolvedValue(undefined),
+    setVoiceConfig: vi.fn().mockResolvedValue(undefined),
+    previewVoice: vi.fn().mockResolvedValue(undefined),
     emergencyStop: vi.fn().mockResolvedValue(undefined),
     refreshStatus: vi.fn().mockResolvedValue(undefined),
     requestPermission: vi.fn().mockResolvedValue(undefined),
@@ -306,7 +315,7 @@ describe("HudWindow", () => {
 
     // Controls: Voice toggle, Opt+Space hint, Stop ⌃⌥Q
     expect(screen.getByText(/Opt\+Space: Listen/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /voice/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Voice:/i }));
     expect(toggleVoice).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: /stop/i }));
@@ -751,5 +760,31 @@ describe("HudWindow", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: /MCP Integrations/i })).not.toBeInTheDocument();
     expect(invokeMock).not.toHaveBeenCalledWith("set_window_mode", { mode: "orb" });
+  });
+
+  it("renders Kokoro badge and voice picker in TelemetryRail and calls setVoiceConfig / previewVoice", async () => {
+    const setVoiceConfig = vi.fn().mockResolvedValue(undefined);
+    const previewVoice = vi.fn().mockResolvedValue(undefined);
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        setVoiceConfig,
+        previewVoice,
+      }),
+    );
+
+    render(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("Kokoro")).toBeInTheDocument();
+    const voiceSelect = screen.getByRole("combobox", { name: /Alfred Voice/i });
+    expect(voiceSelect).toHaveValue("bm_george");
+
+    fireEvent.change(voiceSelect, { target: { value: "bm_daniel" } });
+    expect(setVoiceConfig).toHaveBeenCalledWith({ voice: "bm_daniel" });
+
+    fireEvent.click(screen.getByRole("button", { name: /Preview Voice/i }));
+    expect(previewVoice).toHaveBeenCalledTimes(1);
   });
 });

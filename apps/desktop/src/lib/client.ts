@@ -136,6 +136,25 @@ export class AlfredClient {
     return this.request("/api/voice/listen", { method: "POST" });
   }
 
+  setVoiceConfig(config: {
+    voice?: string;
+    speed?: number;
+  }): Promise<{ tts_voice: string; tts_speed: number; tts_engine: string }> {
+    return this.request("/api/voice/config", {
+      method: "POST",
+      body: JSON.stringify(config),
+    });
+  }
+
+  previewVoice(
+    text?: string,
+  ): Promise<{ ok: boolean; tts_voice: string; tts_engine: string }> {
+    return this.request("/api/voice/preview", {
+      method: "POST",
+      body: JSON.stringify(text ? { text } : {}),
+    });
+  }
+
   ackCapture(): Promise<{ acked: boolean }> {
     return this.request("/api/window/capture-ack", { method: "POST" });
   }

@@ -347,6 +347,8 @@ def _build_voice_pipeline(
         else LocalTTS(
             voice=settings.voice.tts_voice,
             fallback_voice=settings.voice.tts_fallback_voice,
+            speed=settings.voice.tts_speed,
+            model_dir=settings.kokoro_model_dir,
         )
     )
 

@@ -36,6 +36,9 @@ export function HudWindow() {
     permissions,
     effortMode,
     voiceEnabled,
+    ttsVoice,
+    ttsEngine,
+    availableVoices,
     messages,
     sessions,
     activeSessionId,
@@ -58,6 +61,8 @@ export function HudWindow() {
     setEffort,
     toggleVoice,
     triggerListen,
+    setVoiceConfig,
+    previewVoice,
     emergencyStop,
     refreshStatus,
     requestPermission,
@@ -249,8 +254,13 @@ export function HudWindow() {
             permissions={permissions}
             voiceEnabled={voiceEnabled}
             connected={connected}
+            ttsVoice={ttsVoice}
+            ttsEngine={ttsEngine}
+            availableVoices={availableVoices}
             onToggleVoice={() => toggleVoice()}
             onTriggerListen={triggerListen}
+            onVoiceChange={(voice) => setVoiceConfig({ voice })}
+            onPreviewVoice={() => previewVoice()}
             onEmergencyStop={emergencyStop}
             onRequestPermission={requestPermission}
           />

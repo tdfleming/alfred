@@ -1340,3 +1340,96 @@ def test_mcp_server_endpoints_auth_upsert_update_reload_delete(tmp_path: Path) -
             ).status_code
             == 404
         )
+
+
+def test_voice_config_preview_and_status_fields(tmp_path: Path, monkeypatch) -> None:
+    import numpy as np
+    from alfred.config import load_settings
+
+    class _FakePlayAudioIO:
+        def __init__(self) -> None:
+            self.aec_active = True
+            self.played: list[tuple[int, int]] = []
+
+        def play_pcm(self, pcm: Any, sample_rate: int) -> None:
+            self.played.append((int(pcm.size), int(sample_rate)))
+
+    class _FakeTTS:
+        def __init__(self) -> None:
+            self.voice = "bm_george"
+            self.speed = 1.0
+            self.engine = "kokoro"
+            self.synthesized: list[str] = []
+
+        def set_voice(self, voice: str, speed: float | None = None) -> None:
+            self.voice = voice
+            if speed is not None:
+                self.speed = speed
+
+        def available_voices(self) -> list[dict[str, str]]:
+            return [
+                {"id": "bm_george", "label": "George · British, warm"},
+                {"id": "bm_daniel", "label": "Daniel · British, crisp"},
+            ]
+
+        def synthesize(self, text: str) -> tuple[Any, int]:
+            self.synthesized.append(text)
+            return np.full(240, 0.1, dtype=np.float32), 24000
+
+    voice = _FakeVoicePipeline()
+    voice.audio_io = _FakePlayAudioIO()  # type: ignore[assignment]
+    voice.tts = _FakeTTS()  # type: ignore[attr-defined]
+
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        voice_pipeline=voice,
+    )
+
+    with TestClient(app) as client:
+        assert client.post("/api/voice/config", json={"voice": "bm_daniel"}).status_code == 401
+        assert client.post("/api/voice/preview").status_code == 401
+
+        status_resp = client.get("/api/status", headers=_auth_headers())
+        assert status_resp.status_code == 200
+        status_body = status_resp.json()
+        assert status_body["tts_voice"] == "bm_george"
+        assert status_body["tts_engine"] == "kokoro"
+        assert status_body["tts_speed"] == 1.0
+        assert [v["id"] for v in status_body["available_voices"]] == ["bm_george", "bm_daniel"]
+
+        cfg_resp = client.post(
+            "/api/voice/config",
+            headers=_auth_headers(),
+            json={"voice": "bm_daniel", "speed": 1.05},
+        )
+        assert cfg_resp.status_code == 200
+        assert cfg_resp.json() == {
+            "tts_voice": "bm_daniel",
+            "tts_speed": 1.05,
+            "tts_engine": "kokoro",
+        }
+        assert voice.tts.voice == "bm_daniel"  # type: ignore[attr-defined]
+        assert settings.voice_prefs_path.is_file()
+
+        monkeypatch.setenv("ALFRED_DATA_DIR", str(settings.resolved_data_dir))
+        reloaded = load_settings()
+        assert reloaded.voice.tts_voice == "bm_daniel"
+        assert reloaded.voice.tts_speed == 1.05
+
+        preview_resp = client.post(
+            "/api/voice/preview",
+            headers=_auth_headers(),
+            json={"text": "Testing voice."},
+        )
+        assert preview_resp.status_code == 200
+        assert preview_resp.json() == {
+            "ok": True,
+            "tts_voice": "bm_daniel",
+            "tts_engine": "kokoro",
+        }
+        assert voice.tts.synthesized == ["Testing voice."]  # type: ignore[attr-defined]
+        assert voice.audio_io.played == [(240, 24000)]  # type: ignore[attr-defined]

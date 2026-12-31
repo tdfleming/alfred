@@ -190,8 +190,10 @@ describe("AlfredClient", () => {
     await client.reloadMcpServer("hyper box");
     await client.updateMcpServer("hyper box", { safety: "confirm" });
     await client.deleteMcpServer("hyper box");
+    await client.setVoiceConfig({ voice: "bm_daniel", speed: 1.05 });
+    await client.previewVoice("Hello sir.");
 
-    expect(fetchMock).toHaveBeenCalledTimes(20);
+    expect(fetchMock).toHaveBeenCalledTimes(22);
     for (const [, init] of fetchMock.mock.calls) {
       const headers = new Headers(init?.headers);
       expect(headers.get("Authorization")).toBe("Bearer bearer-xyz");
@@ -240,6 +242,10 @@ describe("AlfredClient", () => {
       "http://127.0.0.1:51000/api/mcp/servers/hyper%20box",
     );
     expect(fetchMock.mock.calls[19][1]?.method).toBe("DELETE");
+    expect(fetchMock.mock.calls[20][0]).toBe("http://127.0.0.1:51000/api/voice/config");
+    expect(fetchMock.mock.calls[20][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[21][0]).toBe("http://127.0.0.1:51000/api/voice/preview");
+    expect(fetchMock.mock.calls[21][1]?.method).toBe("POST");
   });
 
   it("refuses REST and WS calls when token is empty", async () => {

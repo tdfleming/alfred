@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 from pathlib import Path
 from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "settings.yaml"
@@ -45,6 +49,7 @@ class VoiceSettings(BaseModel):
     stt_model: str = "mlx-community/whisper-large-v3-turbo"
     tts_voice: str = "bm_george"
     tts_fallback_voice: str = "Daniel"
+    tts_speed: float = 1.0
 
 
 class SafetySettings(BaseModel):
@@ -97,6 +102,16 @@ class Settings(BaseModel):
         """Return the local stdio MCP server configuration file path."""
         return self.resolved_data_dir / "mcp.json"
 
+    @property
+    def kokoro_model_dir(self) -> Path:
+        """Return the local Kokoro ONNX voice model directory path."""
+        return self.resolved_data_dir / "models" / "kokoro"
+
+    @property
+    def voice_prefs_path(self) -> Path:
+        """Return the persisted user voice preference JSON path."""
+        return self.resolved_data_dir / "voice.json"
+
 
 def load_settings(config_path: Path | None = None) -> Settings:
     """Load Settings from YAML and apply ALFRED_* environment variable overrides."""
@@ -119,5 +134,22 @@ def load_settings(config_path: Path | None = None) -> Settings:
         settings.splash.base_url = env_splash_url
     if env_model := os.environ.get("ALFRED_MODEL"):
         settings.splash.model = env_model
+
+    if settings.voice_prefs_path.is_file():
+        try:
+            prefs = json.loads(settings.voice_prefs_path.read_text(encoding="utf-8"))
+            if isinstance(prefs, dict):
+                voice = prefs.get("tts_voice")
+                if isinstance(voice, str) and voice.strip():
+                    settings.voice.tts_voice = voice.strip()
+                speed = prefs.get("tts_speed")
+                if isinstance(speed, (int, float)) and not isinstance(speed, bool):
+                    settings.voice.tts_speed = max(0.75, min(1.4, float(speed)))
+        except Exception as exc:
+            logger.warning(
+                "Ignoring invalid voice preferences at %s: %s",
+                settings.voice_prefs_path,
+                exc,
+            )
 
     return settings

@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import logging
+import os
+import tempfile
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -34,6 +38,7 @@ from alfred.tools.system import (
     request_macos_permission,
 )
 from alfred.voice.pipeline import VoicePipeline, VoiceState
+from alfred.voice.tts import KOKORO_VOICE_CATALOG, _find_kokoro_assets
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +68,36 @@ class VoiceToggleBody(BaseModel):
     """Request body for POST /api/voice/toggle."""
 
     enabled: bool
+
+
+class VoiceConfigBody(BaseModel):
+    """Request body for POST /api/voice/config."""
+
+    voice: str | None = None
+    speed: float | None = Field(default=None, ge=0.75, le=1.4)
+
+
+class VoicePreviewBody(BaseModel):
+    """Request body for POST /api/voice/preview."""
+
+    text: str = "At your service, sir. Kokoro neural voice is active."
+
+
+def _save_voice_prefs(settings: Settings, voice: str, speed: float) -> None:
+    """Atomically persist user voice selection and speed to ~/.alfred/voice.json."""
+    prefs_path: Path = settings.voice_prefs_path
+    prefs_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"tts_voice": voice, "tts_speed": float(speed)}, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".voice.", suffix=".tmp", dir=str(prefs_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.replace(tmp_path, prefs_path)
+    except Exception:
+        with suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 class PermissionRequestBody(BaseModel):
@@ -544,6 +579,8 @@ def _build_server_voice_pipeline(
         else LocalTTS(
             voice=settings.voice.tts_voice,
             fallback_voice=settings.voice.tts_fallback_voice,
+            speed=settings.voice.tts_speed,
+            model_dir=settings.kokoro_model_dir,
         )
     )
 
@@ -725,6 +762,17 @@ def create_app(
             if pipeline is not None and getattr(pipeline, "audio_io", None) is not None
             else False
         )
+        tts_obj = getattr(pipeline, "tts", None) if pipeline is not None else None
+        tts_voice = str(getattr(tts_obj, "voice", settings.voice.tts_voice))
+        tts_speed = float(getattr(tts_obj, "speed", settings.voice.tts_speed))
+        if tts_obj is not None and hasattr(tts_obj, "engine"):
+            tts_engine = str(tts_obj.engine)
+        else:
+            tts_engine = "kokoro" if _find_kokoro_assets(settings.kokoro_model_dir) is not None else "say"
+        if tts_obj is not None and hasattr(tts_obj, "available_voices"):
+            available_voices = tts_obj.available_voices()
+        else:
+            available_voices = [dict(entry) for entry in KOKORO_VOICE_CATALOG]
         return {
             "splash": splash_dump,
             "permissions": perm_dump,
@@ -732,6 +780,10 @@ def create_app(
             "voice_state": voice_state,
             "voice_enabled": voice_enabled,
             "aec_active": aec_active,
+            "tts_voice": tts_voice,
+            "tts_speed": tts_speed,
+            "tts_engine": tts_engine,
+            "available_voices": available_voices,
         }
 
     @app.post("/api/chat", dependencies=[Depends(require_auth)])
@@ -844,6 +896,55 @@ def create_app(
             raise HTTPException(status_code=503, detail="Voice pipeline is not active.")
         pipeline.trigger_listen()
         return {"state": pipeline.state.value}
+
+    @app.post("/api/voice/config", dependencies=[Depends(require_auth)])
+    async def post_voice_config(body: VoiceConfigBody) -> dict[str, Any]:
+        next_voice = settings.voice.tts_voice
+        if body.voice is not None:
+            cleaned = body.voice.strip()
+            if not cleaned:
+                raise HTTPException(status_code=422, detail="voice must not be empty")
+            next_voice = cleaned
+        next_speed = settings.voice.tts_speed if body.speed is None else float(body.speed)
+
+        settings.voice.tts_voice = next_voice
+        settings.voice.tts_speed = next_speed
+
+        pipeline = runtime.voice_pipeline
+        tts_obj = getattr(pipeline, "tts", None) if pipeline is not None else None
+        if tts_obj is not None and hasattr(tts_obj, "set_voice"):
+            tts_obj.set_voice(next_voice, speed=next_speed)
+
+        _save_voice_prefs(settings, next_voice, next_speed)
+
+        if tts_obj is not None and hasattr(tts_obj, "engine"):
+            tts_engine = str(tts_obj.engine)
+        else:
+            tts_engine = "kokoro" if _find_kokoro_assets(settings.kokoro_model_dir) is not None else "say"
+        return {
+            "tts_voice": next_voice,
+            "tts_speed": next_speed,
+            "tts_engine": tts_engine,
+        }
+
+    @app.post("/api/voice/preview", dependencies=[Depends(require_auth)])
+    async def post_voice_preview(body: VoicePreviewBody = VoicePreviewBody()) -> dict[str, Any]:
+        pipeline = runtime.voice_pipeline
+        tts_obj = getattr(pipeline, "tts", None) if pipeline is not None else None
+        audio_obj = getattr(pipeline, "audio_io", None) if pipeline is not None else None
+        if pipeline is None or tts_obj is None or audio_obj is None:
+            raise HTTPException(status_code=503, detail="Voice pipeline is not available.")
+
+        sample_text = body.text.strip() or "At your service, sir. Kokoro neural voice is active."
+        pcm, sample_rate = await asyncio.to_thread(tts_obj.synthesize, sample_text)
+        if getattr(pcm, "size", 0) > 0:
+            audio_obj.play_pcm(pcm, sample_rate)
+        tts_engine = str(getattr(tts_obj, "engine", "say"))
+        return {
+            "ok": True,
+            "tts_voice": str(getattr(tts_obj, "voice", settings.voice.tts_voice)),
+            "tts_engine": tts_engine,
+        }
 
     @app.post("/api/window/capture-ack", dependencies=[Depends(require_auth)])
     async def post_capture_ack() -> dict[str, bool]:

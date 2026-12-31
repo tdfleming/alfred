@@ -20,7 +20,13 @@ from alfred.voice.audio_io import (
     resample_audio,
 )
 from alfred.voice.stt import LocalSTT, SpeechSegmenter
-from alfred.voice.tts import LocalTTS, SentenceBuffer, decode_wav_to_pcm_f32
+from alfred.voice.tts import (
+    LocalTTS,
+    SentenceBuffer,
+    clean_text_for_speech,
+    decode_wav_to_pcm_f32,
+    infer_kokoro_lang,
+)
 
 
 def _write_test_wav(
@@ -187,6 +193,91 @@ def test_tts_say_passes_end_of_options_before_leading_dash_text(monkeypatch) -> 
     assert calls[0][-2:] == ["--", "-5 degrees"]
     assert sr == 22050
     assert np.allclose(pcm, expected, atol=1e-6)
+
+
+def test_infer_kokoro_lang_and_clean_text_for_speech() -> None:
+    assert infer_kokoro_lang("bm_george") == "en-gb"
+    assert infer_kokoro_lang("bf_emma") == "en-gb"
+    assert infer_kokoro_lang("am_michael") == "en-us"
+    assert infer_kokoro_lang("af_heart") == "en-us"
+    assert infer_kokoro_lang("custom_voice") == "en-us"
+
+    md = (
+        "## Status\n\n"
+        "Here is **bold**, *italic*, `code_var`, and [Hyperbox](https://example.com) "
+        "plus https://ignored.example/path.\n"
+        "- First bullet\n"
+        "- Second bullet\n"
+        "```python\nprint('skip me')\n```\n"
+        "| Col | Val |\n| --- | --- |\n| CPU | 14% |"
+    )
+    cleaned = clean_text_for_speech(md)
+    assert "print('skip me')" not in cleaned
+    assert "https://" not in cleaned
+    assert "**" not in cleaned
+    assert "`" not in cleaned
+    assert "#" not in cleaned
+    assert "Status" in cleaned
+    assert "bold" in cleaned
+    assert "italic" in cleaned
+    assert "code_var" in cleaned
+    assert "Hyperbox" in cleaned
+    assert "First bullet" in cleaned
+    assert "Second bullet" in cleaned
+    # Preserve leading negative numbers verbatim.
+    assert clean_text_for_speech("-5 degrees") == "-5 degrees"
+
+
+def test_tts_uses_kokoro_with_inferred_lang_speed_and_set_voice(
+    tmp_path: Path, monkeypatch
+) -> None:
+    create_calls: list[dict[str, object]] = []
+    expected = np.linspace(-0.2, 0.2, 2400, dtype=np.float32)
+
+    class FakeKokoro:
+        def __init__(self, model_path: str, voices_path: str) -> None:
+            self.model_path = model_path
+            self.voices_path = voices_path
+
+        def get_voices(self) -> list[str]:
+            return ["bm_george", "am_michael"]
+
+        def create(self, text: str, voice: str, speed: float = 1.0, lang: str = "en-us"):
+            create_calls.append(
+                {"text": text, "voice": voice, "speed": speed, "lang": lang}
+            )
+            return expected, 24000
+
+    (tmp_path / "kokoro-v1.0.onnx").write_bytes(b"fake")
+    (tmp_path / "voices-v1.0.bin").write_bytes(b"fake")
+
+    import sys
+
+    monkeypatch.setitem(sys.modules, "kokoro_onnx", types.SimpleNamespace(Kokoro=FakeKokoro))
+
+    tts = LocalTTS(voice="bm_george", model_dir=tmp_path, speed=1.1)
+    assert tts.engine == "kokoro"
+
+    pcm, sr = tts.synthesize("**Hello**, sir.")
+    assert sr == 24000
+    assert np.allclose(pcm, expected, atol=1e-6)
+    assert create_calls[-1] == {
+        "text": "Hello, sir.",
+        "voice": "bm_george",
+        "speed": 1.1,
+        "lang": "en-gb",
+    }
+
+    assert [v["id"] for v in tts.available_voices()] == ["bm_george", "am_michael"]
+
+    tts.set_voice("am_michael", speed=0.95)
+    tts.synthesize("Checking status.")
+    assert create_calls[-1] == {
+        "text": "Checking status.",
+        "voice": "am_michael",
+        "speed": 0.95,
+        "lang": "en-us",
+    }
 
 
 def test_decode_wav_to_pcm_f32_handles_float32_and_int16_and_stereo(tmp_path: Path) -> None:
