@@ -45,6 +45,25 @@ export interface VoiceOption {
   label: string;
 }
 
+/** One setting as reported by GET /api/settings. */
+export interface SettingEntry {
+  value: unknown;
+  default: unknown;
+  source: "default" | "user" | "environment";
+  applies: "now" | "next_use" | "next_turn" | "restart";
+}
+
+export interface SettingsSnapshot {
+  settings: Record<string, SettingEntry>;
+  restart_required: string[];
+  problems: Record<string, string>;
+}
+
+export interface ModelTestResult {
+  ok: boolean;
+  message: string;
+}
+
 export interface StatusResponse {
   splash: SplashStatus;
   permissions: PermissionsStatus;
@@ -232,6 +251,7 @@ export type WsEvent =
       type: "coding_job_updated";
       payload: { job: CodingJobRecord; active_project: string | null };
     }
+  | { type: "settings_updated"; payload: { changed: string[] } }
   | { type: "error"; payload: { source: string; message: string } };
 
 /** Update progress reported by the desktop shell. */

@@ -8,8 +8,9 @@ export interface UseUpdaterResult {
   install: () => void;
 }
 
-/** Follows the desktop shell's update status; `onOpen` runs when the menu asks to show updates. */
-export function useUpdater(onOpen: () => void): UseUpdaterResult {
+/** Follows the desktop shell's update status; the callbacks run when a menu asks to
+ * show updates or settings. */
+export function useUpdater(onOpen: () => void, onOpenSettings: () => void): UseUpdaterResult {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
 
   useEffect(() => {
@@ -24,6 +25,7 @@ export function useUpdater(onOpen: () => void): UseUpdaterResult {
       const unlisteners = await Promise.all([
         listen<UpdateStatus>("update_status", (event) => setStatus(event.payload)),
         listen("open_updates", onOpen),
+        listen("open_settings", onOpenSettings),
       ]);
       if (!active) {
         unlisteners.forEach((unlisten) => unlisten());
@@ -40,7 +42,7 @@ export function useUpdater(onOpen: () => void): UseUpdaterResult {
       active = false;
       cleanups.forEach((cleanup) => cleanup());
     };
-  }, [onOpen]);
+  }, [onOpen, onOpenSettings]);
 
   const call = useCallback((command: string) => {
     void import("@tauri-apps/api/core").then(({ invoke }) => invoke(command));

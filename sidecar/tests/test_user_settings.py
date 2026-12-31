@@ -7,12 +7,14 @@ import stat
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from alfred.brain.client import SplashClient
 from alfred.config import Settings, load_settings
 from alfred.server import create_app
+from alfred.server.settings_routes import check_model_server
 from alfred.tools.safety import SafetyGuard
 from alfred.user_settings import SETTING_SPECS, SettingsError, SettingsStore, get_value
 from alfred.voice.wake import WakeWordMatcher
@@ -286,3 +288,37 @@ def test_effort_endpoint_survives_restart_and_notifies_windows(data_dir: Path) -
         )
         assert preflight.status_code == 200
     assert load_settings().effort_mode == "xhigh"
+
+
+@pytest.mark.parametrize(
+    ("response", "ok", "message"),
+    [
+        (httpx.Response(200, json={"data": [{"id": "Qwen"}]}), True, "available"),
+        (httpx.Response(200, json={"data": [{"id": "Other"}]}), False, "Available: Other"),
+        (httpx.Response(200, text="<html>"), False, "not a compatible"),
+        (httpx.Response(200, json=[]), False, "not a compatible"),
+        (httpx.Response(500), False, "500"),
+        (httpx.ConnectError("refused"), False, "No model server"),
+    ],
+)
+async def test_model_check_explains_the_result(response: Any, ok: bool, message: str) -> None:
+    def _handle(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "http://127.0.0.1:8001/v1/models"
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    result = await check_model_server(
+        "http://127.0.0.1:8001/v1/", "Qwen", transport=httpx.MockTransport(_handle)
+    )
+    assert result["ok"] is ok
+    assert message in result["message"]
+
+
+def test_model_check_only_contacts_this_mac(data_dir: Path) -> None:
+    http = TestClient(create_app(load_settings(), "test-token", start_voice=False))
+    body = {"base_url": "https://example.com/v1", "model": "x"}
+    assert http.post("/api/settings/test-model", json=body).status_code == 401
+    response = http.post("/api/settings/test-model", headers=_HEADERS, json=body)
+    assert response.status_code == 422
+    assert "splash.base_url" in response.json()["detail"]

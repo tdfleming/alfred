@@ -10,10 +10,12 @@ import type {
   MCPServersResponse,
   MCPServerUpsertPayload,
   MemoryFact,
+  ModelTestResult,
   PermissionKind,
   PermissionsStatus,
   SessionMessagesResponse,
   SessionsResponse,
+  SettingsSnapshot,
   SidecarConnection,
   StatusResponse,
   WsEvent,
@@ -24,6 +26,26 @@ export interface AlfredClientHooks {
   onHideForCapture?: () => Promise<void> | void;
   onRestoreAfterCapture?: () => Promise<void> | void;
   onConnectionChange?: (connected: boolean) => void;
+}
+
+/** A failed sidecar request, with messages per field when the sidecar rejected some values. */
+export class SidecarRequestError extends Error {
+  readonly fieldErrors: Record<string, string> | null;
+
+  constructor(message: string, body: string) {
+    super(message);
+    this.name = "SidecarRequestError";
+    let detail: unknown = null;
+    try {
+      detail = (JSON.parse(body) as { detail?: unknown }).detail;
+    } catch {
+      detail = null;
+    }
+    this.fieldErrors =
+      detail !== null && typeof detail === "object" && !Array.isArray(detail)
+        ? (detail as Record<string, string>)
+        : null;
+  }
 }
 
 const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 5000];
@@ -75,10 +97,11 @@ export class AlfredClient {
       } catch {
         detail = "";
       }
-      throw new Error(
+      throw new SidecarRequestError(
         `Sidecar request ${init.method ?? "GET"} ${path} failed (${response.status})${
           detail ? `: ${detail}` : ""
         }`,
+        detail,
       );
     }
 
@@ -122,6 +145,25 @@ export class AlfredClient {
     return this.request("/api/config/effort", {
       method: "POST",
       body: JSON.stringify({ mode }),
+    });
+  }
+
+  getSettings(): Promise<SettingsSnapshot> {
+    return this.request<SettingsSnapshot>("/api/settings");
+  }
+
+  /** Save changed settings; null resets one to its default. */
+  updateSettings(settings: Record<string, unknown>): Promise<SettingsSnapshot> {
+    return this.request<SettingsSnapshot>("/api/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ settings }),
+    });
+  }
+
+  testModel(baseUrl: string, model: string): Promise<ModelTestResult> {
+    return this.request<ModelTestResult>("/api/settings/test-model", {
+      method: "POST",
+      body: JSON.stringify({ base_url: baseUrl, model }),
     });
   }
 

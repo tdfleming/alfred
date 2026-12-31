@@ -70,13 +70,16 @@ describe("useUpdater", () => {
     Object.assign(window, { __TAURI_INTERNALS__: {} });
     invokeMock.mockResolvedValue({ ...AVAILABLE, phase: "idle", version: null });
     const onOpen = vi.fn();
-    const { result } = renderHook(() => useUpdater(onOpen));
+    const onOpenSettings = vi.fn();
+    const { result } = renderHook(() => useUpdater(onOpen, onOpenSettings));
     await waitFor(() => expect(result.current.status?.phase).toBe("idle"));
 
     act(() => listeners.get("update_status")?.({ payload: AVAILABLE }));
     expect(result.current.status?.version).toBe("0.3.0");
     act(() => listeners.get("open_updates")?.({ payload: null }));
     expect(onOpen).toHaveBeenCalledOnce();
+    act(() => listeners.get("open_settings")?.({ payload: null }));
+    expect(onOpenSettings).toHaveBeenCalledOnce();
 
     result.current.install();
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("install_update"));

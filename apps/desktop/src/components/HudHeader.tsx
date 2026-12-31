@@ -17,6 +17,7 @@ export interface HudHeaderProps {
   onOpenJobs?: () => void;
   updateVersion?: string | null;
   onOpenUpdates?: () => void;
+  onOpenSettings?: () => void;
 }
 
 const EFFORT_OPTIONS: { value: EffortMode; label: string }[] = [
@@ -62,6 +63,7 @@ export function HudHeader({
   onOpenJobs,
   updateVersion,
   onOpenUpdates,
+  onOpenSettings,
 }: HudHeaderProps) {
   const modelName = splash?.model || "Qwen4-35B-A3B";
   const isSplashOnline = Boolean(splash?.online);
@@ -183,6 +185,18 @@ export function HudHeader({
             ))}
           </select>
         </label>
+
+        {onOpenSettings && (
+          <button
+            type="button"
+            aria-label="Settings"
+            title="Settings (⌘,)"
+            onClick={onOpenSettings}
+            className="rounded-lg border border-slate-700/80 bg-slate-900/90 px-2 py-1 text-xs text-slate-200 transition hover:border-sky-500/60 hover:bg-slate-800 hover:text-white"
+          >
+            ⚙
+          </button>
+        )}
 
         <button
           type="button"
