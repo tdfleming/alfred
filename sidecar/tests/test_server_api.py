@@ -955,3 +955,58 @@ def test_stop_transitions_voice_pipeline_to_stopped_drops_audio_level_and_resume
             assert toggle_resp.status_code == 200
             assert toggle_resp.json() == {"enabled": True, "voice_state": "idle"}
             assert pipeline.state == VoiceState.IDLE
+
+
+def test_cors_preflight_allows_desktop_origins_and_rejects_foreign(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+    )
+    with TestClient(app) as client:
+        for origin in ("http://localhost:1420", "tauri://localhost"):
+            resp = client.options(
+                "/api/status",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "GET",
+                    "Access-Control-Request-Headers": "Authorization",
+                },
+            )
+            assert resp.status_code == 200
+            assert resp.headers.get("access-control-allow-origin") == origin
+            allowed_headers = (resp.headers.get("access-control-allow-headers") or "").lower()
+            assert "authorization" in allowed_headers
+
+        foreign = client.options(
+            "/api/status",
+            headers={
+                "Origin": "https://evil.example",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "Authorization",
+            },
+        )
+        assert "access-control-allow-origin" not in foreign.headers
+
+
+def test_uvicorn_token_redaction_filter_masks_ws_query_token() -> None:
+    import logging
+
+    from alfred.main import _RedactTokenFilter
+
+    filt = _RedactTokenFilter()
+    record = logging.LogRecord(
+        name="uvicorn.error",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg='%s - "WebSocket %s" [accepted]',
+        args=("127.0.0.1:62402", "/ws?token=secret123"),
+        exc_info=None,
+    )
+    assert filt.filter(record) is True
+    rendered = record.getMessage()
+    assert "secret123" not in rendered
+    assert "/ws?token=[REDACTED]" in rendered

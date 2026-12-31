@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import secrets
 import sys
 from pathlib import Path
@@ -17,6 +18,29 @@ from alfred.server.api import create_app
 logger = logging.getLogger(__name__)
 
 LOOPBACK_HOST = "127.0.0.1"
+_TOKEN_QUERY_RE = re.compile(r"(token=)[^&\s\"']+")
+
+
+class _RedactTokenFilter(logging.Filter):
+    """Mask ?token=<value> query parameters in uvicorn log records."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            return True
+        redacted = _TOKEN_QUERY_RE.sub(r"\1[REDACTED]", rendered)
+        if redacted != rendered:
+            record.msg = redacted
+            record.args = ()
+        return True
+
+
+def _install_token_redaction_filter() -> None:
+    for logger_name in ("uvicorn.error", "uvicorn.access"):
+        uv_logger = logging.getLogger(logger_name)
+        if not any(isinstance(f, _RedactTokenFilter) for f in uv_logger.filters):
+            uv_logger.addFilter(_RedactTokenFilter())
 
 
 def validate_loopback_host(host: str) -> str:
@@ -44,6 +68,7 @@ def resolve_auth_token(env_token: str | None = None) -> str:
 def build_uvicorn_config(app: object, host: str, port: int) -> uvicorn.Config:
     """Build a loopback uvicorn Config with access logging disabled to avoid leaking WS tokens."""
     validated_host = validate_loopback_host(host)
+    _install_token_redaction_filter()
     return uvicorn.Config(
         app,  # type: ignore[arg-type]
         host=validated_host,
