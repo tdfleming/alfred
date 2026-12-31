@@ -1,0 +1,216 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AlfredClient } from "./client";
+import type { WsEvent } from "./types";
+
+class MockWebSocket {
+  static instances: MockWebSocket[] = [];
+  static OPEN = 1;
+  static CLOSED = 3;
+
+  readonly url: string;
+  readyState = MockWebSocket.OPEN;
+  onopen: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onclose: ((ev: CloseEvent) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  close = vi.fn(() => {
+    this.readyState = MockWebSocket.CLOSED;
+  });
+
+  constructor(url: string) {
+    this.url = url;
+    MockWebSocket.instances.push(this);
+  }
+
+  emitMessage(data: WsEvent): void {
+    this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent);
+  }
+}
+
+describe("AlfredClient", () => {
+  const originalFetch = globalThis.fetch;
+  const originalWebSocket = globalThis.WebSocket;
+
+  beforeEach(() => {
+    MockWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", MockWebSocket as unknown as typeof WebSocket);
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.WebSocket = originalWebSocket;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("sends Authorization Bearer header on REST requests", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        splash: {
+          online: true,
+          model: "Qwen4-35B-A3B",
+          vision: true,
+          reasoning_efforts: ["low", "high"],
+          error: null,
+        },
+        permissions: {
+          microphone: true,
+          accessibility: true,
+          screen_recording: true,
+          all_granted: true,
+          instructions: [],
+        },
+        effort_mode: "auto",
+        voice_state: "idle",
+        voice_enabled: true,
+        aec_active: true,
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new AlfredClient({
+      base_url: "http://127.0.0.1:45678",
+      ws_url: "ws://127.0.0.1:45678/ws",
+      token: "secret-token-123",
+    });
+
+    const status = await client.getStatus();
+    expect(status.splash.model).toBe("Qwen4-35B-A3B");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://127.0.0.1:45678/api/status");
+    const headers = new Headers(init?.headers);
+    expect(headers.get("Authorization")).toBe("Bearer secret-token-123");
+  });
+
+  it("handles hide_for_capture by invoking hide callback before POST /api/window/capture-ack", async () => {
+    const callOrder: string[] = [];
+    const onHideForCapture = vi.fn(async () => {
+      callOrder.push("tauri:hide_for_capture");
+    });
+    const onRestoreAfterCapture = vi.fn(async () => {
+      callOrder.push("tauri:restore_after_capture");
+    });
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      callOrder.push(`fetch:${url}`);
+      const headers = new Headers(init?.headers);
+      expect(headers.get("Authorization")).toBe("Bearer tok-abc");
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ acked: true }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new AlfredClient(
+      {
+        base_url: "http://127.0.0.1:50001",
+        ws_url: "ws://127.0.0.1:50001/ws",
+        token: "tok-abc",
+      },
+      {
+        onHideForCapture,
+        onRestoreAfterCapture,
+      },
+    );
+
+    const events: WsEvent[] = [];
+    client.connect((event) => events.push(event));
+
+    expect(MockWebSocket.instances).toHaveLength(1);
+    const ws = MockWebSocket.instances[0];
+    expect(ws.url).toBe("ws://127.0.0.1:50001/ws?token=tok-abc");
+
+    ws.emitMessage({ type: "hide_for_capture", payload: {} });
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    expect(onHideForCapture).toHaveBeenCalledTimes(1);
+    expect(callOrder).toEqual([
+      "tauri:hide_for_capture",
+      "fetch:http://127.0.0.1:50001/api/window/capture-ack",
+    ]);
+
+    const [, ackInit] = fetchMock.mock.calls[0];
+    expect(ackInit?.method).toBe("POST");
+
+    ws.emitMessage({ type: "restore_after_capture", payload: {} });
+    await vi.waitFor(() => {
+      expect(onRestoreAfterCapture).toHaveBeenCalledTimes(1);
+    });
+
+    expect(events.map((e) => e.type)).toEqual([
+      "hide_for_capture",
+      "restore_after_capture",
+    ]);
+
+    client.disconnect();
+    expect(ws.close).toHaveBeenCalled();
+  });
+
+  it("posts chat, confirm, effort, voice toggle, stop, and memory delete with Bearer token", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new AlfredClient({
+      base_url: "http://127.0.0.1:51000",
+      ws_url: "ws://127.0.0.1:51000/ws",
+      token: "bearer-xyz",
+    });
+
+    await client.sendChat("Hello Alfred", "sess-1", "text");
+    await client.resolveConfirm("req-1", true);
+    await client.setEffort("high");
+    await client.toggleVoice(false);
+    await client.triggerListen();
+    await client.emergencyStop();
+    await client.getMemory();
+    await client.deleteMemory(42);
+    await client.getLogs(50);
+
+    expect(fetchMock).toHaveBeenCalledTimes(9);
+    for (const [, init] of fetchMock.mock.calls) {
+      const headers = new Headers(init?.headers);
+      expect(headers.get("Authorization")).toBe("Bearer bearer-xyz");
+    }
+
+    expect(fetchMock.mock.calls[0][0]).toBe("http://127.0.0.1:51000/api/chat");
+    expect(fetchMock.mock.calls[1][0]).toBe("http://127.0.0.1:51000/api/confirm");
+    expect(fetchMock.mock.calls[2][0]).toBe("http://127.0.0.1:51000/api/config/effort");
+    expect(fetchMock.mock.calls[3][0]).toBe("http://127.0.0.1:51000/api/voice/toggle");
+    expect(fetchMock.mock.calls[4][0]).toBe("http://127.0.0.1:51000/api/voice/listen");
+    expect(fetchMock.mock.calls[5][0]).toBe("http://127.0.0.1:51000/api/stop");
+    expect(fetchMock.mock.calls[6][0]).toBe("http://127.0.0.1:51000/api/memory");
+    expect(fetchMock.mock.calls[7][0]).toBe("http://127.0.0.1:51000/api/memory/42");
+    expect(fetchMock.mock.calls[7][1]?.method).toBe("DELETE");
+    expect(fetchMock.mock.calls[8][0]).toBe("http://127.0.0.1:51000/api/logs?limit=50");
+  });
+
+  it("refuses REST and WS calls when token is empty", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new AlfredClient({
+      base_url: "http://127.0.0.1:0",
+      ws_url: "ws://127.0.0.1:0/ws",
+      token: "",
+    });
+
+    expect(client.hasValidToken).toBe(false);
+    await expect(client.getStatus()).rejects.toThrow(/token is unavailable/i);
+    client.connect(() => {});
+    expect(MockWebSocket.instances).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

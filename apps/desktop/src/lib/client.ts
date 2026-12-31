@@ -1,0 +1,262 @@
+import type {
+  ActionLogEntry,
+  AlfredState,
+  ChatResponse,
+  EffortMode,
+  MemoryFact,
+  SidecarConnection,
+  StatusResponse,
+  WsEvent,
+} from "./types";
+
+export interface AlfredClientHooks {
+  onHideForCapture?: () => Promise<void> | void;
+  onRestoreAfterCapture?: () => Promise<void> | void;
+  onConnectionChange?: (connected: boolean) => void;
+}
+
+const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 5000];
+
+/** Return true when running inside a Tauri v2 webview shell. */
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/** Typed HTTP + WebSocket client for the bearer-gated Alfred Python sidecar. */
+export class AlfredClient {
+  private readonly connection: SidecarConnection;
+  private readonly hooks: AlfredClientHooks;
+  private ws: WebSocket | null = null;
+  private onEvent: ((event: WsEvent) => void) | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private manuallyDisconnected = false;
+
+  constructor(connection: SidecarConnection, hooks: AlfredClientHooks = {}) {
+    this.connection = connection;
+    this.hooks = hooks;
+  }
+
+  get hasValidToken(): boolean {
+    return this.connection.token.trim().length > 0;
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    if (!this.hasValidToken) {
+      throw new Error("Sidecar authentication token is unavailable.");
+    }
+
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", `Bearer ${this.connection.token}`);
+    if (init.body !== undefined && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+
+    const response = await fetch(`${this.connection.base_url}${path}`, {
+      ...init,
+      headers,
+    });
+
+    if (!response.ok) {
+      let detail = "";
+      try {
+        detail = await response.text();
+      } catch {
+        detail = "";
+      }
+      throw new Error(
+        `Sidecar request ${init.method ?? "GET"} ${path} failed (${response.status})${
+          detail ? `: ${detail}` : ""
+        }`,
+      );
+    }
+
+    return (await response.json()) as T;
+  }
+
+  getStatus(): Promise<StatusResponse> {
+    return this.request<StatusResponse>("/api/status");
+  }
+
+  sendChat(
+    message: string,
+    sessionId?: string | null,
+    inputSource: "text" | "voice" = "text",
+  ): Promise<ChatResponse> {
+    return this.request<ChatResponse>("/api/chat", {
+      method: "POST",
+      body: JSON.stringify({
+        message,
+        session_id: sessionId ?? null,
+        input_source: inputSource,
+      }),
+    });
+  }
+
+  resolveConfirm(
+    requestId: string,
+    approved: boolean,
+  ): Promise<{ request_id: string; approved: boolean; resolved: boolean }> {
+    return this.request("/api/confirm", {
+      method: "POST",
+      body: JSON.stringify({ request_id: requestId, approved }),
+    });
+  }
+
+  emergencyStop(): Promise<{ state: string; cancelled_confirmations: number }> {
+    return this.request("/api/stop", { method: "POST" });
+  }
+
+  setEffort(mode: EffortMode): Promise<{ effort_mode: EffortMode }> {
+    return this.request("/api/config/effort", {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    });
+  }
+
+  toggleVoice(
+    enabled: boolean,
+  ): Promise<{ enabled: boolean; voice_state: AlfredState }> {
+    return this.request("/api/voice/toggle", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+  }
+
+  triggerListen(): Promise<{ state: AlfredState }> {
+    return this.request("/api/voice/listen", { method: "POST" });
+  }
+
+  ackCapture(): Promise<{ acked: boolean }> {
+    return this.request("/api/window/capture-ack", { method: "POST" });
+  }
+
+  getMemory(): Promise<{ memories: MemoryFact[] }> {
+    return this.request("/api/memory");
+  }
+
+  deleteMemory(factId: number): Promise<{ deleted: boolean; id: number }> {
+    return this.request(`/api/memory/${factId}`, { method: "DELETE" });
+  }
+
+  getLogs(limit = 100): Promise<{ logs: ActionLogEntry[] }> {
+    return this.request(`/api/logs?limit=${encodeURIComponent(String(limit))}`);
+  }
+
+  /** Open an authenticated WebSocket stream and route incoming sidecar events. */
+  connect(onEvent: (event: WsEvent) => void): void {
+    this.onEvent = onEvent;
+    this.manuallyDisconnected = false;
+    this.clearReconnectTimer();
+
+    if (!this.hasValidToken) {
+      return;
+    }
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+
+    const sep = this.connection.ws_url.includes("?") ? "&" : "?";
+    const url = `${this.connection.ws_url}${sep}token=${encodeURIComponent(
+      this.connection.token,
+    )}`;
+
+    const ws = new WebSocket(url);
+    this.ws = ws;
+
+    ws.onopen = () => {
+      this.reconnectAttempt = 0;
+      this.hooks.onConnectionChange?.(true);
+    };
+
+    ws.onmessage = (msg) => {
+      try {
+        const parsed = JSON.parse(String(msg.data)) as WsEvent;
+        if (!parsed || typeof parsed.type !== "string") {
+          return;
+        }
+        if (parsed.type === "hide_for_capture") {
+          void this.handleHideForCapture();
+        } else if (parsed.type === "restore_after_capture") {
+          void this.handleRestoreAfterCapture();
+        }
+        this.onEvent?.(parsed);
+      } catch {
+        // Ignore malformed frames rather than tearing down the event loop.
+      }
+    };
+
+    ws.onclose = () => {
+      if (this.ws === ws) {
+        this.ws = null;
+      }
+      this.hooks.onConnectionChange?.(false);
+      if (!this.manuallyDisconnected) {
+        this.scheduleReconnect();
+      }
+    };
+
+    ws.onerror = () => {
+      // onclose handles state transition and reconnect scheduling.
+    };
+  }
+
+  disconnect(): void {
+    this.manuallyDisconnected = true;
+    this.clearReconnectTimer();
+    this.onEvent = null;
+    if (this.ws) {
+      this.ws.onopen = null;
+      this.ws.onmessage = null;
+      this.ws.onclose = null;
+      this.ws.onerror = null;
+      this.ws.close();
+      this.ws = null;
+    }
+    this.hooks.onConnectionChange?.(false);
+  }
+
+  private async handleHideForCapture(): Promise<void> {
+    try {
+      await this.hooks.onHideForCapture?.();
+    } catch {
+      // Always ack so the sidecar capture gate never stalls for its full timeout.
+    } finally {
+      try {
+        await this.ackCapture();
+      } catch {
+        // Best-effort ack if sidecar disconnected mid-capture.
+      }
+    }
+  }
+
+  private async handleRestoreAfterCapture(): Promise<void> {
+    try {
+      await this.hooks.onRestoreAfterCapture?.();
+    } catch {
+      // Ignore transient window restoration errors.
+    }
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.manuallyDisconnected || !this.onEvent || !this.hasValidToken) {
+      return;
+    }
+    const idx = Math.min(this.reconnectAttempt, RECONNECT_DELAYS_MS.length - 1);
+    const delay = RECONNECT_DELAYS_MS[idx];
+    this.reconnectAttempt += 1;
+    this.clearReconnectTimer();
+    this.reconnectTimer = setTimeout(() => {
+      if (!this.manuallyDisconnected && this.onEvent) {
+        this.connect(this.onEvent);
+      }
+    }, delay);
+  }
+}
