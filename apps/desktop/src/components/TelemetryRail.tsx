@@ -200,7 +200,7 @@ export function TelemetryRail({
               <p className="mt-1 text-rose-200/90">
                 Click a red pill above to open System Settings → Privacy &amp; Security for Alfred.
               </p>
-              {permissions.instructions.map((instruction, idx) => (
+              {(permissions.instructions ?? []).map((instruction, idx) => (
                 <p key={idx} className="mt-1 text-rose-300/80">
                   {instruction}
                 </p>

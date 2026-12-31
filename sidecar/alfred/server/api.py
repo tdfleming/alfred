@@ -21,7 +21,11 @@ from alfred.cli import build_tool_registry
 from alfred.config import Settings
 from alfred.server.ws import EventBus
 from alfred.tools.safety import ConfirmRequest, ConfirmationManager
-from alfred.tools.system import check_macos_permissions, request_macos_permission
+from alfred.tools.system import (
+    PermissionStatus,
+    check_macos_permissions,
+    request_macos_permission,
+)
 from alfred.voice.pipeline import VoicePipeline, VoiceState
 
 logger = logging.getLogger(__name__)
@@ -64,6 +68,15 @@ def _verify_token(candidate: str | None, expected: str) -> bool:
     if not candidate or not expected:
         return False
     return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _serialize_permissions(perms: PermissionStatus) -> dict[str, Any]:
+    perm_dump: dict[str, Any] = perms.to_dict()
+    perm_dump["all_granted"] = (
+        perms.microphone and perms.accessibility and perms.screen_recording
+    )
+    perm_dump["instructions"] = perms.missing_instructions()
+    return perm_dump
 
 
 async def _iter_delta_queue(queue: asyncio.Queue[str | None]) -> AsyncIterator[str]:
@@ -649,11 +662,7 @@ def create_app(
         await bus.broadcast("splash_status", splash_dump)
 
         perms = check_macos_permissions()
-        perm_dump: dict[str, Any] = perms.to_dict()
-        perm_dump["all_granted"] = (
-            perms.microphone and perms.accessibility and perms.screen_recording
-        )
-        perm_dump["instructions"] = perms.missing_instructions()
+        perm_dump = _serialize_permissions(perms)
 
         pipeline = runtime.voice_pipeline
         voice_state = pipeline.state.value if pipeline is not None else VoiceState.STOPPED.value
@@ -791,7 +800,7 @@ def create_app(
     @app.post("/api/permissions/request", dependencies=[Depends(require_auth)])
     async def post_request_permission(body: PermissionRequestBody) -> dict[str, Any]:
         status = await asyncio.to_thread(request_macos_permission, body.permission)
-        return {"permissions": status.to_dict()}
+        return {"permissions": _serialize_permissions(status)}
 
     @app.get("/api/memory", dependencies=[Depends(require_auth)])
     async def get_memory() -> dict[str, list[dict[str, Any]]]:

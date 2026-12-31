@@ -1055,4 +1055,8 @@ def test_request_permission_endpoint_validates_auth_and_kind(
         )
         assert resp.status_code == 200
         assert called == ["accessibility"]
-        assert resp.json()["permissions"]["accessibility"] is True
+        perms = resp.json()["permissions"]
+        assert perms["accessibility"] is True
+        assert perms["all_granted"] is False
+        assert isinstance(perms["instructions"], list)
+        assert any("Screen Recording" in item for item in perms["instructions"])
