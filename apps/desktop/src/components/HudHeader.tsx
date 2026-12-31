@@ -1,0 +1,116 @@
+import type { AlfredState, EffortMode, SplashStatus } from "../lib/types";
+
+export interface HudHeaderProps {
+  connected: boolean;
+  state: AlfredState;
+  splash: SplashStatus | null;
+  effortMode: EffortMode;
+  onEffortChange: (mode: EffortMode) => void | Promise<void>;
+  onCollapseToOrb: () => void;
+}
+
+const EFFORT_OPTIONS: { value: EffortMode; label: string }[] = [
+  { value: "auto", label: "Auto" },
+  { value: "low", label: "Low" },
+  { value: "high", label: "High" },
+  { value: "xhigh", label: "XHigh" },
+];
+
+function stateDotColor(connected: boolean, state: AlfredState): string {
+  if (!connected || state === "offline") {
+    return "bg-slate-500";
+  }
+  if (state === "stopped") {
+    return "bg-rose-400";
+  }
+  if (state === "awaiting_confirmation") {
+    return "bg-amber-400 animate-pulse";
+  }
+  if (state === "listening" || state === "speaking") {
+    return "bg-emerald-400 animate-pulse";
+  }
+  if (state === "thinking") {
+    return "bg-violet-400 animate-pulse";
+  }
+  return "bg-sky-400";
+}
+
+/** Top HUD bar with Alfred status, Splash model/vision badge, Effort selector, and Orb collapse. */
+export function HudHeader({
+  connected,
+  state,
+  splash,
+  effortMode,
+  onEffortChange,
+  onCollapseToOrb,
+}: HudHeaderProps) {
+  const modelName = splash?.model || "Qwen4-35B-A3B";
+  const isSplashOnline = Boolean(splash?.online);
+
+  return (
+    <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-800/80 bg-slate-950/75 px-4 backdrop-blur-xl">
+      <div className="flex min-w-0 items-center gap-3">
+        <div className="flex items-center gap-2">
+          <span
+            aria-hidden="true"
+            className={`h-2.5 w-2.5 rounded-full ${stateDotColor(connected, state)}`}
+          />
+          <span className="text-xs font-bold tracking-[0.2em] text-slate-100">
+            ALFRED
+          </span>
+        </div>
+
+        <div
+          title={splash?.error ?? undefined}
+          className="flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/80 px-2.5 py-1 text-xs"
+        >
+          <span className="text-slate-400">Splash:</span>
+          <span className="font-mono font-medium text-slate-100">{modelName}</span>
+          {isSplashOnline ? (
+            splash?.vision ? (
+              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                [Vision ✓]
+              </span>
+            ) : (
+              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
+                [Text]
+              </span>
+            )
+          ) : (
+            <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[11px] font-medium text-rose-300">
+              Offline
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <label className="flex items-center gap-2 text-xs text-slate-400">
+          <span>Effort:</span>
+          <select
+            aria-label="Reasoning Effort"
+            value={effortMode}
+            disabled={!connected}
+            onChange={(e) => void onEffortChange(e.target.value as EffortMode)}
+            className="rounded-lg border border-slate-700/80 bg-slate-900/90 px-2 py-1 text-xs font-medium text-slate-100 outline-none transition focus:border-sky-500 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {EFFORT_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <button
+          type="button"
+          onClick={onCollapseToOrb}
+          title="Collapse to Orb (Esc)"
+          className="rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-sky-500/60 hover:bg-slate-800 hover:text-white"
+        >
+          ↙ Orb
+        </button>
+      </div>
+    </header>
+  );
+}

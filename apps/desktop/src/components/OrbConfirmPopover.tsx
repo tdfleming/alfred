@@ -1,28 +1,10 @@
 import { useEffect, useState } from "react";
+import { computeRemainingSeconds, formatArgsPreview } from "../lib/confirm";
 import type { ConfirmRequest } from "../lib/types";
 
 export interface OrbConfirmPopoverProps {
   request: ConfirmRequest | null;
   onResolve: (requestId: string, approved: boolean) => void | Promise<void>;
-}
-
-function computeRemainingSeconds(expiresAt: number): number {
-  return Math.max(0, Math.ceil(expiresAt - Date.now() / 1000));
-}
-
-function formatArgsPreview(args: Record<string, unknown>): string {
-  const entries = Object.entries(args);
-  if (entries.length === 0) {
-    return "";
-  }
-  return entries
-    .slice(0, 3)
-    .map(([key, value]) => {
-      const rendered =
-        typeof value === "string" ? value : JSON.stringify(value);
-      return `${key}: ${rendered}`;
-    })
-    .join(" · ");
 }
 
 /** Compact floating Allow/Deny popover displayed beside the Orb for CONFIRM-tier tools. */

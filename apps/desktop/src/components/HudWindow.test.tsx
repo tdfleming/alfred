@@ -1,0 +1,333 @@
+import "@testing-library/jest-dom/vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { UseAlfredResult } from "../hooks/useAlfred";
+import type {
+  ActionLogEntry,
+  ChatMessage,
+  ConfirmRequest,
+  MemoryFact,
+  TelemetrySnapshot,
+} from "../lib/types";
+import { HudWindow } from "../windows/HudWindow";
+
+const invokeMock = vi.fn();
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+
+const useAlfredMock = vi.fn<() => UseAlfredResult>();
+
+vi.mock("../hooks/useAlfred", () => ({
+  useAlfred: () => useAlfredMock(),
+}));
+
+function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredResult {
+  const logs: ActionLogEntry[] = [
+    {
+      id: 1,
+      timestamp: "2026-12-30T18:10:00Z",
+      tool_name: "set_volume",
+      safety_tier: "safe",
+      decision: "auto",
+      status: "ok",
+      duration_ms: 120,
+      args_redacted: { level: 50 },
+      summary: "Set volume to 50%",
+    },
+  ];
+  const memories: MemoryFact[] = [
+    { id: 7, content: "Prefers dark mode", created_at: "2026-12-30T18:00:00Z" },
+    { id: 8, content: "Uses uv + pnpm", created_at: "2026-12-30T18:05:00Z" },
+  ];
+  const messages: ChatMessage[] = [
+    {
+      id: "m1",
+      role: "user",
+      content: "What's on my screen?",
+      createdAt: "2026-12-30T18:11:00Z",
+    },
+    {
+      id: "m2",
+      role: "assistant",
+      content: "You have VS Code open with Alfred.",
+      streaming: true,
+      createdAt: "2026-12-30T18:11:02Z",
+    },
+  ];
+
+  return {
+    connected: true,
+    sidecarError: null,
+    lastError: null,
+    state: "listening",
+    audioLevel: 0.4,
+    transcript: "Listening, sir...",
+    status: null,
+    splash: {
+      online: true,
+      model: "Qwen4-35B-A3B",
+      vision: true,
+      reasoning_efforts: ["low", "high"],
+      error: null,
+    },
+    permissions: {
+      microphone: true,
+      accessibility: true,
+      screen_recording: true,
+      all_granted: true,
+      instructions: [],
+    },
+    effortMode: "auto",
+    voiceEnabled: true,
+    aecActive: true,
+    messages,
+    pendingConfirm: null,
+    memories,
+    logs,
+    sending: false,
+    sendMessage: vi.fn().mockResolvedValue(undefined),
+    resolveConfirm: vi.fn().mockResolvedValue(undefined),
+    setEffort: vi.fn().mockResolvedValue(undefined),
+    toggleVoice: vi.fn().mockResolvedValue(undefined),
+    triggerListen: vi.fn().mockResolvedValue(undefined),
+    emergencyStop: vi.fn().mockResolvedValue(undefined),
+    refreshStatus: vi.fn().mockResolvedValue(undefined),
+    refreshMemory: vi.fn().mockResolvedValue(undefined),
+    deleteMemory: vi.fn().mockResolvedValue(undefined),
+    refreshLogs: vi.fn().mockResolvedValue(undefined),
+    clearError: vi.fn(),
+    ...overrides,
+  };
+}
+
+describe("HudWindow", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-30T18:12:00.000Z"));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    (window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> }).__TAURI_INTERNALS__ =
+      {};
+    invokeMock.mockReset();
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === "get_system_telemetry") {
+        const snap: TelemetrySnapshot = {
+          cpu_percent: 14.2,
+          ram_used_gb: 28,
+          ram_total_gb: 64,
+          battery_percent: 92,
+        };
+        return Promise.resolve(snap);
+      }
+      return Promise.resolve(undefined);
+    });
+    useAlfredMock.mockReturnValue(makeAlfredState());
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    delete (window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> })
+      .__TAURI_INTERNALS__;
+  });
+
+  it("renders HudHeader with model, Vision badge, Offline state, effort selector, and Orb collapse button", async () => {
+    const setEffort = vi.fn().mockResolvedValue(undefined);
+    useAlfredMock.mockReturnValue(makeAlfredState({ setEffort }));
+
+    render(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText(/ALFRED/)).toBeInTheDocument();
+    expect(screen.getByText(/Qwen4-35B-A3B/)).toBeInTheDocument();
+    expect(screen.getByText(/Vision ✓/)).toBeInTheDocument();
+
+    const effortSelect = screen.getByRole("combobox", { name: /reasoning effort/i });
+    expect(effortSelect).toHaveValue("auto");
+    expect(screen.getByRole("option", { name: "Auto" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Low" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "High" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "XHigh" })).toBeInTheDocument();
+
+    fireEvent.change(effortSelect, { target: { value: "xhigh" } });
+    expect(setEffort).toHaveBeenCalledWith("xhigh");
+
+    fireEvent.click(screen.getByRole("button", { name: /orb/i }));
+    expect(invokeMock).toHaveBeenCalledWith("set_window_mode", { mode: "orb" });
+  });
+
+  it("shows Offline badge in HudHeader when Splash is offline", async () => {
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        splash: {
+          online: false,
+          model: "Qwen4-35B-A3B",
+          vision: false,
+          reasoning_efforts: [],
+          error: "Connection refused",
+        },
+      }),
+    );
+
+    render(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText(/Offline/)).toBeInTheDocument();
+    expect(screen.queryByText(/Vision ✓/)).not.toBeInTheDocument();
+  });
+
+  it("polls get_system_telemetry every 2s, shows TCC pills with System Settings guidance on missing permissions, and wires Voice/Stop", async () => {
+    const toggleVoice = vi.fn().mockResolvedValue(undefined);
+    const emergencyStop = vi.fn().mockResolvedValue(undefined);
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        toggleVoice,
+        emergencyStop,
+        permissions: {
+          microphone: true,
+          accessibility: false,
+          screen_recording: false,
+          all_granted: false,
+          instructions: [
+            "Enable Accessibility for Alfred in System Settings → Privacy & Security → Accessibility.",
+          ],
+        },
+      }),
+    );
+
+    render(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith("get_system_telemetry");
+    expect(screen.getByText("14%")).toBeInTheDocument();
+    expect(screen.getByText(/28\/64 GB/)).toBeInTheDocument();
+    expect(screen.getByText("92%")).toBeInTheDocument();
+
+    // Advance 2 seconds and verify a second telemetry poll fires
+    invokeMock.mockImplementationOnce(() =>
+      Promise.resolve({
+        cpu_percent: 37,
+        ram_used_gb: 30,
+        ram_total_gb: 64,
+        battery_percent: null,
+      } satisfies TelemetrySnapshot),
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+      await Promise.resolve();
+    });
+    expect(screen.getByText("37%")).toBeInTheDocument();
+    expect(screen.queryByText("92%")).not.toBeInTheDocument();
+
+    // TCC pills & System Settings guidance
+    expect(screen.getByText("Mic")).toBeInTheDocument();
+    expect(screen.getByText("Access.")).toBeInTheDocument();
+    expect(screen.getByText("Screen")).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/System Settings → Privacy & Security/).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Controls: Voice toggle, Opt+Space hint, Stop ⌃⌥Q
+    expect(screen.getByText(/Opt\+Space: Listen/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /voice/i }));
+    expect(toggleVoice).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /stop/i }));
+    expect(emergencyStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("streams chat messages, sends user input, and renders inline ConfirmCard when pendingConfirm is set", async () => {
+    const sendMessage = vi.fn().mockResolvedValue(undefined);
+    const resolveConfirm = vi.fn().mockResolvedValue(undefined);
+    const pendingConfirm: ConfirmRequest = {
+      request_id: "confirm-99",
+      tool_name: "mouse_click",
+      summary: 'Click "Run Tests" at (842, 120)',
+      args_redacted: { x: 842, y: 120, button: "left" },
+      destructive: false,
+      expires_at: Date.now() / 1000 + 52,
+    };
+
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        state: "awaiting_confirmation",
+        sendMessage,
+        resolveConfirm,
+        pendingConfirm,
+      }),
+    );
+
+    render(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole("img", { name: /Alfred orb/i })).toBeInTheDocument();
+    expect(screen.getByText("What's on my screen?")).toBeInTheDocument();
+    expect(screen.getByText("You have VS Code open with Alfred.")).toBeInTheDocument();
+
+    // Inline ConfirmCard
+    expect(screen.getByText(/Confirm: mouse_click/)).toBeInTheDocument();
+    expect(screen.getByText('Click "Run Tests" at (842, 120)')).toBeInTheDocument();
+    expect(screen.getByText("52s")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /allow/i }));
+    expect(resolveConfirm).toHaveBeenCalledWith("confirm-99", true);
+    fireEvent.click(screen.getByRole("button", { name: /deny/i }));
+    expect(resolveConfirm).toHaveBeenCalledWith("confirm-99", false);
+
+    // Typed chat submission
+    const input = screen.getByPlaceholderText(/type a message/i);
+    fireEvent.change(input, { target: { value: "Open Xcode" } });
+    fireEvent.submit(input.closest("form")!);
+    expect(sendMessage).toHaveBeenCalledWith("Open Xcode");
+  });
+
+  it("switches SideDrawer between Logs and Memory and supports deleting facts", async () => {
+    const deleteMemory = vi.fn().mockResolvedValue(undefined);
+    useAlfredMock.mockReturnValue(makeAlfredState({ deleteMemory }));
+
+    render(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText(/set_volume/)).toBeInTheDocument();
+    expect(screen.getByText(/Set volume to 50%/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /memory/i }));
+    expect(screen.getByText("Prefers dark mode")).toBeInTheDocument();
+    expect(screen.getByText("Uses uv + pnpm")).toBeInTheDocument();
+
+    const deleteButtons = screen.getAllByRole("button", { name: /delete fact/i });
+    fireEvent.click(deleteButtons[0]);
+    expect(deleteMemory).toHaveBeenCalledWith(7);
+  });
+
+  it("collapses back to Orb when Escape is pressed", async () => {
+    render(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(invokeMock).toHaveBeenCalledWith("set_window_mode", { mode: "orb" });
+  });
+
+  it("renders safely outside Tauri runtime without invoking IPC", () => {
+    delete (window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> })
+      .__TAURI_INTERNALS__;
+    render(<HudWindow />);
+
+    fireEvent.click(screen.getByRole("button", { name: /orb/i }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+});
