@@ -233,3 +233,13 @@ export type WsEvent =
       payload: { job: CodingJobRecord; active_project: string | null };
     }
   | { type: "error"; payload: { source: string; message: string } };
+
+/** Update progress reported by the desktop shell. */
+export interface UpdateStatus {
+  current_version: string;
+  supported: boolean;
+  phase: "idle" | "checking" | "up_to_date" | "available" | "installing";
+  version: string | null;
+  notes: string | null;
+  error: string | null;
+}

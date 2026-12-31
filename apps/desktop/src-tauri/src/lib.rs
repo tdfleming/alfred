@@ -1,6 +1,7 @@
 pub mod hotkeys;
 pub mod sidecar;
 pub mod telemetry;
+pub mod updater;
 pub mod windows;
 
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
 use crate::sidecar::{SidecarConnection, SidecarState, SidecarSupervisor};
 use crate::telemetry::{TelemetryCollector, TelemetrySnapshot};
+use crate::updater::UpdaterState;
 use crate::windows::{
     capture_and_flush_orb_position, hide_windows_for_capture, restore_orb_position,
     restore_windows_after_capture,
@@ -97,6 +99,8 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let check_updates =
+        MenuItem::with_id(app, "check_updates", "Check for Updates…", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Alfred", true, None::<&str>)?;
 
@@ -109,14 +113,14 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &sep1,
             &emergency_stop,
             &sep2,
+            &check_updates,
             &quit,
         ],
     )?;
 
     TrayIconBuilder::with_id("alfred-tray")
         // Template images are tinted by macOS to suit the light or dark menu bar.
-        .icon(tauri::include_image!("icons/tray.png"))
-        .icon_as_template(true)
+        .icon_templated(tauri::include_image!("icons/tray.png"))
         .menu(&menu)
         .tooltip("Alfred")
         .show_menu_on_left_click(true)
@@ -139,6 +143,11 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                         let _ = handle.emit("sidecar_error", err);
                     }
                 });
+            }
+            "check_updates" => {
+                let _ = apply_window_mode(app, "hud");
+                let _ = app.emit("open_updates", ());
+                updater::check_in_background(app);
             }
             "emergency_stop" => {
                 let sidecar = app.state::<Arc<SidecarState>>().inner().clone();
@@ -170,6 +179,8 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(hotkeys::build_plugin())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(UpdaterState::default())
         .manage(sidecar_state.clone())
         .manage(orb_pos_state)
         .manage(WindowModeDedupState::default())
@@ -183,6 +194,9 @@ pub fn run() {
             restore_after_capture,
             get_system_telemetry,
             trigger_emergency_stop,
+            updater::get_update_status,
+            updater::check_for_update,
+            updater::install_update,
         ])
         .on_window_event(|window, event| {
             // Closing the HUD returns to the unobtrusive floating orb instead of quitting Alfred.
@@ -208,6 +222,7 @@ pub fn run() {
             restore_orb_position(app.handle());
             setup_tray(app.handle())?;
             hotkeys::register_shortcuts(app.handle());
+            updater::start_periodic_checks(app.handle());
 
             let handle = app.handle().clone();
             let sidecar = sidecar_state.clone();

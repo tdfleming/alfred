@@ -20,6 +20,10 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
 }));
 
+vi.mock("../hooks/useUpdater", () => ({
+  useUpdater: () => ({ status: null, check: vi.fn(), install: vi.fn() }),
+}));
+
 const useAlfredMock = vi.fn<() => UseAlfredResult>();
 
 vi.mock("../hooks/useAlfred", () => ({

@@ -62,7 +62,7 @@ pub enum SidecarSource {
 }
 
 /// Return the `Contents` folder if `exe` is the main program of an app bundle.
-fn app_contents_dir(exe: &Path) -> Option<&Path> {
+pub fn app_contents_dir(exe: &Path) -> Option<&Path> {
     let macos = exe.parent()?;
     let contents = macos.parent()?;
     let is_bundle = macos.file_name()? == "MacOS"
@@ -124,10 +124,14 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-fn resolve_uv_binary_from(path_env: Option<&OsStr>, fallback_candidates: &[PathBuf]) -> PathBuf {
+fn resolve_binary_from(
+    name: &str,
+    path_env: Option<&OsStr>,
+    fallback_candidates: &[PathBuf],
+) -> PathBuf {
     if let Some(paths) = path_env {
         for dir in std::env::split_paths(paths) {
-            let candidate = dir.join("uv");
+            let candidate = dir.join(name);
             if is_executable_file(&candidate) {
                 return candidate;
             }
@@ -140,23 +144,25 @@ fn resolve_uv_binary_from(path_env: Option<&OsStr>, fallback_candidates: &[PathB
         }
     }
 
-    PathBuf::from("uv")
+    PathBuf::from(name)
 }
 
-pub fn resolve_uv_binary() -> PathBuf {
+/// Find a command-line tool. Apps opened from Finder have a minimal PATH, so also check the
+/// usual install locations.
+pub fn resolve_binary(name: &str) -> PathBuf {
     let mut fallbacks = vec![
-        PathBuf::from("/opt/homebrew/bin/uv"),
-        PathBuf::from("/usr/local/bin/uv"),
+        Path::new("/opt/homebrew/bin").join(name),
+        Path::new("/usr/local/bin").join(name),
     ];
     if let Some(home) = std::env::var_os("HOME") {
-        fallbacks.push(PathBuf::from(home).join(".local/bin/uv"));
+        fallbacks.push(PathBuf::from(home).join(".local/bin").join(name));
     }
     let path_env = std::env::var_os("PATH");
-    resolve_uv_binary_from(path_env.as_deref(), &fallbacks)
+    resolve_binary_from(name, path_env.as_deref(), &fallbacks)
 }
 
 pub fn build_uv_command(sidecar_dir: &Path, port: u16, token: &str) -> Command {
-    let mut cmd = Command::new(resolve_uv_binary());
+    let mut cmd = Command::new(resolve_binary("uv"));
     cmd.args(["run", "--project"])
         .arg(sidecar_dir)
         .args(["alfred-server", "--port"])
@@ -208,7 +214,7 @@ fn build_bundled_command(
     let mut cmd = if needs_setup {
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", SETUP_SCRIPT, "alfred-setup"])
-            .arg(resolve_uv_binary())
+            .arg(resolve_binary("uv"))
             .arg(sidecar_dir)
             .arg(venv);
         cmd
@@ -447,6 +453,22 @@ impl SidecarSupervisor {
         Ok(body)
     }
 
+    /// Return whether a coding job is queued or running.
+    pub fn has_active_jobs(&self) -> Result<bool, String> {
+        let jobs: serde_json::Value = self
+            .http
+            .get(format!("{}/api/coding/jobs", self.connection.base_url))
+            .bearer_auth(&self.connection.token)
+            .send()
+            .and_then(|resp| resp.error_for_status())
+            .and_then(|resp| resp.json())
+            .map_err(|err| format!("GET /api/coding/jobs failed: {err}"))?;
+        Ok(jobs["jobs"].as_array().is_some_and(|jobs| {
+            jobs.iter()
+                .any(|job| matches!(job["status"].as_str(), Some("queued" | "running")))
+        }))
+    }
+
     pub fn toggle_voice(&self) -> Result<bool, String> {
         let status_url = format!("{}/api/status", self.connection.base_url);
         let status_resp = self
@@ -613,6 +635,13 @@ impl SidecarState {
         }
     }
 
+    pub fn has_active_jobs(&self) -> Result<bool, String> {
+        match &self.supervisor {
+            Ok(sup) => sup.has_active_jobs(),
+            Err(reason) => Err(reason.clone()),
+        }
+    }
+
     pub fn toggle_voice(&self) -> Result<bool, String> {
         match &self.supervisor {
             Ok(sup) => sup.toggle_voice(),
@@ -676,7 +705,7 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_uv_binary_falls_back_to_known_locations() {
+    fn test_resolve_binary_falls_back_to_known_locations() {
         let base = std::env::temp_dir().join(format!("alfred_uv_test_{}", std::process::id()));
         let path_dir = base.join("path_bin");
         let fallback_dir = base.join("fallback_bin");
@@ -691,7 +720,8 @@ mod tests {
         std::fs::set_permissions(&fallback_uv, perms).unwrap();
 
         // Missing from PATH -> resolves to executable fallback candidate
-        let resolved = resolve_uv_binary_from(
+        let resolved = resolve_binary_from(
+            "uv",
             Some(path_dir.as_os_str()),
             &[base.join("nonexistent/uv"), fallback_uv.clone()],
         );
@@ -704,14 +734,15 @@ mod tests {
         pperms.set_mode(0o755);
         std::fs::set_permissions(&path_uv, pperms).unwrap();
 
-        let from_path = resolve_uv_binary_from(
+        let from_path = resolve_binary_from(
+            "uv",
             Some(path_dir.as_os_str()),
             &[fallback_uv],
         );
         assert_eq!(from_path, path_uv);
 
         // Absent everywhere -> defaults to bare "uv"
-        let default = resolve_uv_binary_from(None, &[base.join("nonexistent/uv")]);
+        let default = resolve_binary_from("uv", None, &[base.join("nonexistent/uv")]);
         assert_eq!(default, PathBuf::from("uv"));
 
         let _ = std::fs::remove_dir_all(&base);
