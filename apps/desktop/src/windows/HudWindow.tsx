@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatPanel } from "../components/ChatPanel";
+import { CodingJobsModal } from "../components/CodingJobsModal";
 import { HudHeader } from "../components/HudHeader";
 import { McpModal } from "../components/McpModal";
 import { SideDrawer } from "../components/SideDrawer";
@@ -45,6 +46,8 @@ export function HudWindow() {
     pendingConfirm,
     memories,
     mcpServers,
+    codingJobs,
+    activeProject,
     logs,
     sending,
     sendMessage,
@@ -57,6 +60,9 @@ export function HudWindow() {
     reloadMcpServer,
     updateMcpServer,
     deleteMcpServer,
+    refreshCodingJobs,
+    cancelCodingJob,
+    openCodingJobInRex,
     resolveConfirm,
     setEffort,
     toggleVoice,
@@ -74,6 +80,7 @@ export function HudWindow() {
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [mcpOpen, setMcpOpen] = useState(false);
+  const [jobsOpen, setJobsOpen] = useState(false);
   const prevConnectedRef = useRef(false);
   const prevStateRef = useRef<AlfredState>(state);
   const prevSendingRef = useRef(sending);
@@ -172,6 +179,7 @@ export function HudWindow() {
       void refreshMemory();
       void refreshSessions({ hydrateIfEmpty: true });
       void refreshMcpServers();
+      void refreshCodingJobs();
     } else if (
       stateSettled ||
       sendingFinished ||
@@ -191,13 +199,16 @@ export function HudWindow() {
     refreshMemory,
     refreshSessions,
     refreshMcpServers,
+    refreshCodingJobs,
   ]);
 
-  // Press Escape to close MCP modal first, otherwise collapse back to the floating Orb.
+  // Press Escape to close open modals first, otherwise collapse back to the floating Orb.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (mcpOpen) {
+        if (jobsOpen) {
+          setJobsOpen(false);
+        } else if (mcpOpen) {
           setMcpOpen(false);
         } else {
           collapseToOrb();
@@ -206,7 +217,7 @@ export function HudWindow() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [collapseToOrb, mcpOpen]);
+  }, [collapseToOrb, jobsOpen, mcpOpen]);
 
   // Refresh permission and server status automatically when returning from System Settings.
   useEffect(() => {
@@ -222,6 +233,7 @@ export function HudWindow() {
 
   const isBusy = sending || messages.some((m) => m.streaming);
   const mcpConnectedCount = mcpServers.filter((s) => s.connected).length;
+  const runningJobsCount = codingJobs.filter((j) => j.status === "running").length;
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
@@ -245,6 +257,11 @@ export function HudWindow() {
           onOpenMcp={() => {
             setMcpOpen(true);
             void refreshMcpServers();
+          }}
+          runningJobsCount={runningJobsCount}
+          onOpenJobs={() => {
+            setJobsOpen(true);
+            void refreshCodingJobs();
           }}
         />
 
@@ -306,6 +323,18 @@ export function HudWindow() {
           onReload={reloadMcpServer}
           onUpdate={updateMcpServer}
           onDelete={deleteMcpServer}
+        />
+      )}
+
+      {jobsOpen && (
+        <CodingJobsModal
+          connected={connected}
+          jobs={codingJobs}
+          activeProject={activeProject}
+          onClose={() => setJobsOpen(false)}
+          onRefresh={() => refreshCodingJobs()}
+          onCancel={cancelCodingJob}
+          onOpenInRex={openCodingJobInRex}
         />
       )}
     </div>

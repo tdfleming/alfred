@@ -169,6 +169,12 @@ describe("useAlfred session management", () => {
           json: async () => ({ session_id: null }),
         };
       }
+      if (path === "/api/window/mode-ack" && method === "POST") {
+        return {
+          ok: true,
+          json: async () => ({ acked: true }),
+        };
+      }
       if (path === "/api/sessions/sess-older" && method === "DELETE") {
         return {
           ok: true,
@@ -235,5 +241,107 @@ describe("useAlfred session management", () => {
     });
     expect(result.current.activeSessionId).toBeNull();
     expect(result.current.messages).toEqual([]);
+
+    // Non-orb view (HUD) also handles set_window_mode immediately and acks it so hidden Orb throttling can't stall switches.
+    invokeMock.mockClear();
+    await act(async () => {
+      MockWebSocket.instances[0].emitMessage({
+        type: "set_window_mode",
+        payload: { mode: "orb", request_id: "req-hud-1" },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(invokeMock).toHaveBeenCalledWith("set_window_mode", {
+      mode: "orb",
+      requestId: "req-hud-1",
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:43210/api/window/mode-ack",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ request_id: "req-hud-1" }),
+      }),
+    );
+  });
+
+  it("bridges set_window_mode WebSocket events to Tauri IPC and acks from the orb view", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/api/window/mode-ack") {
+        return { ok: true, json: async () => ({ acked: true }) };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          splash: {
+            online: true,
+            model: "Qwen4-35B-A3B",
+            vision: true,
+            reasoning_efforts: ["low", "high"],
+            error: null,
+          },
+          permissions: {
+            microphone: true,
+            accessibility: true,
+            screen_recording: true,
+            all_granted: true,
+            instructions: [],
+          },
+          effort_mode: "auto",
+          voice_state: "idle",
+          voice_enabled: false,
+          aec_active: false,
+        }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderHook(() => useAlfred({ handleCaptureVisibility: true }));
+    await vi.waitFor(() => {
+      expect(MockWebSocket.instances).toHaveLength(1);
+    });
+
+    await act(async () => {
+      MockWebSocket.instances[0].emitOpen();
+      await Promise.resolve();
+    });
+
+    invokeMock.mockClear();
+    await act(async () => {
+      MockWebSocket.instances[0].emitMessage({
+        type: "set_window_mode",
+        payload: { mode: "orb", request_id: "req-orb-1" },
+      });
+      MockWebSocket.instances[0].emitMessage({
+        type: "set_window_mode",
+        payload: { mode: "hud", request_id: "req-orb-2" },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith("set_window_mode", {
+      mode: "orb",
+      requestId: "req-orb-1",
+    });
+    expect(invokeMock).toHaveBeenCalledWith("set_window_mode", {
+      mode: "hud",
+      requestId: "req-orb-2",
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:43210/api/window/mode-ack",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ request_id: "req-orb-1" }),
+      }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:43210/api/window/mode-ack",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ request_id: "req-orb-2" }),
+      }),
+    );
   });
 });

@@ -60,6 +60,41 @@ class ActionLogEntry(BaseModel):
     summary: str = ""
 
 
+class CodingJobRecord(BaseModel):
+    """Persisted coding task delegated to agy or claude."""
+
+    id: str
+    agent: str
+    mode: str
+    project_path: str
+    prompt: str
+    status: str
+    cli_session_id: str | None = None
+    rex_session_id: str | None = None
+    rex_block_id: str | None = None
+    output: str = ""
+    error: str = ""
+    exit_code: int | None = None
+    created_at: str
+    started_at: str | None = None
+    finished_at: str | None = None
+
+
+_CODING_JOB_UPDATABLE_FIELDS = frozenset(
+    {
+        "status",
+        "cli_session_id",
+        "rex_session_id",
+        "rex_block_id",
+        "output",
+        "error",
+        "exit_code",
+        "started_at",
+        "finished_at",
+    }
+)
+
+
 class MemoryStore:
     """Thread-safe SQLite store (WAL mode) for memories, sessions, and audit logs."""
 
@@ -119,6 +154,33 @@ class MemoryStore:
 
                 CREATE INDEX IF NOT EXISTS idx_action_logs_id_desc
                     ON action_logs(id DESC);
+
+                CREATE TABLE IF NOT EXISTS kv_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS coding_jobs (
+                    id TEXT PRIMARY KEY,
+                    agent TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    project_path TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    cli_session_id TEXT,
+                    rex_session_id TEXT,
+                    rex_block_id TEXT,
+                    output TEXT NOT NULL DEFAULT '',
+                    error TEXT NOT NULL DEFAULT '',
+                    exit_code INTEGER,
+                    created_at TEXT NOT NULL,
+                    started_at TEXT,
+                    finished_at TEXT
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_coding_jobs_created_at
+                    ON coding_jobs(created_at DESC);
                 """
             )
 
@@ -371,3 +433,177 @@ class MemoryStore:
                 )
             )
         return results
+
+    def get_kv(self, key: str) -> str | None:
+        """Return a stored key-value string from kv_state, or None if missing."""
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT value FROM kv_state WHERE key = ?",
+                (key,),
+            ).fetchone()
+        if row is None:
+            return None
+        return str(row["value"])
+
+    def set_kv(self, key: str, value: str | None) -> None:
+        """Set or delete a key-value entry in kv_state."""
+        now = _utc_now_iso()
+        with self._lock, closing(self._connect()) as conn, conn:
+            if value is None:
+                conn.execute("DELETE FROM kv_state WHERE key = ?", (key,))
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO kv_state (key, value, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value = excluded.value,
+                        updated_at = excluded.updated_at
+                    """,
+                    (key, value, now),
+                )
+
+    @staticmethod
+    def _row_to_coding_job(row: sqlite3.Row) -> CodingJobRecord:
+        return CodingJobRecord(
+            id=str(row["id"]),
+            agent=str(row["agent"]),
+            mode=str(row["mode"]),
+            project_path=str(row["project_path"]),
+            prompt=str(row["prompt"]),
+            status=str(row["status"]),
+            cli_session_id=row["cli_session_id"],
+            rex_session_id=row["rex_session_id"],
+            rex_block_id=row["rex_block_id"],
+            output=str(row["output"] or ""),
+            error=str(row["error"] or ""),
+            exit_code=int(row["exit_code"]) if row["exit_code"] is not None else None,
+            created_at=str(row["created_at"]),
+            started_at=row["started_at"],
+            finished_at=row["finished_at"],
+        )
+
+    def create_coding_job(
+        self,
+        *,
+        agent: str,
+        mode: str,
+        project_path: str,
+        prompt: str,
+        status: str = "running",
+        cli_session_id: str | None = None,
+        rex_session_id: str | None = None,
+        rex_block_id: str | None = None,
+        job_id: str | None = None,
+    ) -> CodingJobRecord:
+        """Insert a new coding job record and return it."""
+        now = _utc_now_iso()
+        assigned_id = job_id or f"job_{uuid.uuid4().hex[:12]}"
+        started_at = now if status == "running" else None
+        record = CodingJobRecord(
+            id=assigned_id,
+            agent=agent,
+            mode=mode,
+            project_path=project_path,
+            prompt=prompt,
+            status=status,
+            cli_session_id=cli_session_id,
+            rex_session_id=rex_session_id,
+            rex_block_id=rex_block_id,
+            output="",
+            error="",
+            exit_code=None,
+            created_at=now,
+            started_at=started_at,
+            finished_at=None,
+        )
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO coding_jobs (
+                    id, agent, mode, project_path, prompt, status,
+                    cli_session_id, rex_session_id, rex_block_id,
+                    output, error, exit_code, created_at, started_at, finished_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.id,
+                    record.agent,
+                    record.mode,
+                    record.project_path,
+                    record.prompt,
+                    record.status,
+                    record.cli_session_id,
+                    record.rex_session_id,
+                    record.rex_block_id,
+                    record.output,
+                    record.error,
+                    record.exit_code,
+                    record.created_at,
+                    record.started_at,
+                    record.finished_at,
+                ),
+            )
+        return record
+
+    def update_coding_job(self, job_id: str, **fields: Any) -> CodingJobRecord | None:
+        """Update allowed fields on a coding job and return the updated record."""
+        updates = {k: v for k, v in fields.items() if k in _CODING_JOB_UPDATABLE_FIELDS}
+        if not updates:
+            return self.get_coding_job(job_id)
+        set_clause = ", ".join(f"{col} = ?" for col in updates)
+        values = [*updates.values(), job_id]
+        with self._lock, closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                f"UPDATE coding_jobs SET {set_clause} WHERE id = ?",
+                values,
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM coding_jobs WHERE id = ?",
+                (job_id,),
+            ).fetchone()
+        return self._row_to_coding_job(row) if row is not None else None
+
+    def get_coding_job(self, job_id: str) -> CodingJobRecord | None:
+        """Fetch a single coding job by ID, or None if not found."""
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM coding_jobs WHERE id = ?",
+                (job_id,),
+            ).fetchone()
+        return self._row_to_coding_job(row) if row is not None else None
+
+    def list_coding_jobs(self, limit: int = 30) -> list[CodingJobRecord]:
+        """Return coding jobs ordered newest first."""
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM coding_jobs
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
+        return [self._row_to_coding_job(row) for row in rows]
+
+    def mark_orphaned_coding_jobs_failed(self) -> int:
+        """Mark any jobs left in running/queued state from a prior process as failed."""
+        now = _utc_now_iso()
+        with self._lock, closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                """
+                UPDATE coding_jobs
+                SET status = 'failed',
+                    error = CASE
+                        WHEN error = '' THEN 'Sidecar restarted while job was running.'
+                        ELSE error
+                    END,
+                    finished_at = COALESCE(finished_at, ?)
+                WHERE status IN ('running', 'queued')
+                """,
+                (now,),
+            )
+            return int(cursor.rowcount)

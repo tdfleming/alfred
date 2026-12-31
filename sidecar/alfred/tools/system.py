@@ -197,6 +197,9 @@ def _validate_http_url(raw: Any) -> tuple[str | None, str]:
 class SystemToolProvider:
     """Provides safe and confirmed macOS system utilities."""
 
+    def __init__(self, *, window_mode_hook: Any | None = None) -> None:
+        self._window_mode_hook = window_mode_hook
+
     def get_tools(self) -> list[Tool]:
         return [
             Tool(
@@ -304,6 +307,32 @@ class SystemToolProvider:
                 handler=self._check_permissions,
                 summary_builder=lambda _args: "Check macOS permissions",
             ),
+            Tool(
+                name="set_window_mode",
+                description=(
+                    "Switch Alfred's own desktop window between 'orb' (compact floating orb) "
+                    "and 'hud' (full expanded HUD dashboard). Always use this tool directly "
+                    "instead of clicking on screen or using mouse/vision tools when asked to "
+                    "switch, collapse, minimize, or expand Alfred's view."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "mode": {
+                            "type": "string",
+                            "enum": ["orb", "hud"],
+                            "description": (
+                                "Target Alfred window mode: 'orb' to collapse/minimize to the "
+                                "floating orb, or 'hud' to open/expand the full HUD."
+                            ),
+                        }
+                    },
+                    "required": ["mode"],
+                },
+                safety_tier=SafetyTier.SAFE,
+                handler=self._set_window_mode,
+                summary_builder=lambda args: f"Switch Alfred view to {args.get('mode', '?')}",
+            ),
         ]
 
     @staticmethod
@@ -392,3 +421,17 @@ class SystemToolProvider:
         )
         payload["instructions"] = status.missing_instructions()
         return payload
+
+    async def _set_window_mode(self, args: dict[str, Any]) -> dict[str, Any]:
+        raw_mode = args.get("mode")
+        if not isinstance(raw_mode, str):
+            return {"error": "mode must be 'orb' or 'hud'."}
+        mode = raw_mode.strip().lower()
+        if mode not in {"orb", "hud"}:
+            return {"error": "mode must be 'orb' or 'hud'."}
+        if self._window_mode_hook is None or not hasattr(self._window_mode_hook, "set_window_mode"):
+            return {"error": "Alfred desktop UI is not connected."}
+        delivered = await self._window_mode_hook.set_window_mode(mode)
+        if not delivered:
+            return {"error": "Alfred desktop UI is not connected."}
+        return {"ok": True, "mode": mode}

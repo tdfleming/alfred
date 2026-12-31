@@ -17,8 +17,9 @@ use crate::windows::{
     capture_and_flush_orb_position, hide_windows_for_capture, restore_orb_position,
     restore_windows_after_capture,
     set_confirm_popover_visible as apply_confirm_popover_visible,
-    set_window_mode as apply_window_mode, toggle_orb_visibility, CaptureVisibilityState,
-    OrbPositionState, SavedPosition, HUD_LABEL, ORB_LABEL,
+    set_window_mode as apply_window_mode, set_window_mode_with_id, toggle_orb_visibility,
+    CaptureVisibilityState, OrbPositionState, SavedPosition, WindowModeDedupState, HUD_LABEL,
+    ORB_LABEL,
 };
 
 #[tauri::command]
@@ -27,8 +28,12 @@ fn get_sidecar_connection(sidecar: State<'_, Arc<SidecarState>>) -> SidecarConne
 }
 
 #[tauri::command]
-fn set_window_mode(app: AppHandle, mode: String) -> Result<(), String> {
-    apply_window_mode(&app, &mode)
+fn set_window_mode(
+    app: AppHandle,
+    mode: String,
+    request_id: Option<String>,
+) -> Result<(), String> {
+    set_window_mode_with_id(&app, &mode, request_id.as_deref())
 }
 
 #[tauri::command]
@@ -169,6 +174,7 @@ pub fn run() {
         .plugin(hotkeys::build_plugin())
         .manage(sidecar_state.clone())
         .manage(orb_pos_state)
+        .manage(WindowModeDedupState::default())
         .manage(CaptureVisibilityState::default())
         .manage(Arc::new(TelemetryCollector::new()))
         .invoke_handler(tauri::generate_handler![

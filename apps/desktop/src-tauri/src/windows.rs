@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -13,6 +14,45 @@ const CONFIRM_WIDTH: f64 = 320.0;
 const CONFIRM_HEIGHT: f64 = 160.0;
 const CONFIRM_GAP_PX: f64 = 12.0;
 const WINDOW_STATE_FILENAME: &str = "window_state.json";
+const MAX_MODE_DEDUP_IDS: usize = 32;
+
+#[derive(Default)]
+pub struct WindowModeDedupState {
+    seen: Mutex<VecDeque<String>>,
+}
+
+impl WindowModeDedupState {
+    /// Atomically claim a request_id; returns false if it was already handled.
+    pub fn claim(&self, request_id: &str) -> bool {
+        let mut guard = match self.seen.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.iter().any(|id| id == request_id) {
+            return false;
+        }
+        if guard.len() >= MAX_MODE_DEDUP_IDS {
+            guard.pop_front();
+        }
+        guard.push_back(request_id.to_string());
+        true
+    }
+}
+
+pub fn set_window_mode_with_id<R: Runtime>(
+    app: &AppHandle<R>,
+    mode: &str,
+    request_id: Option<&str>,
+) -> Result<(), String> {
+    if let Some(id) = request_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(dedup) = app.try_state::<WindowModeDedupState>() {
+            if !dedup.claim(id) {
+                return Ok(());
+            }
+        }
+    }
+    set_window_mode(app, mode)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedPosition {
@@ -736,5 +776,19 @@ mod tests {
         assert_eq!(reloaded.current(), Some(SavedPosition { x: 512, y: 256 }));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_window_mode_dedup_state_claims_once_and_evicts_old() {
+        let dedup = WindowModeDedupState::default();
+        assert!(dedup.claim("req-1"));
+        assert!(!dedup.claim("req-1"));
+        assert!(dedup.claim("req-2"));
+
+        // Fill past MAX_MODE_DEDUP_IDS so req-1 is evicted.
+        for i in 0..MAX_MODE_DEDUP_IDS {
+            assert!(dedup.claim(&format!("fill-{i}")));
+        }
+        assert!(dedup.claim("req-1"));
     }
 }

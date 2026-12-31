@@ -12,6 +12,8 @@ export interface HudHeaderProps {
   mcpConnectedCount?: number;
   mcpTotalCount?: number;
   onOpenMcp?: () => void;
+  runningJobsCount?: number;
+  onOpenJobs?: () => void;
 }
 
 const EFFORT_OPTIONS: { value: EffortMode; label: string }[] = [
@@ -53,6 +55,8 @@ export function HudHeader({
   mcpConnectedCount = 0,
   mcpTotalCount = 0,
   onOpenMcp,
+  runningJobsCount = 0,
+  onOpenJobs,
 }: HudHeaderProps) {
   const modelName = splash?.model || "Qwen4-35B-A3B";
   const isSplashOnline = Boolean(splash?.online);
@@ -95,6 +99,26 @@ export function HudHeader({
       </div>
 
       <div className="flex items-center gap-3">
+        {onOpenJobs && (
+          <button
+            type="button"
+            aria-label="Coding Jobs"
+            title="View coding agent jobs"
+            onClick={onOpenJobs}
+            className="flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-violet-500/60 hover:bg-slate-800 hover:text-white"
+          >
+            {runningJobsCount > 0 && (
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-400"
+              />
+            )}
+            <span>
+              {runningJobsCount > 0 ? `Jobs (${runningJobsCount})` : "Jobs"}
+            </span>
+          </button>
+        )}
+
         {onOpenMcp && (
           <button
             type="button"

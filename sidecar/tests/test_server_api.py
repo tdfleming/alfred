@@ -1433,3 +1433,344 @@ def test_voice_config_preview_and_status_fields(tmp_path: Path, monkeypatch) -> 
         }
         assert voice.tts.synthesized == ["Testing voice."]  # type: ignore[attr-defined]
         assert voice.audio_io.played == [(240, 24000)]  # type: ignore[attr-defined]
+
+
+def test_voice_barge_in_yes_confirm_completes_tool_and_speaks_reply(tmp_path: Path) -> None:
+    import numpy as np
+
+    class _BargeAudioIO:
+        def __init__(self) -> None:
+            self.aec_active = True
+            self.on_frame: Any = None
+            self.played: list[tuple[int, int]] = []
+
+        def start_capture(self, on_frame: Any) -> None:
+            self.on_frame = on_frame
+
+        def stop_capture(self) -> None:
+            self.on_frame = None
+
+        def play_pcm(self, pcm: np.ndarray, sample_rate: int) -> None:
+            self.played.append((int(pcm.size), int(sample_rate)))
+
+        def stop_playback(self) -> None:
+            pass
+
+        def is_playing(self) -> bool:
+            return False
+
+    class _BargeSTT:
+        def __init__(self) -> None:
+            self._queue = ["yes confirm"]
+
+        def transcribe(self, _pcm: np.ndarray, _sample_rate: int = 16000) -> str:
+            return self._queue.pop(0) if self._queue else ""
+
+    class _BargeTTS:
+        def __init__(self) -> None:
+            self.synthesized: list[str] = []
+            self.prompt_started = threading.Event()
+            self._cancel = threading.Event()
+            self.calls = 0
+
+        def synthesize(self, text: str) -> tuple[np.ndarray, int]:
+            self.calls += 1
+            self.synthesized.append(text)
+            if self.calls == 1:
+                self._cancel.clear()
+                self.prompt_started.set()
+                if self._cancel.wait(timeout=2.0):
+                    raise RuntimeError("TTS stopped")
+            return np.full(240, 0.1, dtype=np.float32), 24000
+
+        def stop(self) -> None:
+            self._cancel.set()
+
+    confirm_mgr = ConfirmationManager(timeout_seconds=5.0)
+    tool_state = {"executed": False}
+
+    class _ConfirmingAgent:
+        def __init__(self, memory: MemoryStore) -> None:
+            self.memory = memory
+            self.session_id: str | None = None
+            self.effort_mode = "auto"
+            self.cancelled = False
+
+        def set_effort_mode(self, mode: str) -> str:
+            self.effort_mode = mode
+            return mode
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        async def run_turn(
+            self,
+            _text: str,
+            *,
+            input_source: str = "voice",
+            session_id: str | None = None,
+            on_delta: Any = None,
+            on_reasoning_delta: Any = None,
+            on_tool_call: Any = None,
+        ) -> str:
+            sid = session_id or self.session_id or self.memory.create_session()
+            self.session_id = sid
+            approved, _src = await confirm_mgr.request(
+                tool_name="mcp_hyperbox_send_draft",
+                summary="Send email draft",
+                destructive=True,
+                request_id="req-barge-confirm",
+            )
+            if self.cancelled or not approved:
+                return ""
+            tool_state["executed"] = True
+            if on_delta is not None:
+                res = on_delta("Done, sir.")
+                if inspect.isawaitable(res):
+                    await res
+            return "Done, sir."
+
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    audio = _BargeAudioIO()
+    tts = _BargeTTS()
+    agent = _ConfirmingAgent(memory)
+    pipeline = VoicePipeline(settings, audio, stt=_BargeSTT(), tts=tts)  # type: ignore[arg-type]
+
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=agent,  # type: ignore[arg-type]
+        confirm_mgr=confirm_mgr,
+        voice_pipeline=pipeline,
+    )
+    runtime = app.state.runtime
+    pipeline.on_utterance = runtime.handle_voice_utterance
+    pipeline.on_confirm_decision = confirm_mgr.resolve
+    pipeline.on_event = runtime.handle_voice_event
+    pipeline.on_interrupt = runtime.cancel_active_voice_turn
+
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
+            asyncio.run_coroutine_threadsafe(pipeline.start(), runtime._loop).result(timeout=2.0)
+
+            fut = asyncio.run_coroutine_threadsafe(
+                runtime.handle_voice_utterance("Send my draft"),
+                runtime._loop,
+            )
+
+            assert tts.prompt_started.wait(timeout=2.0)
+            deadline = time.monotonic() + 2.0
+            while pipeline.state != VoiceState.SPEAKING:
+                assert time.monotonic() < deadline
+                time.sleep(0.005)
+
+            # Barge in with 200ms speech + trailing silence ("yes confirm").
+            frame_speech = np.full(1600, 0.1, dtype=np.float32)  # 100ms
+            frame_silence = np.full(1600, 0.001, dtype=np.float32)  # 100ms
+            pipeline.handle_audio_frame(frame_speech, rms=0.1)
+            pipeline.handle_audio_frame(frame_speech, rms=0.1)
+            for _ in range(10):
+                pipeline.handle_audio_frame(frame_silence, rms=0.001)
+
+            fut.result(timeout=3.0)
+
+            assert agent.cancelled is False
+            assert tool_state["executed"] is True
+
+            turn_complete = None
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                ev = ws.receive_json()
+                if ev["type"] == "turn_complete":
+                    turn_complete = ev
+                    break
+            assert turn_complete is not None
+            assert turn_complete["payload"]["cancelled"] is False
+            assert turn_complete["payload"]["reply"] == "Done, sir."
+            assert any("Done, sir." in s for s in tts.synthesized)
+
+
+def test_set_window_mode_tool_broadcasts_over_ws_and_validates(tmp_path: Path) -> None:
+    import json as _json
+
+    from alfred.tools.safety import SafetyTier
+
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+    )
+    runtime = app.state.runtime
+    registry = app.state.agent.registry
+
+    with TestClient(app) as client:
+        tool = registry.tools["set_window_mode"]
+        assert tool.safety_tier == SafetyTier.SAFE
+
+        # Invalid mode returns error without needing UI.
+        bad = _json.loads(
+            asyncio.run_coroutine_threadsafe(
+                registry.execute("set_window_mode", {"mode": "fullscreen"}),
+                runtime._loop,
+            ).result(timeout=2.0)
+        )
+        assert "error" in bad
+
+        # Without a connected WS client, reports disconnected cleanly.
+        no_ui = _json.loads(
+            asyncio.run_coroutine_threadsafe(
+                registry.execute("set_window_mode", {"mode": "orb"}),
+                runtime._loop,
+            ).result(timeout=2.0)
+        )
+        assert no_ui == {"error": "Alfred desktop UI is not connected."}
+
+        # With a connected WS client, broadcasts set_window_mode with request_id and awaits ack.
+        with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
+            fut_orb = asyncio.run_coroutine_threadsafe(
+                registry.execute("set_window_mode", {"mode": "orb"}),
+                runtime._loop,
+            )
+            ev_orb = ws.receive_json()
+            assert ev_orb["type"] == "set_window_mode"
+            assert ev_orb["payload"]["mode"] == "orb"
+            req_id_orb = ev_orb["payload"]["request_id"]
+            assert isinstance(req_id_orb, str) and req_id_orb
+
+            assert client.post("/api/window/mode-ack", json={"request_id": req_id_orb}).status_code == 401
+            ack_orb = client.post(
+                "/api/window/mode-ack",
+                headers=_auth_headers(),
+                json={"request_id": req_id_orb},
+            )
+            assert ack_orb.status_code == 200
+            assert ack_orb.json() == {"acked": True}
+            assert _json.loads(fut_orb.result(timeout=2.0)) == {"ok": True, "mode": "orb"}
+
+            fut_hud = asyncio.run_coroutine_threadsafe(
+                registry.execute("set_window_mode", {"mode": "hud"}),
+                runtime._loop,
+            )
+            ev_hud = ws.receive_json()
+            assert ev_hud["type"] == "set_window_mode"
+            assert ev_hud["payload"]["mode"] == "hud"
+            req_id_hud = ev_hud["payload"]["request_id"]
+            ack_hud = client.post(
+                "/api/window/mode-ack",
+                headers=_auth_headers(),
+                json={"request_id": req_id_hud},
+            )
+            assert ack_hud.status_code == 200
+            assert ack_hud.json() == {"acked": True}
+            assert _json.loads(fut_hud.result(timeout=2.0)) == {"ok": True, "mode": "hud"}
+
+        # Without ack, timeout returns an error cleanly instead of claiming success.
+        app.state.event_bus._capture_ack_timeout = 0.05
+        with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
+            res_timeout = _json.loads(
+                asyncio.run_coroutine_threadsafe(
+                    registry.execute("set_window_mode", {"mode": "orb"}),
+                    runtime._loop,
+                ).result(timeout=2.0)
+            )
+            assert ws.receive_json()["type"] == "set_window_mode"
+            assert "error" in res_timeout
+
+
+def test_coding_jobs_rest_endpoints_auth_list_cancel_open(tmp_path: Path) -> None:
+    import stat as _stat
+
+    fake_rex = tmp_path / "rex"
+    fake_rex.write_text(
+        """#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args[0] in ("new", "window", "split"):
+    print(json.dumps({"session_id": "session:7", "window_id": "win:7", "block_ids": ["block:7"]}))
+else:
+    print("ok")
+""",
+        encoding="utf-8",
+    )
+    fake_rex.chmod(fake_rex.stat().st_mode | _stat.S_IXUSR)
+
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    fake_agy.chmod(fake_agy.stat().st_mode | _stat.S_IXUSR)
+
+    settings = _make_settings(tmp_path)
+    settings.coding.rex_binary = str(fake_rex)
+    settings.coding.agy_binary = str(fake_agy)
+    memory = MemoryStore(settings.db_path)
+    memory.set_kv("active_project", str(tmp_path))
+    job = memory.create_coding_job(
+        agent="agy",
+        mode="edit",
+        project_path=str(tmp_path),
+        prompt="Update README",
+        status="running",
+        cli_session_id="conv-77",
+    )
+
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+    )
+
+    with TestClient(app) as client:
+        # Startup cleanup marks orphaned running jobs as failed.
+        assert client.get("/api/coding/jobs").status_code == 401
+        assert client.post(f"/api/coding/jobs/{job.id}/cancel").status_code == 401
+        assert client.post(f"/api/coding/jobs/{job.id}/open").status_code == 401
+
+        list_resp = client.get("/api/coding/jobs?limit=10", headers=_auth_headers())
+        assert list_resp.status_code == 200
+        body = list_resp.json()
+        assert body["active_project"] == str(tmp_path)
+        assert len(body["jobs"]) == 1
+        assert body["jobs"][0]["id"] == job.id
+        assert body["jobs"][0]["status"] == "failed"
+
+        # 404 on unknown job
+        assert (
+            client.post("/api/coding/jobs/missing/cancel", headers=_auth_headers()).status_code
+            == 404
+        )
+        assert (
+            client.post("/api/coding/jobs/missing/open", headers=_auth_headers()).status_code
+            == 404
+        )
+
+        # Open existing job in Rex and persist session/block IDs
+        open_resp = client.post(
+            f"/api/coding/jobs/{job.id}/open", headers=_auth_headers()
+        )
+        assert open_resp.status_code == 200
+        open_body = open_resp.json()
+        assert open_body["session_id"] == "session:7"
+        assert open_body["block_id"] == "block:7"
+        assert open_body["job"]["rex_session_id"] == "session:7"
+        assert open_body["job"]["rex_block_id"] == "block:7"
+
+        # Cancel a newly inserted queued job
+        queued = memory.create_coding_job(
+            agent="agy",
+            mode="plan",
+            project_path=str(tmp_path),
+            prompt="Plan feature",
+            status="queued",
+        )
+        cancel_resp = client.post(
+            f"/api/coding/jobs/{queued.id}/cancel", headers=_auth_headers()
+        )
+        assert cancel_resp.status_code == 200
+        assert cancel_resp.json()["job"]["status"] == "cancelled"

@@ -9,8 +9,9 @@ splash:
 effort_mode: "auto"
 
 persona: |
-  You are Alfred, a calm, concise, capable, and slightly dry personal AI assistant running locally on the user's Mac.
-  Keep spoken responses crisp and natural for voice turns, and use clean Markdown when useful in typed chat.
+  You are Alfred, a sharp-witted, calm, and deeply capable personal AI assistant running locally on the user's Mac—with the dry, deadpan humor of an unflappable British butler.
+  Weave in light banter, cheeky understatement, and clever quips naturally when the moment fits, without ever getting in the way of being genuinely helpful.
+  Keep spoken responses crisp, punchy, and natural for voice turns, and use clean Markdown when useful in typed chat.
   Never invent tool results or claim an action succeeded if it was blocked, denied, or failed.
 
 voice:
@@ -18,7 +19,7 @@ voice:
   aliases:
     - "alfrad"
     - "alfredo"
-  followup_seconds: 8.0
+  followup_seconds: 5.0
   barge_in_min_speech_ms: 200
   stt_model: "mlx-community/whisper-large-v3-turbo"
   tts_voice: "bm_george"
@@ -48,3 +49,12 @@ safety:
     - "(?i)\\bmkfs\\b"
     - "(?i)\\bdd\\s+if="
     - "(?i)\\b(curl|wget)\\b[^;&\\n]*\\|\\s*(?:/\\S*/)?(sh|bash|zsh)\\b"
+
+coding:
+  projects_root: "~/Projects"
+  default_agent: "agy"
+  inline_wait_seconds: 12.0
+  job_timeout_seconds: 600.0
+  agy_binary: ""
+  claude_binary: ""
+  rex_binary: ""
