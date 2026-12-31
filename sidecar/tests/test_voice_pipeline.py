@@ -381,6 +381,11 @@ async def test_enter_confirmation_barge_in_preserves_buffered_speech() -> None:
     stt = _FakeSTT(["yes confirm"])
     tts = _FakeTTS(fail_on_stop=True)
     decisions: list[tuple[str, bool, str]] = []
+    interrupt_calls = 0
+
+    def _on_interrupt() -> None:
+        nonlocal interrupt_calls
+        interrupt_calls += 1
 
     pipeline = VoicePipeline(
         settings,
@@ -388,6 +393,7 @@ async def test_enter_confirmation_barge_in_preserves_buffered_speech() -> None:
         stt=stt,
         tts=tts,
         on_confirm_decision=lambda req_id, ok, src: decisions.append((req_id, ok, src)),
+        on_interrupt=_on_interrupt,
     )
     await pipeline.start()
     try:
@@ -403,6 +409,8 @@ async def test_enter_confirmation_barge_in_preserves_buffered_speech() -> None:
         pipeline.handle_audio_frame(_make_frame(100, 0.1), rms=0.1)
         assert pipeline.state == VoiceState.AWAITING_CONFIRMATION
         assert pipeline._segmenter._in_speech is True
+        # Must NOT emit turn interrupt when barging in during a confirmation prompt.
+        assert interrupt_calls == 0
 
         # Let enter_confirmation unwind; it must NOT reset _segmenter and drop barge-in frames.
         await confirm_task

@@ -274,6 +274,8 @@ class _ServerRuntime:
             state = self._active_voice_turn
             if state is None or state["done"]:
                 return
+            if self._active_confirm_id is not None or state.get("confirm_active"):
+                return
             state["interrupted"] = True
             queue = state["queue"]
             loop = state["loop"]

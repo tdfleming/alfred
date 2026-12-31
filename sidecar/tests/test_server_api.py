@@ -1433,3 +1433,162 @@ def test_voice_config_preview_and_status_fields(tmp_path: Path, monkeypatch) -> 
         }
         assert voice.tts.synthesized == ["Testing voice."]  # type: ignore[attr-defined]
         assert voice.audio_io.played == [(240, 24000)]  # type: ignore[attr-defined]
+
+
+def test_voice_barge_in_yes_confirm_completes_tool_and_speaks_reply(tmp_path: Path) -> None:
+    import numpy as np
+
+    class _BargeAudioIO:
+        def __init__(self) -> None:
+            self.aec_active = True
+            self.on_frame: Any = None
+            self.played: list[tuple[int, int]] = []
+
+        def start_capture(self, on_frame: Any) -> None:
+            self.on_frame = on_frame
+
+        def stop_capture(self) -> None:
+            self.on_frame = None
+
+        def play_pcm(self, pcm: np.ndarray, sample_rate: int) -> None:
+            self.played.append((int(pcm.size), int(sample_rate)))
+
+        def stop_playback(self) -> None:
+            pass
+
+        def is_playing(self) -> bool:
+            return False
+
+    class _BargeSTT:
+        def __init__(self) -> None:
+            self._queue = ["yes confirm"]
+
+        def transcribe(self, _pcm: np.ndarray, _sample_rate: int = 16000) -> str:
+            return self._queue.pop(0) if self._queue else ""
+
+    class _BargeTTS:
+        def __init__(self) -> None:
+            self.synthesized: list[str] = []
+            self.prompt_started = threading.Event()
+            self._cancel = threading.Event()
+            self.calls = 0
+
+        def synthesize(self, text: str) -> tuple[np.ndarray, int]:
+            self.calls += 1
+            self.synthesized.append(text)
+            if self.calls == 1:
+                self._cancel.clear()
+                self.prompt_started.set()
+                if self._cancel.wait(timeout=2.0):
+                    raise RuntimeError("TTS stopped")
+            return np.full(240, 0.1, dtype=np.float32), 24000
+
+        def stop(self) -> None:
+            self._cancel.set()
+
+    confirm_mgr = ConfirmationManager(timeout_seconds=5.0)
+    tool_state = {"executed": False}
+
+    class _ConfirmingAgent:
+        def __init__(self, memory: MemoryStore) -> None:
+            self.memory = memory
+            self.session_id: str | None = None
+            self.effort_mode = "auto"
+            self.cancelled = False
+
+        def set_effort_mode(self, mode: str) -> str:
+            self.effort_mode = mode
+            return mode
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        async def run_turn(
+            self,
+            _text: str,
+            *,
+            input_source: str = "voice",
+            session_id: str | None = None,
+            on_delta: Any = None,
+            on_reasoning_delta: Any = None,
+            on_tool_call: Any = None,
+        ) -> str:
+            sid = session_id or self.session_id or self.memory.create_session()
+            self.session_id = sid
+            approved, _src = await confirm_mgr.request(
+                tool_name="mcp_hyperbox_send_draft",
+                summary="Send email draft",
+                destructive=True,
+                request_id="req-barge-confirm",
+            )
+            if self.cancelled or not approved:
+                return ""
+            tool_state["executed"] = True
+            if on_delta is not None:
+                res = on_delta("Done, sir.")
+                if inspect.isawaitable(res):
+                    await res
+            return "Done, sir."
+
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    audio = _BargeAudioIO()
+    tts = _BargeTTS()
+    agent = _ConfirmingAgent(memory)
+    pipeline = VoicePipeline(settings, audio, stt=_BargeSTT(), tts=tts)  # type: ignore[arg-type]
+
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=agent,  # type: ignore[arg-type]
+        confirm_mgr=confirm_mgr,
+        voice_pipeline=pipeline,
+    )
+    runtime = app.state.runtime
+    pipeline.on_utterance = runtime.handle_voice_utterance
+    pipeline.on_confirm_decision = confirm_mgr.resolve
+    pipeline.on_event = runtime.handle_voice_event
+    pipeline.on_interrupt = runtime.cancel_active_voice_turn
+
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
+            asyncio.run_coroutine_threadsafe(pipeline.start(), runtime._loop).result(timeout=2.0)
+
+            fut = asyncio.run_coroutine_threadsafe(
+                runtime.handle_voice_utterance("Send my draft"),
+                runtime._loop,
+            )
+
+            assert tts.prompt_started.wait(timeout=2.0)
+            deadline = time.monotonic() + 2.0
+            while pipeline.state != VoiceState.SPEAKING:
+                assert time.monotonic() < deadline
+                time.sleep(0.005)
+
+            # Barge in with 200ms speech + trailing silence ("yes confirm").
+            frame_speech = np.full(1600, 0.1, dtype=np.float32)  # 100ms
+            frame_silence = np.full(1600, 0.001, dtype=np.float32)  # 100ms
+            pipeline.handle_audio_frame(frame_speech, rms=0.1)
+            pipeline.handle_audio_frame(frame_speech, rms=0.1)
+            for _ in range(10):
+                pipeline.handle_audio_frame(frame_silence, rms=0.001)
+
+            fut.result(timeout=3.0)
+
+            assert agent.cancelled is False
+            assert tool_state["executed"] is True
+
+            turn_complete = None
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                ev = ws.receive_json()
+                if ev["type"] == "turn_complete":
+                    turn_complete = ev
+                    break
+            assert turn_complete is not None
+            assert turn_complete["payload"]["cancelled"] is False
+            assert turn_complete["payload"]["reply"] == "Done, sir."
+            assert any("Done, sir." in s for s in tts.synthesized)

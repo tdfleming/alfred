@@ -328,7 +328,8 @@ class VoicePipeline:
                 return False
         else:
             self._set_state(target, skip_if_current={VoiceState.STOPPED})
-        self._emit_interrupt()
+        if target != VoiceState.AWAITING_CONFIRMATION:
+            self._emit_interrupt()
         return True
 
     async def speak_stream(self, text_iter: AsyncIterator[str] | Iterable[str]) -> None:
