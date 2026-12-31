@@ -14,9 +14,11 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use crate::sidecar::{SidecarConnection, SidecarState, SidecarSupervisor, DEFAULT_HEALTH_TIMEOUT};
 use crate::telemetry::{TelemetryCollector, TelemetrySnapshot};
 use crate::windows::{
-    hide_windows_for_capture, restore_windows_after_capture,
+    capture_and_flush_orb_position, hide_windows_for_capture, restore_orb_position,
+    restore_windows_after_capture,
     set_confirm_popover_visible as apply_confirm_popover_visible,
-    set_window_mode as apply_window_mode, toggle_orb_visibility, CaptureVisibilityState, HUD_LABEL,
+    set_window_mode as apply_window_mode, toggle_orb_visibility, CaptureVisibilityState,
+    OrbPositionState, SavedPosition, HUD_LABEL, ORB_LABEL,
 };
 
 #[tauri::command]
@@ -161,9 +163,12 @@ pub fn run() {
         Err(err) => SidecarState::unavailable(&err),
     });
 
+    let orb_pos_state = Arc::new(OrbPositionState::from_default_path());
+
     let app = tauri::Builder::default()
         .plugin(hotkeys::build_plugin())
         .manage(sidecar_state.clone())
+        .manage(orb_pos_state)
         .manage(CaptureVisibilityState::default())
         .manage(Arc::new(TelemetryCollector::new()))
         .invoke_handler(tauri::generate_handler![
@@ -182,9 +187,21 @@ pub fn run() {
                     api.prevent_close();
                     let _ = apply_window_mode(window.app_handle(), "orb");
                 }
+            } else if window.label() == ORB_LABEL {
+                if let WindowEvent::Moved(pos) = event {
+                    if window.is_visible().unwrap_or(false) {
+                        let state = window.app_handle().state::<Arc<OrbPositionState>>().inner().clone();
+                        let gen = state.record_move(SavedPosition { x: pos.x, y: pos.y });
+                        thread::spawn(move || {
+                            thread::sleep(Duration::from_millis(250));
+                            state.flush_if_generation(gen);
+                        });
+                    }
+                }
             }
         })
         .setup(move |app| {
+            restore_orb_position(app.handle());
             setup_tray(app.handle())?;
             hotkeys::register_shortcuts(app.handle());
 
@@ -207,6 +224,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
+            capture_and_flush_orb_position(app_handle);
             app_handle.state::<Arc<SidecarState>>().shutdown();
         }
     });

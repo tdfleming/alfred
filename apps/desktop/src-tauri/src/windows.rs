@@ -1,6 +1,9 @@
-use std::sync::Mutex;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use tauri::{AppHandle, LogicalPosition, Manager, Runtime};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, LogicalPosition, Manager, PhysicalPosition, Runtime};
 
 pub const ORB_LABEL: &str = "orb";
 pub const CONFIRM_LABEL: &str = "confirm";
@@ -9,6 +12,297 @@ pub const HUD_LABEL: &str = "hud";
 const CONFIRM_WIDTH: f64 = 320.0;
 const CONFIRM_HEIGHT: f64 = 160.0;
 const CONFIRM_GAP_PX: f64 = 12.0;
+const WINDOW_STATE_FILENAME: &str = "window_state.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedPosition {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowStateFile {
+    pub orb: Option<SavedPosition>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub fn default_window_state_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let data_dir = match std::env::var("ALFRED_DATA_DIR") {
+        Ok(val) if !val.trim().is_empty() => {
+            let trimmed = val.trim();
+            if let Some(rest) = trimmed.strip_prefix("~/") {
+                home.as_ref().map(|h| h.join(rest))?
+            } else if trimmed == "~" {
+                home?
+            } else {
+                PathBuf::from(trimmed)
+            }
+        }
+        _ => home?.join(".alfred"),
+    };
+    Some(data_dir.join(WINDOW_STATE_FILENAME))
+}
+
+pub fn load_window_state(path: &Path) -> WindowStateFile {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return WindowStateFile::default();
+    };
+    serde_json::from_str::<WindowStateFile>(&raw).unwrap_or_default()
+}
+
+pub fn save_window_state(path: &Path, state: &WindowStateFile) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Invalid window state path: {}", path.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
+    let payload = serde_json::to_string_pretty(state)
+        .map_err(|e| format!("Failed to serialize window state: {e}"))?;
+    let tmp_path = parent.join(".window_state.tmp");
+    fs::write(&tmp_path, format!("{payload}\n"))
+        .map_err(|e| format!("Failed to write {}: {e}", tmp_path.display()))?;
+    fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("Failed to rename {} to {}: {e}", tmp_path.display(), path.display())
+    })
+}
+
+fn intersection_area(
+    ax: i64,
+    ay: i64,
+    aw: i64,
+    ah: i64,
+    bx: i64,
+    by: i64,
+    bw: i64,
+    bh: i64,
+) -> i64 {
+    let x_overlap = (ax + aw).min(bx + bw) - ax.max(bx);
+    let y_overlap = (ay + ah).min(by + bh) - ay.max(by);
+    if x_overlap > 0 && y_overlap > 0 {
+        x_overlap * y_overlap
+    } else {
+        0
+    }
+}
+
+pub fn clamp_position_to_monitors(
+    pos: SavedPosition,
+    orb_size: (i32, i32),
+    monitors: &[MonitorBounds],
+    primary: Option<MonitorBounds>,
+) -> SavedPosition {
+    if monitors.is_empty() {
+        return pos;
+    }
+
+    let w = orb_size.0.max(1);
+    let h = orb_size.1.max(1);
+    let center_x = pos.x as i64 + (w as i64) / 2;
+    let center_y = pos.y as i64 + (h as i64) / 2;
+
+    let target = monitors
+        .iter()
+        .copied()
+        .find(|m| {
+            center_x >= m.x as i64
+                && center_x < m.x as i64 + m.width as i64
+                && center_y >= m.y as i64
+                && center_y < m.y as i64 + m.height as i64
+        })
+        .or_else(|| {
+            monitors
+                .iter()
+                .copied()
+                .map(|m| {
+                    let area = intersection_area(
+                        pos.x as i64,
+                        pos.y as i64,
+                        w as i64,
+                        h as i64,
+                        m.x as i64,
+                        m.y as i64,
+                        m.width as i64,
+                        m.height as i64,
+                    );
+                    (area, m)
+                })
+                .filter(|(area, _)| *area > 0)
+                .max_by_key(|(area, _)| *area)
+                .map(|(_, m)| m)
+        })
+        .or(primary)
+        .unwrap_or(monitors[0]);
+
+    let max_x = (target.x + target.width - w).max(target.x);
+    let max_y = (target.y + target.height - h).max(target.y);
+    SavedPosition {
+        x: pos.x.clamp(target.x, max_x),
+        y: pos.y.clamp(target.y, max_y),
+    }
+}
+
+#[derive(Debug)]
+struct OrbPositionInner {
+    path: Option<PathBuf>,
+    pos: Option<SavedPosition>,
+    generation: u64,
+    dirty: bool,
+}
+
+pub struct OrbPositionState {
+    inner: Mutex<OrbPositionInner>,
+}
+
+impl OrbPositionState {
+    pub fn new(path: Option<PathBuf>) -> Self {
+        let initial_pos = path.as_deref().and_then(|p| load_window_state(p).orb);
+        Self {
+            inner: Mutex::new(OrbPositionInner {
+                path,
+                pos: initial_pos,
+                generation: 0,
+                dirty: false,
+            }),
+        }
+    }
+
+    pub fn from_default_path() -> Self {
+        Self::new(default_window_state_path())
+    }
+
+    pub fn current(&self) -> Option<SavedPosition> {
+        let guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.pos
+    }
+
+    pub fn record_move(&self, pos: SavedPosition) -> u64 {
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.generation = guard.generation.wrapping_add(1);
+        if guard.pos != Some(pos) {
+            guard.pos = Some(pos);
+            guard.dirty = true;
+        }
+        guard.generation
+    }
+
+    pub fn flush_if_generation(&self, gen: u64) {
+        let snapshot = {
+            let mut guard = match self.inner.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if !guard.dirty || guard.generation != gen {
+                return;
+            }
+            let Some(path) = guard.path.clone() else {
+                guard.dirty = false;
+                return;
+            };
+            guard.dirty = false;
+            (path, WindowStateFile { orb: guard.pos })
+        };
+        if let Err(err) = save_window_state(&snapshot.0, &snapshot.1) {
+            eprintln!("[alfred] Failed to persist orb position: {err}");
+        }
+    }
+
+    pub fn flush(&self) {
+        let snapshot = {
+            let mut guard = match self.inner.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if !guard.dirty {
+                return;
+            }
+            let Some(path) = guard.path.clone() else {
+                guard.dirty = false;
+                return;
+            };
+            guard.dirty = false;
+            (path, WindowStateFile { orb: guard.pos })
+        };
+        if let Err(err) = save_window_state(&snapshot.0, &snapshot.1) {
+            eprintln!("[alfred] Failed to persist orb position: {err}");
+        }
+    }
+}
+
+pub fn capture_and_flush_orb_position<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<Arc<OrbPositionState>>() else {
+        return;
+    };
+    if let Some(orb) = app.get_webview_window(ORB_LABEL) {
+        if orb.is_visible().unwrap_or(false) {
+            if let Ok(pos) = orb.outer_position() {
+                state.record_move(SavedPosition { x: pos.x, y: pos.y });
+            }
+        }
+    }
+    state.flush();
+}
+
+pub fn restore_orb_position<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<Arc<OrbPositionState>>() else {
+        return;
+    };
+    let Some(saved) = state.current() else {
+        return;
+    };
+    let Some(orb) = app.get_webview_window(ORB_LABEL) else {
+        return;
+    };
+
+    let orb_size = orb
+        .outer_size()
+        .map(|s| (s.width as i32, s.height as i32))
+        .unwrap_or((120, 120));
+
+    let monitors: Vec<MonitorBounds> = orb
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let p = m.position();
+            let s = m.size();
+            MonitorBounds {
+                x: p.x,
+                y: p.y,
+                width: s.width as i32,
+                height: s.height as i32,
+            }
+        })
+        .collect();
+
+    let primary = orb.primary_monitor().ok().flatten().map(|m| {
+        let p = m.position();
+        let s = m.size();
+        MonitorBounds {
+            x: p.x,
+            y: p.y,
+            width: s.width as i32,
+            height: s.height as i32,
+        }
+    });
+
+    let clamped = clamp_position_to_monitors(saved, orb_size, &monitors, primary);
+    let _ = orb.set_position(PhysicalPosition::new(clamped.x, clamped.y));
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -89,6 +383,7 @@ pub fn should_show_confirm_popover(requested: bool, hud_visible: bool, orb_visib
 pub fn set_window_mode<R: Runtime>(app: &AppHandle<R>, mode: &str) -> Result<(), String> {
     match mode {
         "hud" => {
+            capture_and_flush_orb_position(app);
             if let Some(orb) = app.get_webview_window(ORB_LABEL) {
                 let _ = orb.hide();
             }
@@ -107,6 +402,7 @@ pub fn set_window_mode<R: Runtime>(app: &AppHandle<R>, mode: &str) -> Result<(),
             if let Some(hud) = app.get_webview_window(HUD_LABEL) {
                 let _ = hud.hide();
             }
+            restore_orb_position(app);
             let orb = app
                 .get_webview_window(ORB_LABEL)
                 .ok_or_else(|| "Orb window not found".to_string())?;
@@ -125,12 +421,14 @@ pub fn toggle_orb_visibility<R: Runtime>(app: &AppHandle<R>) -> Result<bool, Str
         .ok_or_else(|| "Orb window not found".to_string())?;
     let visible = orb.is_visible().unwrap_or(false);
     if visible {
+        capture_and_flush_orb_position(app);
         orb.hide().map_err(|e| format!("Failed to hide Orb: {e}"))?;
         if let Some(confirm) = app.get_webview_window(CONFIRM_LABEL) {
             let _ = confirm.hide();
         }
         Ok(false)
     } else {
+        restore_orb_position(app);
         orb.show().map_err(|e| format!("Failed to show Orb: {e}"))?;
         Ok(true)
     }
@@ -244,6 +542,9 @@ pub fn restore_windows_after_capture<R: Runtime>(
             (HUD_LABEL, vis.hud),
         ] {
             if should_show {
+                if label == ORB_LABEL {
+                    restore_orb_position(app);
+                }
                 if let Some(window) = app.get_webview_window(label) {
                     let _ = window.show();
                 }
@@ -332,5 +633,108 @@ mod tests {
         assert!(!should_show_confirm_popover(true, false, false));
         assert!(!should_show_confirm_popover(false, false, true));
         assert!(!should_show_confirm_popover(false, true, false));
+    }
+
+    #[test]
+    fn test_window_state_roundtrip_and_corrupt_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "alfred_win_state_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("window_state.json");
+
+        assert_eq!(load_window_state(&path), WindowStateFile { orb: None });
+
+        let expected = WindowStateFile {
+            orb: Some(SavedPosition { x: 1840, y: 120 }),
+        };
+        save_window_state(&path, &expected).expect("save should succeed");
+        assert_eq!(load_window_state(&path), expected);
+
+        fs::write(&path, "{not valid json").expect("write corrupt");
+        assert_eq!(load_window_state(&path), WindowStateFile { orb: None });
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_clamp_position_to_monitors_preserves_valid_and_recovers_offscreen() {
+        let primary = MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 1440,
+            height: 900,
+        };
+        let secondary = MonitorBounds {
+            x: 1440,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let monitors = [primary, secondary];
+
+        // Valid positions on primary and secondary remain untouched.
+        assert_eq!(
+            clamp_position_to_monitors(SavedPosition { x: 200, y: 300 }, (120, 120), &monitors, Some(primary)),
+            SavedPosition { x: 200, y: 300 }
+        );
+        assert_eq!(
+            clamp_position_to_monitors(SavedPosition { x: 3100, y: 800 }, (120, 120), &monitors, Some(primary)),
+            SavedPosition { x: 3100, y: 800 }
+        );
+
+        // Slightly overhanging edge clamps inside its monitor.
+        assert_eq!(
+            clamp_position_to_monitors(SavedPosition { x: 3300, y: 1020 }, (120, 120), &monitors, Some(primary)),
+            SavedPosition { x: 3240, y: 960 }
+        );
+
+        // Disconnected monitor position clamps safely back onto primary.
+        assert_eq!(
+            clamp_position_to_monitors(SavedPosition { x: 4000, y: 200 }, (120, 120), &[primary], Some(primary)),
+            SavedPosition { x: 1320, y: 200 }
+        );
+    }
+
+    #[test]
+    fn test_orb_position_state_debounce_generation_and_flush() {
+        let dir = std::env::temp_dir().join(format!(
+            "alfred_orb_state_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("window_state.json");
+
+        let state = OrbPositionState::new(Some(path.clone()));
+        assert_eq!(state.current(), None);
+
+        let g1 = state.record_move(SavedPosition { x: 10, y: 20 });
+        let g2 = state.record_move(SavedPosition { x: 300, y: 400 });
+
+        // Stale generation must not flush.
+        state.flush_if_generation(g1);
+        assert!(!path.exists());
+
+        // Latest generation flushes exact position.
+        state.flush_if_generation(g2);
+        assert_eq!(
+            load_window_state(&path).orb,
+            Some(SavedPosition { x: 300, y: 400 })
+        );
+
+        // Immediate flush persists without waiting for generation match.
+        state.record_move(SavedPosition { x: 512, y: 256 });
+        state.flush();
+        assert_eq!(
+            load_window_state(&path).orb,
+            Some(SavedPosition { x: 512, y: 256 })
+        );
+
+        // Reloading picks up persisted value.
+        let reloaded = OrbPositionState::new(Some(path.clone()));
+        assert_eq!(reloaded.current(), Some(SavedPosition { x: 512, y: 256 }));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
