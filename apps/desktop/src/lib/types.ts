@@ -9,6 +9,8 @@ export type AlfredState =
 
 export type EffortMode = "auto" | "low" | "high" | "xhigh";
 
+export type PermissionKind = "microphone" | "accessibility" | "screen_recording";
+
 export interface SidecarConnection {
   base_url: string;
   ws_url: string;

@@ -94,6 +94,7 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     triggerListen: vi.fn().mockResolvedValue(undefined),
     emergencyStop: vi.fn().mockResolvedValue(undefined),
     refreshStatus: vi.fn().mockResolvedValue(undefined),
+    requestPermission: vi.fn().mockResolvedValue(undefined),
     refreshMemory: vi.fn().mockResolvedValue(undefined),
     deleteMemory: vi.fn().mockResolvedValue(undefined),
     refreshLogs: vi.fn().mockResolvedValue(undefined),
@@ -185,10 +186,12 @@ describe("HudWindow", () => {
   it("polls get_system_telemetry every 2s, shows TCC pills with System Settings guidance on missing permissions, and wires Voice/Stop", async () => {
     const toggleVoice = vi.fn().mockResolvedValue(undefined);
     const emergencyStop = vi.fn().mockResolvedValue(undefined);
+    const requestPermission = vi.fn().mockResolvedValue(undefined);
     useAlfredMock.mockReturnValue(
       makeAlfredState({
         toggleVoice,
         emergencyStop,
+        requestPermission,
         permissions: {
           microphone: true,
           accessibility: false,
@@ -196,6 +199,7 @@ describe("HudWindow", () => {
           all_granted: false,
           instructions: [
             "Enable Accessibility for Alfred in System Settings → Privacy & Security → Accessibility.",
+            "Enable Screen Recording for Alfred in System Settings → Privacy & Security → Screen Recording.",
           ],
         },
       }),
@@ -227,13 +231,19 @@ describe("HudWindow", () => {
     expect(screen.getByText("37%")).toBeInTheDocument();
     expect(screen.queryByText("92%")).not.toBeInTheDocument();
 
-    // TCC pills & System Settings guidance
+    // TCC pills & System Settings guidance (clickable!)
     expect(screen.getByText("Mic")).toBeInTheDocument();
     expect(screen.getByText("Access.")).toBeInTheDocument();
     expect(screen.getByText("Screen")).toBeInTheDocument();
     expect(
+      screen.getByText(/Enable Screen Recording for Alfred/),
+    ).toBeInTheDocument();
+    expect(
       screen.getAllByText(/System Settings → Privacy & Security/).length,
     ).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Access\./i }));
+    expect(requestPermission).toHaveBeenCalledWith("accessibility");
 
     // Controls: Voice toggle, Opt+Space hint, Stop ⌃⌥Q
     expect(screen.getByText(/Opt\+Space: Listen/)).toBeInTheDocument();

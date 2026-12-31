@@ -1,4 +1,8 @@
-import type { PermissionsStatus, TelemetrySnapshot } from "../lib/types";
+import type {
+  PermissionKind,
+  PermissionsStatus,
+  TelemetrySnapshot,
+} from "../lib/types";
 
 export interface TelemetryRailProps {
   telemetry: TelemetrySnapshot | null;
@@ -8,6 +12,7 @@ export interface TelemetryRailProps {
   onToggleVoice: () => void | Promise<void>;
   onTriggerListen: () => void | Promise<void>;
   onEmergencyStop: () => void | Promise<void>;
+  onRequestPermission?: (permission: PermissionKind) => void | Promise<void>;
 }
 
 function formatGb(value: number): string {
@@ -42,6 +47,7 @@ export function TelemetryRail({
   onToggleVoice,
   onTriggerListen,
   onEmergencyStop,
+  onRequestPermission,
 }: TelemetryRailProps) {
   const cpuPct = telemetry ? Math.round(telemetry.cpu_percent) : null;
   const ramPct =
@@ -53,10 +59,30 @@ export function TelemetryRail({
       ? Math.round(telemetry.battery_percent)
       : null;
 
-  const tccItems = [
-    { label: "Mic", granted: permissions?.microphone ?? false },
-    { label: "Access.", granted: permissions?.accessibility ?? false },
-    { label: "Screen", granted: permissions?.screen_recording ?? false },
+  const tccItems: {
+    kind: PermissionKind;
+    label: string;
+    fullName: string;
+    granted: boolean;
+  }[] = [
+    {
+      kind: "microphone",
+      label: "Mic",
+      fullName: "Microphone",
+      granted: permissions?.microphone ?? false,
+    },
+    {
+      kind: "accessibility",
+      label: "Access.",
+      fullName: "Accessibility",
+      granted: permissions?.accessibility ?? false,
+    },
+    {
+      kind: "screen_recording",
+      label: "Screen",
+      fullName: "Screen Recording",
+      granted: permissions?.screen_recording ?? false,
+    },
   ];
 
   const missingLabels = permissions ? missingPermissionLabels(permissions) : [];
@@ -129,9 +155,17 @@ export function TelemetryRail({
           </h2>
           <div className="mt-2 space-y-1.5 text-xs">
             {tccItems.map((item) => (
-              <div
-                key={item.label}
-                className="flex items-center justify-between rounded-lg border border-slate-800/80 bg-slate-900/60 px-2.5 py-1.5"
+              <button
+                key={item.kind}
+                type="button"
+                disabled={!connected || !onRequestPermission}
+                onClick={() => void onRequestPermission?.(item.kind)}
+                title={
+                  item.granted
+                    ? `Open ${item.fullName} settings`
+                    : `Click to grant ${item.fullName} in System Settings`
+                }
+                className="flex w-full items-center justify-between rounded-lg border border-slate-800/80 bg-slate-900/60 px-2.5 py-1.5 text-left transition hover:border-slate-600 hover:bg-slate-800/70 disabled:cursor-default disabled:hover:border-slate-800/80 disabled:hover:bg-slate-900/60"
               >
                 <span className="text-slate-200">{item.label}</span>
                 {permissions === null ? (
@@ -151,7 +185,7 @@ export function TelemetryRail({
                     [✕]
                   </span>
                 )}
-              </div>
+              </button>
             ))}
           </div>
 
@@ -164,11 +198,13 @@ export function TelemetryRail({
                 Missing: {missingLabels.join(", ")}
               </p>
               <p className="mt-1 text-rose-200/90">
-                Open System Settings → Privacy &amp; Security to grant access for Alfred.
+                Click a red pill above to open System Settings → Privacy &amp; Security for Alfred.
               </p>
-              {permissions.instructions.length > 0 && (
-                <p className="mt-1 text-rose-300/80">{permissions.instructions[0]}</p>
-              )}
+              {permissions.instructions.map((instruction, idx) => (
+                <p key={idx} className="mt-1 text-rose-300/80">
+                  {instruction}
+                </p>
+              ))}
             </div>
           )}
         </section>

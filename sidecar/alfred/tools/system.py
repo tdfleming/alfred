@@ -91,6 +91,57 @@ def check_macos_permissions() -> PermissionStatus:
     )
 
 
+_PERMISSION_SETTINGS_URLS: dict[str, str] = {
+    "microphone": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+    "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    "screen_recording": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+}
+
+
+def request_macos_permission(permission: str) -> PermissionStatus:
+    """Trigger the native macOS permission prompt (if supported) and open System Settings."""
+    import subprocess
+
+    if permission not in _PERMISSION_SETTINGS_URLS:
+        raise ValueError(f"Unknown permission: {permission!r}")
+
+    if permission == "accessibility":
+        try:
+            import ApplicationServices
+
+            ApplicationServices.AXIsProcessTrustedWithOptions(
+                {ApplicationServices.kAXTrustedCheckOptionPrompt: True}
+            )
+        except Exception:
+            pass
+    elif permission == "screen_recording":
+        try:
+            import Quartz
+
+            Quartz.CGRequestScreenCaptureAccess()
+        except Exception:
+            pass
+    elif permission == "microphone":
+        try:
+            import AVFoundation
+
+            AVFoundation.AVCaptureDevice.requestAccessForMediaType_completionHandler_(
+                AVFoundation.AVMediaTypeAudio, None
+            )
+        except Exception:
+            pass
+
+    url = _PERMISSION_SETTINGS_URLS[permission]
+    with contextlib.suppress(Exception):
+        subprocess.Popen(
+            ["/usr/bin/open", url],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    return check_macos_permissions()
+
+
 async def _run_exec(cmd: list[str], timeout: float = _EXEC_TIMEOUT_SECONDS) -> tuple[int, str, str]:
     """Execute a command without a shell, terminating it on timeout or cancellation."""
     proc = await asyncio.create_subprocess_exec(

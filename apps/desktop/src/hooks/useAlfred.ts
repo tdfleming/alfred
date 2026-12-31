@@ -9,6 +9,7 @@ import type {
   ConfirmRequest,
   EffortMode,
   MemoryFact,
+  PermissionKind,
   PermissionsStatus,
   SidecarConnection,
   SplashStatus,
@@ -66,6 +67,7 @@ export interface UseAlfredResult {
   triggerListen: () => Promise<void>;
   emergencyStop: () => Promise<void>;
   refreshStatus: () => Promise<void>;
+  requestPermission: (permission: PermissionKind) => Promise<void>;
   refreshMemory: () => Promise<void>;
   deleteMemory: (factId: number) => Promise<void>;
   refreshLogs: (limit?: number) => Promise<void>;
@@ -513,6 +515,19 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     }
   }, []);
 
+  const requestPermission = useCallback(async (permission: PermissionKind) => {
+    const client = clientRef.current;
+    if (!client || !client.hasValidToken) {
+      return;
+    }
+    try {
+      const res = await client.requestPermission(permission);
+      setPermissions(res.permissions);
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
   const refreshMemory = useCallback(async () => {
     const client = clientRef.current;
     if (!client || !client.hasValidToken) {
@@ -581,6 +596,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     triggerListen,
     emergencyStop,
     refreshStatus,
+    requestPermission,
     refreshMemory,
     deleteMemory,
     refreshLogs,

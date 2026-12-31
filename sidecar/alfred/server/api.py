@@ -21,7 +21,7 @@ from alfred.cli import build_tool_registry
 from alfred.config import Settings
 from alfred.server.ws import EventBus
 from alfred.tools.safety import ConfirmRequest, ConfirmationManager
-from alfred.tools.system import check_macos_permissions
+from alfred.tools.system import check_macos_permissions, request_macos_permission
 from alfred.voice.pipeline import VoicePipeline, VoiceState
 
 logger = logging.getLogger(__name__)
@@ -52,6 +52,12 @@ class VoiceToggleBody(BaseModel):
     """Request body for POST /api/voice/toggle."""
 
     enabled: bool
+
+
+class PermissionRequestBody(BaseModel):
+    """Request body for POST /api/permissions/request."""
+
+    permission: Literal["microphone", "accessibility", "screen_recording"]
 
 
 def _verify_token(candidate: str | None, expected: str) -> bool:
@@ -781,6 +787,11 @@ def create_app(
     async def post_capture_ack() -> dict[str, bool]:
         acked = bus.ack_capture()
         return {"acked": acked}
+
+    @app.post("/api/permissions/request", dependencies=[Depends(require_auth)])
+    async def post_request_permission(body: PermissionRequestBody) -> dict[str, Any]:
+        status = await asyncio.to_thread(request_macos_permission, body.permission)
+        return {"permissions": status.to_dict()}
 
     @app.get("/api/memory", dependencies=[Depends(require_auth)])
     async def get_memory() -> dict[str, list[dict[str, Any]]]:

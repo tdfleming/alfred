@@ -179,8 +179,9 @@ describe("AlfredClient", () => {
     await client.getMemory();
     await client.deleteMemory(42);
     await client.getLogs(50);
+    await client.requestPermission("accessibility");
 
-    expect(fetchMock).toHaveBeenCalledTimes(9);
+    expect(fetchMock).toHaveBeenCalledTimes(10);
     for (const [, init] of fetchMock.mock.calls) {
       const headers = new Headers(init?.headers);
       expect(headers.get("Authorization")).toBe("Bearer bearer-xyz");
@@ -196,6 +197,8 @@ describe("AlfredClient", () => {
     expect(fetchMock.mock.calls[7][0]).toBe("http://127.0.0.1:51000/api/memory/42");
     expect(fetchMock.mock.calls[7][1]?.method).toBe("DELETE");
     expect(fetchMock.mock.calls[8][0]).toBe("http://127.0.0.1:51000/api/logs?limit=50");
+    expect(fetchMock.mock.calls[9][0]).toBe("http://127.0.0.1:51000/api/permissions/request");
+    expect(fetchMock.mock.calls[9][1]?.method).toBe("POST");
   });
 
   it("refuses REST and WS calls when token is empty", async () => {

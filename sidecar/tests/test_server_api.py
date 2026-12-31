@@ -1010,3 +1010,49 @@ def test_uvicorn_token_redaction_filter_masks_ws_query_token() -> None:
     rendered = record.getMessage()
     assert "secret123" not in rendered
     assert "/ws?token=[REDACTED]" in rendered
+
+
+def test_request_permission_endpoint_validates_auth_and_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alfred.tools.system import PermissionStatus
+
+    called: list[str] = []
+
+    def _fake_request(permission: str) -> PermissionStatus:
+        called.append(permission)
+        return PermissionStatus(
+            microphone=True,
+            accessibility=(permission == "accessibility"),
+            screen_recording=False,
+        )
+
+    monkeypatch.setattr("alfred.server.api.request_macos_permission", _fake_request)
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+    )
+    with TestClient(app) as client:
+        assert (
+            client.post("/api/permissions/request", json={"permission": "accessibility"}).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/api/permissions/request",
+                headers=_auth_headers(),
+                json={"permission": "bogus"},
+            ).status_code
+            == 422
+        )
+        resp = client.post(
+            "/api/permissions/request",
+            headers=_auth_headers(),
+            json={"permission": "accessibility"},
+        )
+        assert resp.status_code == 200
+        assert called == ["accessibility"]
+        assert resp.json()["permissions"]["accessibility"] is True

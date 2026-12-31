@@ -46,6 +46,8 @@ export function HudWindow() {
     toggleVoice,
     triggerListen,
     emergencyStop,
+    refreshStatus,
+    requestPermission,
     refreshMemory,
     deleteMemory,
     refreshLogs,
@@ -169,6 +171,18 @@ export function HudWindow() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [collapseToOrb]);
 
+  // Refresh permission and server status automatically when returning from System Settings.
+  useEffect(() => {
+    if (!connected) {
+      return;
+    }
+    const handleFocus = () => {
+      void refreshStatus();
+    };
+    window.addEventListener("focus", handleFocus);
+    return () => window.removeEventListener("focus", handleFocus);
+  }, [connected, refreshStatus]);
+
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
       <div
@@ -195,6 +209,7 @@ export function HudWindow() {
             onToggleVoice={() => toggleVoice()}
             onTriggerListen={triggerListen}
             onEmergencyStop={emergencyStop}
+            onRequestPermission={requestPermission}
           />
 
           <ChatPanel

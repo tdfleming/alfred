@@ -4,6 +4,8 @@ import type {
   ChatResponse,
   EffortMode,
   MemoryFact,
+  PermissionKind,
+  PermissionsStatus,
   SidecarConnection,
   StatusResponse,
   WsEvent,
@@ -130,6 +132,15 @@ export class AlfredClient {
 
   ackCapture(): Promise<{ acked: boolean }> {
     return this.request("/api/window/capture-ack", { method: "POST" });
+  }
+
+  requestPermission(
+    permission: PermissionKind,
+  ): Promise<{ permissions: PermissionsStatus }> {
+    return this.request("/api/permissions/request", {
+      method: "POST",
+      body: JSON.stringify({ permission }),
+    });
   }
 
   getMemory(): Promise<{ memories: MemoryFact[] }> {
