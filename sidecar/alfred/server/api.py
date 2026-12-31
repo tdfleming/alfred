@@ -21,6 +21,7 @@ from alfred.brain.client import SplashClient, ToolCallRequest
 from alfred.brain.memory import CodingJobRecord, MemoryStore
 from alfred.cli import build_tool_registry
 from alfred.config import Settings
+from alfred.server.approval_routes import register_approval_routes
 from alfred.server.settings_routes import SettingsService, register_settings_routes
 from alfred.server.ws import EventBus
 from alfred.tools.coding import CodingJobManager
@@ -32,7 +33,12 @@ from alfred.tools.mcp import (
     validate_server_name,
 )
 from alfred.tools.rex import RexClient, RexError
-from alfred.tools.safety import ConfirmRequest, ConfirmationManager, SafetyGuard
+from alfred.tools.safety import (
+    ConfirmRequest,
+    ConfirmationManager,
+    SafetyGuard,
+    UnknownConfirmOption,
+)
 from alfred.tools.system import (
     PermissionStatus,
     check_macos_permissions,
@@ -58,6 +64,7 @@ class ConfirmBody(BaseModel):
 
     request_id: str = Field(..., min_length=1)
     approved: bool
+    option_id: str | None = None
 
 
 class EffortBody(BaseModel):
@@ -933,7 +940,12 @@ def create_app(
 
     @app.post("/api/confirm", dependencies=[Depends(require_auth)])
     async def post_confirm(body: ConfirmBody) -> dict[str, Any]:
-        resolved = resolved_confirm.resolve(body.request_id, body.approved, "ui_click")
+        try:
+            resolved = resolved_confirm.resolve(
+                body.request_id, body.approved, "ui_click", body.option_id
+            )
+        except UnknownConfirmOption as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {
             "request_id": body.request_id,
             "approved": body.approved,
@@ -951,6 +963,7 @@ def create_app(
         return {"effort_mode": resolved_agent.effort_mode}
 
     register_settings_routes(app, settings_service, require_auth)
+    register_approval_routes(app, registry, require_auth)
 
     @app.post("/api/voice/toggle", dependencies=[Depends(require_auth)])
     async def post_voice_toggle(body: VoiceToggleBody) -> dict[str, Any]:

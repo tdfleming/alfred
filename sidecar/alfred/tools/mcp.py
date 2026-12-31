@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from alfred.tools.approvals import ApprovalScope
 from alfred.tools.registry import Tool, ToolRegistry
 from alfred.tools.safety import SafetyGuard, SafetyTier
 
@@ -59,6 +60,13 @@ _WRITE_NAME_RE = re.compile(
     r"set|move|archive|mark|flag|star|label|unlabel|add|put|post|patch|snooze|"
     r"unsubscribe|mute|block)(?:$|_|-)",
     re.IGNORECASE,
+)
+# Approval for one of these can't be saved: it reaches other people, spends money, or runs
+# whatever its arguments say.
+_ALWAYS_ASK_NAME_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:send|reply|forward|compose|post|publish|share|invite|respond|submit|"
+    r"pay|purchase|buy|checkout|transfer|"
+    r"run|call|exec|execute|eval|invoke|batch)(?:$|[^a-z0-9])"
 )
 _READ_NAME_RE = re.compile(
     r"(?:^|_|-)(?:get|list|read|search|find|fetch|count|show|view|check|status|"
@@ -224,6 +232,22 @@ def classify_mcp_tool(
     if _READ_NAME_RE.search(normalized_name) is not None:
         return SafetyTier.SAFE, False
     return SafetyTier.CONFIRM, False
+
+
+def mcp_approval_scope(
+    server_name: str, cfg: MCPServerConfig, tool_spec: dict[str, Any], *, destructive: bool
+) -> ApprovalScope | None:
+    """Cover one tool on one server until either is changed, or None if it must always ask."""
+    tool_name = str(tool_spec.get("name", "")).strip()
+    if destructive or _ALWAYS_ASK_NAME_RE.search(_camel_to_snake(tool_name)):
+        return None
+    definition = json.dumps([cfg.command, cfg.args, tool_spec], sort_keys=True, default=str)
+    return ApprovalScope(
+        "mcp_tool",
+        json.dumps([server_name, tool_name]),
+        f"use {tool_name} from {server_name}",
+        tool_hash=hashlib.sha256(definition.encode()).hexdigest(),
+    )
 
 
 def normalize_mcp_parameters(input_schema: Any) -> dict[str, Any]:
@@ -690,6 +714,7 @@ class MCPManager:
             description = str(spec.get("description") or f"MCP tool {raw_tool_name} from {server_name}").strip()
             parameters = normalize_mcp_parameters(spec.get("inputSchema"))
             tier, destructive = classify_mcp_tool(spec, cfg.safety)
+            scope = mcp_approval_scope(server_name, cfg, spec, destructive=destructive)
 
             def _make_handler(c: StdioMCPClient, t_name: str) -> Any:
                 async def _handler(args: dict[str, Any]) -> str:
@@ -714,6 +739,7 @@ class MCPManager:
                         destructive=destructive,
                         handler=_make_handler(client, raw_tool_name),
                         summary_builder=_make_summary(server_name, raw_tool_name),
+                        approval_scope=lambda _args, scope=scope: scope,
                     )
                 )
             registered_names.append(registered_name)

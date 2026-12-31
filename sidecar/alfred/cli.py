@@ -16,6 +16,7 @@ from alfred.brain.agent import VALID_EFFORT_MODES, Agent
 from alfred.brain.client import SplashClient, ToolCallRequest
 from alfred.brain.memory import MemoryStore
 from alfred.config import Settings, load_settings
+from alfred.tools.approvals import ApprovalStore
 from alfred.tools.coding import CodingJobManager, CodingToolProvider
 from alfred.tools.eyes import EyesToolProvider, WindowVisibilityHook
 from alfred.tools.files import FilesToolProvider
@@ -58,7 +59,7 @@ def build_tool_registry(
     resolved_coding = coding_manager or CodingJobManager(
         settings, memory, guard, resolved_rex
     )
-    registry = ToolRegistry(guard, mgr, audit)
+    registry = ToolRegistry(guard, mgr, audit, ApprovalStore(settings.db_path))
     registry.register_provider(SystemToolProvider(window_mode_hook=visibility_hook))
     registry.register_provider(InputToolProvider(guard))
     registry.register_provider(

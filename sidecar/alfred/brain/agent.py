@@ -134,6 +134,7 @@ async def _emit(callback: Callable[[Any], Any] | None, value: Any) -> None:
 @dataclass
 class _TurnState:
     cancel_event: asyncio.Event
+    session_id: str | None = None
     active_tool_task: asyncio.Task[str] | None = None
 
 
@@ -314,6 +315,7 @@ class Agent:
                 if sid is None:
                     sid = self.memory.create_session()
                 self.session_id = sid
+                turn.session_id = sid
 
                 history = self.memory.get_messages(sid, limit=30, include_tool_records=True)
                 self.memory.append_message(sid, "user", user_text)
@@ -330,7 +332,7 @@ class Agent:
                         arguments_json=json.dumps({"mode": direct_mode}),
                     )
                     await _emit(on_tool_call, tc)
-                    raw_output = await self._execute_tool_call(tc)
+                    raw_output = await self._execute_tool_call(tc, sid)
                     try:
                         parsed = json.loads(raw_output)
                     except json.JSONDecodeError:
@@ -519,7 +521,7 @@ class Agent:
             if turn.cancel_event.is_set():
                 return
             await _emit(io.on_tool_call, tc)
-            tool_task = asyncio.create_task(self._execute_tool_call(tc))
+            tool_task = asyncio.create_task(self._execute_tool_call(tc, turn.session_id))
             turn.active_tool_task = tool_task
             try:
                 output = await tool_task
@@ -558,7 +560,7 @@ class Agent:
             "result": _shorten(result, _RECORD_RESULT_CHARS),
         }
 
-    async def _execute_tool_call(self, tc: ToolCallRequest) -> str:
+    async def _execute_tool_call(self, tc: ToolCallRequest, session_id: str | None) -> str:
         """Execute a tool call through the attached registry if available."""
         if self.registry is None:
             return json.dumps({"error": "No tool registry configured"})
@@ -569,7 +571,7 @@ class Agent:
         except json.JSONDecodeError as exc:
             return json.dumps({"error": f"Invalid tool arguments JSON: {exc}"})
 
-        result = self.registry.execute(tc.name, args)
+        result = self.registry.execute(tc.name, args, session_id=session_id)
         if inspect.isawaitable(result):
             result = await result
         if isinstance(result, str):

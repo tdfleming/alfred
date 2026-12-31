@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import quote_plus, urlparse
 
+from alfred.tools.approvals import ApprovalScope
 from alfred.tools.registry import Tool
 from alfred.tools.safety import SafetyTier
 
@@ -182,6 +183,13 @@ def _validate_app_name(raw: Any) -> tuple[str | None, str]:
     return name, ""
 
 
+def _close_app_scope(args: dict[str, Any]) -> ApprovalScope | None:
+    app_name, _err = _validate_app_name(args.get("app_name"))
+    if app_name is None:
+        return None
+    return ApprovalScope("app", app_name.casefold(), f"quit {app_name}")
+
+
 def _validate_http_url(raw: Any) -> tuple[str | None, str]:
     if not isinstance(raw, str):
         return None, "url must be a string."
@@ -261,6 +269,7 @@ class SystemToolProvider:
                 },
                 safety_tier=SafetyTier.CONFIRM,
                 handler=self._close_app,
+                approval_scope=_close_app_scope,
                 summary_builder=lambda args: f"Quit application '{args.get('app_name', '')}'",
             ),
             Tool(

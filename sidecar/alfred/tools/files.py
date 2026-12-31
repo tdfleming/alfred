@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import re
 import signal
@@ -11,12 +12,15 @@ from pathlib import Path
 from typing import Any
 
 from alfred.config import Settings
+from alfred.tools.approvals import ApprovalScope, display_path, folder_scope
 from alfred.tools.registry import Tool
 from alfred.tools.safety import SafetyGuard, SafetyTier
 
 DEFAULT_SHELL_TIMEOUT_SECONDS = 30.0
 MAX_READ_BYTES = 200_000
 MAX_SHELL_OUTPUT_CHARS = 50_000
+# A longer command is hard to read in full before approving it for good.
+_MAX_SAVED_COMMAND_CHARS = 300
 
 _NOTE_SAFE_CHARS_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -118,6 +122,7 @@ class FilesToolProvider:
                 },
                 safety_tier=SafetyTier.CONFIRM,
                 handler=self._write_note,
+                approval_scope=self._note_scope,
                 pre_check=self._pre_check_note,
                 summary_builder=lambda args: (
                     f"{'Append to' if args.get('append') else 'Write'} note "
@@ -157,6 +162,7 @@ class FilesToolProvider:
                 },
                 safety_tier=SafetyTier.CONFIRM,
                 handler=self._write_file,
+                approval_scope=lambda args: folder_scope(str(args["path"])),
                 pre_check=self._pre_check_path,
                 summary_builder=lambda args: (
                     f"{'Append to' if args.get('append') else 'Write'} file "
@@ -201,12 +207,31 @@ class FilesToolProvider:
                 safety_tier=SafetyTier.CONFIRM,
                 destructive=True,
                 handler=self._run_shell,
+                approval_scope=self._shell_scope,
                 pre_check=self._pre_check_shell,
                 summary_builder=lambda args: (
                     f"Run shell command: {str(args.get('command', ''))[:120]}"
                 ),
             ),
         ]
+
+    def _note_scope(self, _args: dict[str, Any]) -> ApprovalScope:
+        folder = self.settings.notes_dir.expanduser().resolve(strict=False)
+        return ApprovalScope("notes", str(folder), f"write notes in {display_path(folder)}")
+
+    def _shell_scope(self, args: dict[str, Any]) -> ApprovalScope | None:
+        """Cover only this exact command in this folder; a prefix would allow `cmd; other`."""
+        command = str(args["command"])
+        if len(command) > _MAX_SAVED_COMMAND_CHARS or not command.isprintable():
+            return None
+        if self.safety_guard.redact_text(command) != command:
+            return None
+        cwd = Path(str(args.get("cwd") or Path.cwd())).expanduser().resolve(strict=False)
+        return ApprovalScope(
+            "command",
+            json.dumps([command, str(cwd)]),
+            f"run exactly `{command}` in {display_path(cwd)}",
+        )
 
     def _pre_check_note(self, args: dict[str, Any]) -> str | None:
         _path, reason = _resolve_note_path(
