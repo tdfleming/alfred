@@ -1,0 +1,97 @@
+# Alfred — Local macOS Assistant
+
+Alfred is a 100% local, privacy-preserving macOS (Apple Silicon) desktop assistant powered by a local multimodal LLM served via Splash (`http://127.0.0.1:8001/v1`), on-device speech (`mlx-whisper` + `kokoro-onnx` / macOS `say` + `VoiceProcessingIO` AEC), safety-gated macOS control, multi-monitor Retina vision, and a Tauri v2 (Rust + React/TypeScript) Floating Orb & HUD.
+
+## Prerequisites
+
+- **macOS on Apple Silicon**
+- **Splash** running locally at `http://127.0.0.1:8001/v1` with `Qwen4-35B-A3B` and **vision enabled**
+- **Toolchains:** `uv` (Python 3.12), `pnpm`, and `cargo` / Rust (`rustc`)
+
+Verify Splash is reachable and reports vision support:
+
+```bash
+curl -s http://127.0.0.1:8001/v1/models
+```
+
+Configuration lives in [`config/settings.yaml`](config/settings.yaml) (persona, Splash URL/model profiles, wake word, effort defaults, and safety denylists/blocklists). Persistent memory (`alfred.db`), notes (`notes/`), and the JSONL audit log (`actions.log`) are stored under `~/.alfred/` by default.
+
+## Quick Start
+
+### 1. Standalone CLI (Stages 1–4: Brain, Voice, Hands, Eyes)
+
+Install sidecar dependencies and launch the text or voice CLI:
+
+```bash
+cd sidecar
+uv sync --dev
+uv run alfred-cli          # text chat + slash commands (/effort, /memories, /permissions, /stop)
+uv run alfred-cli --voice  # adds hands-free wake word ("Alfred"), 8s follow-up, and AEC barge-in
+```
+
+### 2. Full Desktop App (Stage 5: Tauri v2 Floating Orb & HUD)
+
+Install frontend dependencies and launch the Tauri desktop shell (which automatically spawns and supervises the Python `uv` sidecar with a per-launch loopback bearer token):
+
+```bash
+cd apps/desktop
+pnpm install
+pnpm tauri dev
+```
+
+## Hotkeys & Controls
+
+| Shortcut | Action |
+|---|---|
+| `Option+Space` | Tap-to-listen (immediately starts listening, or interrupts TTS and listens) |
+| `Ctrl+Opt+Q` | Global Emergency Stop (halts LLM generation, TTS playback, and pending confirmations) |
+
+Tray menu items (`Show/Hide Orb`, `Open Full HUD`, `Toggle Voice`, `Emergency Stop (⌃⌥Q)`, `Quit Alfred`) are always available in the macOS menu bar.
+
+## macOS Privacy & Security (TCC) Permissions
+
+In local development mode, macOS attaches TCC permissions to the launching terminal or host app. Enable the following under **System Settings → Privacy & Security**:
+
+- [ ] **Microphone** — Voice capture, wake word, and voice confirmation
+- [ ] **Accessibility** — Mouse clicks, keyboard shortcuts, typing, and global hotkeys (`Ctrl+Opt+Q` in CLI mode)
+- [ ] **Input Monitoring** — Global key event monitoring fallback when running standalone
+- [ ] **Screen Recording** — Eyes screen inspection and confirmation-gated visual clicking
+
+Run `/permissions` in `alfred-cli` or inspect the **Permissions** panel in the Full HUD to verify live status.
+
+## Adding Tool Plugins
+
+Drop custom Python tool modules into [`sidecar/alfred/tools/plugins/`](sidecar/alfred/tools/plugins/) (or `~/.alfred/plugins/`) for future email, git/dev, or MCP providers. Each `.py` module (not starting with `_`) is auto-discovered on startup and should export a `get_provider()` function returning a `ToolProvider`:
+
+```python
+from alfred.tools.registry import Tool, ToolProvider
+from alfred.tools.safety import SafetyTier
+
+class MyPluginProvider:
+    def get_tools(self) -> list[Tool]:
+        return [
+            Tool(
+                name="my_action",
+                description="Describe what this tool does.",
+                parameters={"type": "object", "properties": {}, "required": []},
+                safety_tier=SafetyTier.CONFIRM,  # SAFE | CONFIRM | BLOCKED
+                handler=self._handle,
+            )
+        ]
+
+    def _handle(self, args: dict) -> dict:
+        return {"ok": True}
+
+def get_provider() -> ToolProvider:
+    return MyPluginProvider()
+```
+
+All plugin tools automatically inherit `SafetyGuard`, Click + Voice confirmation (`CONFIRM`), and JSONL/SQLite audit logging.
+
+## Running Tests
+
+```bash
+cd sidecar && uv run pytest -v
+cd apps/desktop/src-tauri && cargo test --offline
+cd apps/desktop && pnpm test --run && pnpm build
+```
