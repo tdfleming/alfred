@@ -330,4 +330,130 @@ describe("HudWindow", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(invokeMock).not.toHaveBeenCalled();
   });
+
+  it("gates get_system_telemetry polling on document visibility and refreshes immediately when shown", async () => {
+    let hidden = true;
+    const originalHiddenDesc = Object.getOwnPropertyDescriptor(document, "hidden");
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => hidden,
+    });
+
+    try {
+      render(<HudWindow />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Hidden at launch: no telemetry calls even after 4 seconds
+      expect(invokeMock).not.toHaveBeenCalledWith("get_system_telemetry");
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+        await Promise.resolve();
+      });
+      expect(invokeMock).not.toHaveBeenCalledWith("get_system_telemetry");
+
+      // Show HUD: immediately polls telemetry, then polls every 2s
+      hidden = false;
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await Promise.resolve();
+      });
+      expect(invokeMock).toHaveBeenCalledWith("get_system_telemetry");
+      expect(screen.getByText("14%")).toBeInTheDocument();
+
+      const callsAfterVisible = invokeMock.mock.calls.filter(
+        ([cmd]) => cmd === "get_system_telemetry",
+      ).length;
+
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+      });
+      expect(
+        invokeMock.mock.calls.filter(([cmd]) => cmd === "get_system_telemetry").length,
+      ).toBe(callsAfterVisible + 1);
+
+      // Hide HUD again: polling pauses
+      const callsBeforeHide = invokeMock.mock.calls.filter(
+        ([cmd]) => cmd === "get_system_telemetry",
+      ).length;
+      hidden = true;
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        vi.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(
+        invokeMock.mock.calls.filter(([cmd]) => cmd === "get_system_telemetry").length,
+      ).toBe(callsBeforeHide);
+    } finally {
+      if (originalHiddenDesc) {
+        Object.defineProperty(document, "hidden", originalHiddenDesc);
+      } else {
+        delete (document as unknown as { hidden?: boolean }).hidden;
+      }
+    }
+  });
+
+  it("refreshes Logs and Memory when a voice turn settles without changing messages.length", async () => {
+    const refreshLogs = vi.fn().mockResolvedValue(undefined);
+    const refreshMemory = vi.fn().mockResolvedValue(undefined);
+    const baseMessages: ChatMessage[] = [
+      {
+        id: "v1",
+        role: "user",
+        content: "Set volume to 50",
+        createdAt: "2026-12-30T18:11:00Z",
+      },
+      {
+        id: "v2",
+        role: "assistant",
+        content: "Done",
+        streaming: true,
+        createdAt: "2026-12-30T18:11:01Z",
+      },
+    ];
+
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        state: "speaking",
+        sending: false,
+        messages: baseMessages,
+        refreshLogs,
+        refreshMemory,
+      }),
+    );
+
+    const { rerender } = render(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(refreshLogs).toHaveBeenCalledTimes(1);
+    expect(refreshMemory).toHaveBeenCalledTimes(1);
+
+    // Voice turn settles: state moves from speaking -> idle and turn_complete updates
+    // the existing streaming message in place (messages.length unchanged, sending still false).
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        state: "idle",
+        sending: false,
+        messages: [
+          baseMessages[0],
+          { ...baseMessages[1], content: "Done, sir.", streaming: false },
+        ],
+        refreshLogs,
+        refreshMemory,
+      }),
+    );
+
+    rerender(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(refreshLogs).toHaveBeenCalledTimes(2);
+    expect(refreshMemory).toHaveBeenCalledTimes(2);
+  });
 });

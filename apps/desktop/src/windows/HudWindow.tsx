@@ -1,14 +1,26 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatPanel } from "../components/ChatPanel";
 import { HudHeader } from "../components/HudHeader";
 import { SideDrawer } from "../components/SideDrawer";
 import { TelemetryRail } from "../components/TelemetryRail";
 import { useAlfred } from "../hooks/useAlfred";
 import { isTauriRuntime } from "../lib/client";
-import type { TelemetrySnapshot } from "../lib/types";
+import type { AlfredState, TelemetrySnapshot } from "../lib/types";
 
 const TELEMETRY_POLL_MS = 2000;
+
+const ACTIVE_STATES: ReadonlySet<AlfredState> = new Set([
+  "thinking",
+  "speaking",
+  "awaiting_confirmation",
+]);
+
+const SETTLED_STATES: ReadonlySet<AlfredState> = new Set([
+  "idle",
+  "listening",
+  "stopped",
+]);
 
 /** Expanded Full Alfred HUD (~960x640) combining Header, Telemetry Rail, Chat, and Inspector Drawers. */
 export function HudWindow() {
@@ -41,6 +53,11 @@ export function HudWindow() {
   } = useAlfred();
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
+  const prevConnectedRef = useRef(false);
+  const prevStateRef = useRef<AlfredState>(state);
+  const prevSendingRef = useRef(sending);
+  const prevStreamingRef = useRef(false);
+  const prevMsgCountRef = useRef(messages.length);
 
   const collapseToOrb = useCallback(() => {
     if (isTauriRuntime()) {
@@ -48,14 +65,19 @@ export function HudWindow() {
     }
   }, []);
 
-  // Poll live Mac telemetry from Rust sysinfo every 2s while HUD is mounted.
+  // Poll live Mac telemetry from Rust sysinfo every 2s only while HUD is visible.
   useEffect(() => {
     if (!isTauriRuntime()) {
       return;
     }
 
     let cancelled = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+
     const poll = async () => {
+      if (document.hidden) {
+        return;
+      }
       try {
         const snap = await invoke<TelemetrySnapshot>("get_system_telemetry");
         if (!cancelled) {
@@ -66,25 +88,75 @@ export function HudWindow() {
       }
     };
 
-    void poll();
-    const timer = setInterval(() => {
+    const startPolling = () => {
+      if (timer !== null) {
+        return;
+      }
       void poll();
-    }, TELEMETRY_POLL_MS);
+      timer = setInterval(() => {
+        void poll();
+      }, TELEMETRY_POLL_MS);
+    };
+
+    const stopPolling = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        startPolling();
+      }
+    };
+
+    if (!document.hidden) {
+      startPolling();
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stopPolling();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, []);
 
-  // Populate Logs and Memory drawers on connection and after completed turns.
+  // Populate Logs and Memory drawers on connection and when text or voice turns settle.
   useEffect(() => {
-    if (!connected || sending) {
+    const isStreaming = messages.some((m) => m.streaming);
+    const justConnected = connected && !prevConnectedRef.current;
+    const stateSettled =
+      ACTIVE_STATES.has(prevStateRef.current) && SETTLED_STATES.has(state);
+    const sendingFinished = prevSendingRef.current && !sending;
+    const streamingFinished = prevStreamingRef.current && !isStreaming;
+    const messagesAddedIdle =
+      messages.length !== prevMsgCountRef.current && !sending && !isStreaming;
+
+    prevConnectedRef.current = connected;
+    prevStateRef.current = state;
+    prevSendingRef.current = sending;
+    prevStreamingRef.current = isStreaming;
+    prevMsgCountRef.current = messages.length;
+
+    if (!connected) {
       return;
     }
-    void refreshLogs();
-    void refreshMemory();
-  }, [connected, messages.length, sending, refreshLogs, refreshMemory]);
+
+    if (
+      justConnected ||
+      stateSettled ||
+      sendingFinished ||
+      streamingFinished ||
+      messagesAddedIdle
+    ) {
+      void refreshLogs();
+      void refreshMemory();
+    }
+  }, [connected, state, sending, messages, refreshLogs, refreshMemory]);
 
   // Press Escape to collapse back to the floating Orb.
   useEffect(() => {
