@@ -466,4 +466,54 @@ describe("HudWindow", () => {
     expect(refreshLogs).toHaveBeenCalledTimes(2);
     expect(refreshMemory).toHaveBeenCalledTimes(2);
   });
+
+  it("renders assistant GFM markdown cleanly and sanitizes unsafe links", () => {
+    const markdown = [
+      "## Summary",
+      "",
+      "Here is **bold text** and `inline_code`.",
+      "",
+      "- Item one",
+      "- Item two",
+      "",
+      "```python",
+      "print('hello')",
+      "```",
+      "",
+      "| Name | Value |",
+      "| --- | --- |",
+      "| Model | Qwen |",
+      "",
+      "[Safe link](https://example.com) and [Bad link](javascript:alert(1))",
+    ].join("\n");
+
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        messages: [
+          {
+            id: "md1",
+            role: "assistant",
+            content: markdown,
+            createdAt: "2026-12-30T18:11:00Z",
+          },
+        ],
+      }),
+    );
+
+    const { container } = render(<HudWindow />);
+
+    expect(screen.getByRole("heading", { level: 2, name: "Summary" })).toBeInTheDocument();
+    expect(screen.getByText("bold text").tagName).toBe("STRONG");
+    expect(screen.getByText("inline_code").tagName).toBe("CODE");
+    expect(container.querySelector("ul")?.querySelectorAll("li")).toHaveLength(2);
+    expect(container.querySelector("pre code")).toHaveTextContent("print('hello')");
+    expect(container.querySelector("table")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Name" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "Qwen" })).toBeInTheDocument();
+
+    const safeLink = screen.getByRole("link", { name: "Safe link" });
+    expect(safeLink).toHaveAttribute("href", "https://example.com/");
+    expect(screen.queryByRole("link", { name: "Bad link" })).not.toBeInTheDocument();
+    expect(screen.getByText("Bad link").tagName).toBe("SPAN");
+  });
 });

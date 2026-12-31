@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AlfredState, ChatMessage, ConfirmRequest } from "../lib/types";
 import { ConfirmCard } from "./ConfirmCard";
+import { MarkdownContent } from "./MarkdownContent";
 import { OrbCanvas } from "./OrbCanvas";
 
 export interface ChatPanelProps {
@@ -140,7 +141,13 @@ export function ChatPanel({
                   </div>
                 )}
 
-                <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                {msg.role === "assistant" ? (
+                  <div className="break-words">
+                    <MarkdownContent content={msg.content} />
+                  </div>
+                ) : (
+                  <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                )}
               </div>
             </div>
           ))
