@@ -15,7 +15,7 @@
       {
         "label": "orb",
         "title": "Alfred",
-        "url": "/?view=orb",
+        "url": "index.html?view=orb",
         "width": 120,
         "height": 120,
         "resizable": false,
@@ -29,7 +29,7 @@
       {
         "label": "confirm",
         "title": "Alfred Confirmation",
-        "url": "/?view=confirm",
+        "url": "index.html?view=confirm",
         "width": 320,
         "height": 160,
         "resizable": false,
@@ -43,7 +43,7 @@
       {
         "label": "hud",
         "title": "Alfred",
-        "url": "/?view=hud",
+        "url": "index.html?view=hud",
         "width": 960,
         "height": 640,
         "minWidth": 780,
@@ -56,7 +56,14 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;"
+      "csp": {
+        "default-src": ["'self'", "tauri:", "http://tauri.localhost", "https://tauri.localhost"],
+        "script-src": ["'self'", "tauri:", "http://tauri.localhost", "https://tauri.localhost"],
+        "style-src": ["'self'", "tauri:", "http://tauri.localhost", "https://tauri.localhost", "'unsafe-inline'"],
+        "connect-src": ["'self'", "tauri:", "ipc:", "http://ipc.localhost", "http://127.0.0.1:*", "ws://127.0.0.1:*"],
+        "img-src": ["'self'", "tauri:", "data:", "blob:"],
+        "font-src": ["'self'", "tauri:", "data:"]
+      }
     }
   },
   "bundle": {

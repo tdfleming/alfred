@@ -22,3 +22,10 @@ html[data-view="confirm"] body,
 html[data-view="confirm"] #root {
   background: transparent;
 }
+
+html[data-view="hud"],
+html[data-view="hud"] body,
+html[data-view="hud"] #root {
+  background: #020617;
+  color: #f1f5f9;
+}
