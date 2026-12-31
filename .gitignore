@@ -6,6 +6,7 @@ __pycache__/
 node_modules/
 apps/desktop/dist/
 apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/bundled/
 .DS_Store
 .pytest_cache/
 .pnpm-store/

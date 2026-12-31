@@ -11,7 +11,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
-use crate::sidecar::{SidecarConnection, SidecarState, SidecarSupervisor, DEFAULT_HEALTH_TIMEOUT};
+use crate::sidecar::{SidecarConnection, SidecarState, SidecarSupervisor};
 use crate::telemetry::{TelemetryCollector, TelemetrySnapshot};
 use crate::windows::{
     capture_and_flush_orb_position, hide_windows_for_capture, restore_orb_position,
@@ -211,7 +211,7 @@ pub fn run() {
 
             let handle = app.handle().clone();
             let sidecar = sidecar_state.clone();
-            thread::spawn(move || match sidecar.wait_for_health(DEFAULT_HEALTH_TIMEOUT) {
+            thread::spawn(move || match sidecar.wait_for_health() {
                 Ok(()) => {
                     let _ = handle.emit("sidecar_ready", sidecar.connection.clone());
                 }

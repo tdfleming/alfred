@@ -41,6 +41,16 @@ pnpm install
 pnpm tauri dev
 ```
 
+### 3. Installed App
+
+```bash
+./scripts/install-macos.sh
+```
+
+This builds, signs, installs and opens `/Applications/Alfred.app`. The app contains its own copy of the Python code and default settings, so changing branches or editing files here does not affect it until you install again. Its Python environment is created on first start in `~/Library/Application Support/Alfred/venv`, which requires `uv`.
+
+The installed app and `pnpm tauri dev` share the same data in `~/.alfred/`. Set `ALFRED_DATA_DIR` to keep development data separate.
+
 ## Hotkeys & Controls
 
 | Shortcut | Action |

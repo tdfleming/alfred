@@ -15,7 +15,7 @@ import numpy as np
 
 from alfred.config import Settings
 from alfred.voice.audio_io import CAPTURE_SAMPLE_RATE, AudioIO, compute_rms, to_mono_f32
-from alfred.voice.stt import LocalSTT, SpeechSegmenter
+from alfred.voice.stt import LocalSTT, NoiseFloor, SpeechSegmenter
 from alfred.voice.tts import LocalTTS, SentenceBuffer
 from alfred.voice.wake import WakeWordMatcher, parse_voice_confirmation
 
@@ -92,6 +92,7 @@ class VoicePipeline:
             sample_rate=CAPTURE_SAMPLE_RATE,
             rms_threshold=self.vad_threshold,
         )
+        self._noise_floor = NoiseFloor()
         self._level_interval = 1.0 / max(1.0, float(level_fps))
         self._clock = clock
 
@@ -496,6 +497,9 @@ class VoicePipeline:
             if not self._enabled or self._state == VoiceState.STOPPED:
                 return
 
+            noise_threshold = self._noise_floor.update(level, frame_ms)
+            speech_threshold = max(self.vad_threshold, noise_threshold)
+
             state = self._state
             if now - self._last_level_emit >= self._level_interval:
                 self._last_level_emit = now
@@ -505,7 +509,7 @@ class VoicePipeline:
                 if not self.audio_io.aec_active:
                     self._barge_in_speech_ms = 0.0
                     self._barge_in_buffer.clear()
-                elif level >= self.vad_threshold:
+                elif level >= speech_threshold:
                     self._barge_in_speech_ms += frame_ms
                     self._barge_in_buffer.append((frame, level))
                     if self._barge_in_speech_ms >= self.settings.voice.barge_in_min_speech_ms:
@@ -519,7 +523,9 @@ class VoicePipeline:
             elif state == VoiceState.THINKING:
                 self._segmenter.reset()
             elif state == VoiceState.IDLE:
-                utterance = self._segmenter.push(frame, rms=level)
+                utterance = self._segmenter.push(
+                    frame, rms=level, noise_threshold=noise_threshold
+                )
                 if utterance is not None:
                     utterance_mode = "wake"
             elif state == VoiceState.LISTENING:
@@ -527,7 +533,7 @@ class VoicePipeline:
                     self._listen_deadline is not None
                     and now >= self._listen_deadline
                     and not self._segmenter._in_speech
-                    and level < self.vad_threshold
+                    and level < speech_threshold
                 ):
                     self._listen_deadline = None
                     self._listen_gen += 1
@@ -536,11 +542,15 @@ class VoicePipeline:
                     self._followup_task = None
                     expired_to_idle = True
                 else:
-                    utterance = self._segmenter.push(frame, rms=level)
+                    utterance = self._segmenter.push(
+                    frame, rms=level, noise_threshold=noise_threshold
+                )
                     if utterance is not None:
                         utterance_mode = self._listen_source
             elif state == VoiceState.AWAITING_CONFIRMATION:
-                utterance = self._segmenter.push(frame, rms=level)
+                utterance = self._segmenter.push(
+                    frame, rms=level, noise_threshold=noise_threshold
+                )
                 if utterance is not None:
                     utterance_mode = "confirmation"
                     confirm_req_id = self._confirm_request_id
@@ -561,7 +571,11 @@ class VoicePipeline:
                         replay_req_id = self._confirm_request_id
                         replay_destructive = self._confirm_destructive
                         for buffered_frame, buffered_level in replayed_frames:
-                            maybe_utt = self._segmenter.push(buffered_frame, rms=buffered_level)
+                            maybe_utt = self._segmenter.push(
+                                buffered_frame,
+                                rms=buffered_level,
+                                noise_threshold=noise_threshold,
+                            )
                             if maybe_utt is not None:
                                 utterance = maybe_utt
                                 utterance_mode = replay_mode
