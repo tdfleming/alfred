@@ -1,5 +1,7 @@
 # Alfred — Local macOS Assistant
 
+![Alfred: local macOS assistant](images/alfred-logo.jpeg)
+
 Alfred is a 100% local, privacy-preserving macOS (Apple Silicon) desktop assistant powered by a local multimodal LLM served via Splash (`http://127.0.0.1:8001/v1`), on-device speech (`mlx-whisper` + `kokoro-onnx` / macOS `say` + `VoiceProcessingIO` AEC), safety-gated macOS control, multi-monitor Retina vision, and a Tauri v2 (Rust + React/TypeScript) Floating Orb & HUD.
 
 ## Prerequisites

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import emblemUrl from "../assets/alfred-emblem.webp";
 import type { AlfredState, ChatMessage, ConfirmRequest } from "../lib/types";
 import { ConfirmCard } from "./ConfirmCard";
 import { MarkdownContent } from "./MarkdownContent";
@@ -100,7 +101,8 @@ export function ChatPanel({
       {/* Streamed Messages */}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
         {messages.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-center text-xs text-slate-500">
+          <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-xs text-slate-500">
+            <img src={emblemUrl} alt="" className="h-44 w-44" />
             Ask Alfred anything, or press Opt+Space to speak.
           </div>
         ) : (
