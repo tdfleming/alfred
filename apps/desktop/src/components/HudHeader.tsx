@@ -15,6 +15,8 @@ export interface HudHeaderProps {
   onOpenMcp?: () => void;
   runningJobsCount?: number;
   onOpenJobs?: () => void;
+  updateVersion?: string | null;
+  onOpenUpdates?: () => void;
 }
 
 const EFFORT_OPTIONS: { value: EffortMode; label: string }[] = [
@@ -58,6 +60,8 @@ export function HudHeader({
   onOpenMcp,
   runningJobsCount = 0,
   onOpenJobs,
+  updateVersion,
+  onOpenUpdates,
 }: HudHeaderProps) {
   const modelName = splash?.model || "Qwen4-35B-A3B";
   const isSplashOnline = Boolean(splash?.online);
@@ -101,6 +105,17 @@ export function HudHeader({
       </div>
 
       <div className="flex items-center gap-3">
+        {updateVersion && onOpenUpdates && (
+          <button
+            type="button"
+            title={`Alfred ${updateVersion} is available`}
+            onClick={onOpenUpdates}
+            className="rounded-lg border border-sky-500/60 bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-200 transition hover:bg-sky-500/25 hover:text-white"
+          >
+            Update
+          </button>
+        )}
+
         {onOpenJobs && (
           <button
             type="button"

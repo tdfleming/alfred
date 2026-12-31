@@ -51,6 +51,19 @@ This builds, signs, installs and opens `/Applications/Alfred.app`. The app conta
 
 The installed app and `pnpm tauri dev` share the same data in `~/.alfred/`. Set `ALFRED_DATA_DIR` to keep development data separate.
 
+### 4. Updates and Releases
+
+The installed app checks GitHub for a new release shortly after it starts and then once a day. When one is available, an **Update** button appears in the HUD. Nothing is installed until you choose **Install and restart**, and Alfred waits if a coding job is running. You can also use **Check for Updates…** in the menu bar.
+
+The repository is private, so the app uses your GitHub CLI login. Run `gh auth login` once if you have not already.
+
+To publish a release:
+
+1. Raise `version` in `apps/desktop/src-tauri/tauri.conf.json` and merge it to `main`.
+2. Run `./scripts/release.sh`. It runs all tests, then builds, signs and publishes. Add `--dry-run` to do everything except publish.
+
+Releases need two things on the Mac that builds them: the "Alfred" signing identity in the Keychain, and the update signing key at `~/.tauri/alfred.key`. **Back up that key.** Without it, installed copies cannot accept new updates and need a manual reinstall.
+
 ## Hotkeys & Controls
 
 | Shortcut | Action |
@@ -58,7 +71,7 @@ The installed app and `pnpm tauri dev` share the same data in `~/.alfred/`. Set 
 | `Option+Space` | Tap-to-listen (immediately starts listening, or interrupts TTS and listens) |
 | `Ctrl+Opt+Q` | Global Emergency Stop (halts LLM generation, TTS playback, pending confirmations, and running coding jobs) |
 
-Tray menu items (`Show/Hide Orb`, `Open Full HUD`, `Toggle Voice`, `Emergency Stop (⌃⌥Q)`, `Quit Alfred`) are always available in the macOS menu bar.
+Tray menu items (`Show/Hide Orb`, `Open Full HUD`, `Toggle Voice`, `Emergency Stop (⌃⌥Q)`, `Check for Updates…`, `Quit Alfred`) are always available in the macOS menu bar.
 
 ## macOS Privacy & Security (TCC) Permissions
 

@@ -6,7 +6,9 @@ import { HudHeader } from "../components/HudHeader";
 import { McpModal } from "../components/McpModal";
 import { SideDrawer } from "../components/SideDrawer";
 import { TelemetryRail } from "../components/TelemetryRail";
+import { UpdateModal } from "../components/UpdateModal";
 import { useAlfred } from "../hooks/useAlfred";
+import { useUpdater } from "../hooks/useUpdater";
 import { isTauriRuntime } from "../lib/client";
 import type { AlfredState, TelemetrySnapshot } from "../lib/types";
 
@@ -81,6 +83,9 @@ export function HudWindow() {
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [jobsOpen, setJobsOpen] = useState(false);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
+  const openUpdates = useCallback(() => setUpdatesOpen(true), []);
+  const updater = useUpdater(openUpdates);
   const prevConnectedRef = useRef(false);
   const prevStateRef = useRef<AlfredState>(state);
   const prevSendingRef = useRef(sending);
@@ -206,7 +211,9 @@ export function HudWindow() {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (jobsOpen) {
+        if (updatesOpen) {
+          setUpdatesOpen(false);
+        } else if (jobsOpen) {
           setJobsOpen(false);
         } else if (mcpOpen) {
           setMcpOpen(false);
@@ -217,7 +224,7 @@ export function HudWindow() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [collapseToOrb, jobsOpen, mcpOpen]);
+  }, [collapseToOrb, jobsOpen, mcpOpen, updatesOpen]);
 
   // Refresh permission and server status automatically when returning from System Settings.
   useEffect(() => {
@@ -263,6 +270,8 @@ export function HudWindow() {
             setJobsOpen(true);
             void refreshCodingJobs();
           }}
+          updateVersion={updater.status?.version}
+          onOpenUpdates={openUpdates}
         />
 
         <div className="flex min-h-0 flex-1">
@@ -312,6 +321,15 @@ export function HudWindow() {
           />
         </div>
       </div>
+
+      {updatesOpen && updater.status && (
+        <UpdateModal
+          status={updater.status}
+          onCheck={updater.check}
+          onInstall={updater.install}
+          onClose={() => setUpdatesOpen(false)}
+        />
+      )}
 
       {mcpOpen && (
         <McpModal

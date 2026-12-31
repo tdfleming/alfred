@@ -223,7 +223,7 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 2. **Other local model servers:** Ollama, LM Studio, llama.cpp and MLX, with named profiles and detected capabilities.
 3. **First-run setup** for the model, vision, Kokoro voice files and macOS permissions; optional start at login.
 4. **Documented interfaces** for skills and plugins.
-5. **Signed, notarized builds** with a bundled Python environment.
+5. **Notarized builds** with a bundled Python environment. ✅ Signed GitHub releases and in-app updates are done for this private repository; public downloads must work without a GitHub login.
 6. **Remote MCP servers** with OAuth, and tool search if evaluations show a need.
 
 **Exit Criteria:** A new user on a clean Apple Silicon Mac can install and complete a first task using only the documentation.
