@@ -31,6 +31,30 @@ def _auth_headers(token: str = _TEST_TOKEN) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+async def _request_and_drain(
+    confirm_mgr: ConfirmationManager, **kwargs: Any
+) -> tuple[bool, str]:
+    """Request confirmation and keep this loop alive until on_resolved has finished.
+
+    The callback runs as a separate task on the requesting loop. A short-lived worker loop could
+    otherwise exit first, losing the confirm_resolved broadcast and hanging ws.receive_json().
+    """
+    finished = asyncio.Event()
+    orig_on_resolved = confirm_mgr.on_resolved
+    assert orig_on_resolved is not None
+
+    async def _on_resolved(request_id: str, approved: bool, source: str) -> None:
+        try:
+            await orig_on_resolved(request_id, approved, source)  # type: ignore[misc]
+        finally:
+            finished.set()
+
+    confirm_mgr.on_resolved = _on_resolved
+    outcome = await confirm_mgr.request(**kwargs)
+    await asyncio.wait_for(finished.wait(), timeout=2.0)
+    return outcome
+
+
 def _unused_loopback_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -252,7 +276,8 @@ def test_emergency_stop_endpoint_cancels_pending_confirmations(tmp_path: Path) -
                     req_ready.set()
 
                 confirm_mgr.on_request = _wrapped
-                result_holder["outcome"] = await confirm_mgr.request(
+                result_holder["outcome"] = await _request_and_drain(
+                    confirm_mgr,
                     tool_name="run_shell",
                     summary="echo hello",
                     args_redacted={"command": "echo hello"},
@@ -369,7 +394,8 @@ def test_chat_streams_ws_events_and_confirm_click_resolves_atomically(tmp_path: 
                     ready.set()
 
                 confirm_mgr.on_request = _wrapped
-                outcome["val"] = await confirm_mgr.request(
+                outcome["val"] = await _request_and_drain(
+                    confirm_mgr,
                     tool_name="write_note",
                     summary="Save meeting notes",
                     request_id="req-click-1",

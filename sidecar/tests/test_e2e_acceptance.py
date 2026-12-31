@@ -431,9 +431,9 @@ def test_03_effort_switch_reflected_in_splash_requests(tmp_path: Path) -> None:
 
 
 def test_04_fuzzy_wake_word_followup_window_and_voice_listen_trigger(tmp_path: Path) -> None:
-    """Behavior 4: Fuzzy wake words, 8s follow-up window without wake word, and /api/voice/listen."""
+    """Behavior 4: Fuzzy wake words, 5s follow-up window without wake word, and /api/voice/listen."""
     settings = _make_settings(tmp_path)
-    assert settings.voice.followup_seconds == 8.0
+    assert settings.voice.followup_seconds == 5.0
 
     audio = _FakeAudioIO(aec_active=True)
     stt = _FakeSTT(
@@ -467,12 +467,12 @@ def test_04_fuzzy_wake_word_followup_window_and_voice_listen_trigger(tmp_path: P
         assert pipeline is not None
         assert pipeline.state == VoiceState.IDLE
 
-        # 1. Exact/greeting wake word in IDLE triggers turn and opens 8s follow-up LISTENING window.
+        # 1. Exact/greeting wake word in IDLE triggers turn and opens 5s follow-up LISTENING window.
         _feed_voice_utterance(pipeline)
         _wait_until(lambda: len(seen_turns) == 1 and pipeline.state == VoiceState.LISTENING)
         assert seen_turns[0] == "what time is it"
 
-        # 2. Follow-up utterance WITHOUT wake word succeeds while in the 8s follow-up window.
+        # 2. Follow-up utterance WITHOUT wake word succeeds while in the 5s follow-up window.
         _feed_voice_utterance(pipeline)
         _wait_until(lambda: len(seen_turns) == 2 and pipeline.state == VoiceState.LISTENING)
         assert seen_turns[1] == "tell me a quick joke"
