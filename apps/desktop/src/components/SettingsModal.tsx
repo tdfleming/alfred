@@ -13,6 +13,7 @@ export interface SettingsModalProps {
   /** Changes whenever settings were saved anywhere, so the modal reloads. */
   revision: number;
   availableVoices: VoiceOption[];
+  ttsEngine: string;
   mcpServers: MCPServerStatus[];
   updateStatus: UpdateStatus | null;
   /** True while another dialog is open on top, which then owns the Escape key. */
@@ -20,6 +21,7 @@ export interface SettingsModalProps {
   onLoad: () => Promise<SettingsSnapshot>;
   onSave: (changes: Record<string, unknown>) => Promise<SettingsSnapshot>;
   onTestModel: (baseUrl: string, model: string) => Promise<ModelTestResult>;
+  onPreviewVoice: (sample: { voice?: string; speed?: number }) => Promise<void>;
   onOpenMcp: () => void;
   onOpenUpdates: () => void;
   onClose: () => void;
@@ -286,12 +288,14 @@ function PrivacySection({
 export function SettingsModal({
   revision,
   availableVoices,
+  ttsEngine,
   mcpServers,
   updateStatus,
   covered,
   onLoad,
   onSave,
   onTestModel,
+  onPreviewVoice,
   onOpenMcp,
   onOpenUpdates,
   onClose,
@@ -305,6 +309,8 @@ export function SettingsModal({
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [modelTest, setModelTest] = useState<ModelTestResult | "running" | null>(null);
 
   useEffect(() => {
@@ -405,10 +411,28 @@ export function SettingsModal({
     }
   };
 
+  const draftFor = (key: string) => draftOf(ALL_FIELDS.find((field) => field.key === key)!);
+
+  const previewVoice = async () => {
+    const speed = Number(draftFor("voice.tts_speed"));
+    setPreviewError(null);
+    if (!(speed >= 0.75 && speed <= 1.4)) {
+      setPreviewError("Choose a speed from 0.75 to 1.4 first.");
+      return;
+    }
+    setPreviewing(true);
+    try {
+      await onPreviewVoice({ voice: draftFor("voice.tts_voice"), speed });
+    } catch {
+      setPreviewError("The voice could not be played. Check that voice is turned on in the HUD.");
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
   const testModel = async () => {
-    const [url, model] = ["splash.base_url", "splash.model"].map((key) =>
-      draftOf(ALL_FIELDS.find((field) => field.key === key)!),
-    );
+    const url = draftFor("splash.base_url");
+    const model = draftFor("splash.model");
     setModelTest("running");
     try {
       setModelTest(await onTestModel(url, model));
@@ -612,6 +636,29 @@ export function SettingsModal({
               </p>
             )}
             {!snapshot && !failure && <p className="text-xs text-slate-400">Loading…</p>}
+
+            {section.id === "voice" && snapshot && (
+              <div>
+                <button
+                  type="button"
+                  disabled={previewing}
+                  onClick={() => void previewVoice()}
+                  className={BUTTON_CLASS}
+                >
+                  {previewing ? "Playing…" : "Hear this voice"}
+                </button>
+                {ttsEngine !== "kokoro" && (
+                  <p className="mt-2 text-xs text-amber-300">
+                    The Kokoro voices are not installed, so Alfred is using a standard macOS voice.
+                  </p>
+                )}
+                {previewError && (
+                  <p role="alert" className="mt-2 text-xs text-rose-300">
+                    {previewError}
+                  </p>
+                )}
+              </div>
+            )}
 
             {section.fields.map(renderField)}
 

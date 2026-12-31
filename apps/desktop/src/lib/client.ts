@@ -191,11 +191,11 @@ export class AlfredClient {
   }
 
   previewVoice(
-    text?: string,
+    sample: { text?: string; voice?: string; speed?: number } = {},
   ): Promise<{ ok: boolean; tts_voice: string; tts_engine: string }> {
     return this.request("/api/voice/preview", {
       method: "POST",
-      body: JSON.stringify(text ? { text } : {}),
+      body: JSON.stringify(sample),
     });
   }
 

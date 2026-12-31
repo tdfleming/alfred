@@ -395,8 +395,15 @@ class LocalTTS:
             logger.warning("Failed to load Kokoro TTS (%s); using macOS say fallback.", exc)
             return None
 
-    def synthesize(self, text: str) -> tuple[np.ndarray, int]:
-        """Synthesize text into (mono float32 PCM, sample_rate)."""
+    def synthesize(
+        self, text: str, *, voice: str | None = None, speed: float | None = None
+    ) -> tuple[np.ndarray, int]:
+        """Synthesize text into (mono float32 PCM, sample_rate).
+
+        voice and speed apply to this call only, so a sample never changes the voice in use.
+        """
+        voice = voice or self.voice
+        speed = self.speed if speed is None else _clamp_speed(speed)
         cleaned = clean_text_for_speech(text)
         if not cleaned or _HAS_ALNUM_RE.search(cleaned) is None:
             default_sr = 24000 if self.engine == "kokoro" else 22050
@@ -405,11 +412,11 @@ class LocalTTS:
         kokoro = self._get_kokoro()
         if kokoro is not None:
             try:
-                lang = infer_kokoro_lang(self.voice)
+                lang = infer_kokoro_lang(voice)
                 samples, sample_rate = kokoro.create(
                     cleaned,
-                    voice=self.voice,
-                    speed=self.speed,
+                    voice=voice,
+                    speed=speed,
                     lang=lang,
                 )
                 return to_mono_f32(samples), int(sample_rate)

@@ -195,6 +195,24 @@ def test_tts_say_passes_end_of_options_before_leading_dash_text(monkeypatch) -> 
     assert np.allclose(pcm, expected, atol=1e-6)
 
 
+def test_tts_sample_voice_and_speed_apply_to_one_call_only() -> None:
+    calls: list[dict[str, object]] = []
+
+    class FakeKokoro:
+        def create(self, _text: str, **kwargs: object) -> tuple[np.ndarray, int]:
+            calls.append(kwargs)
+            return np.zeros(10, dtype=np.float32), 24000
+
+    tts = LocalTTS(voice="bm_george")
+    tts._kokoro = FakeKokoro()
+    tts.synthesize("Hello", voice="af_heart", speed=1.2)
+    tts.synthesize("Hello")
+    assert calls == [
+        {"voice": "af_heart", "speed": 1.2, "lang": "en-us"},
+        {"voice": "bm_george", "speed": 1.0, "lang": "en-gb"},
+    ]
+
+
 def test_infer_kokoro_lang_and_clean_text_for_speech() -> None:
     assert infer_kokoro_lang("bm_george") == "en-gb"
     assert infer_kokoro_lang("bf_emma") == "en-gb"

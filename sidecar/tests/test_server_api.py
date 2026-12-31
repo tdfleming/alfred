@@ -1388,6 +1388,7 @@ def test_voice_config_preview_and_status_fields(tmp_path: Path, monkeypatch) -> 
             self.voice = "bm_george"
             self.speed = 1.0
             self.engine = "kokoro"
+            self.samples: list[dict[str, Any]] = []
             self.synthesized: list[str] = []
 
         def set_voice(self, voice: str, speed: float | None = None) -> None:
@@ -1401,8 +1402,9 @@ def test_voice_config_preview_and_status_fields(tmp_path: Path, monkeypatch) -> 
                 {"id": "bm_daniel", "label": "Daniel · British, crisp"},
             ]
 
-        def synthesize(self, text: str) -> tuple[Any, int]:
+        def synthesize(self, text: str, **sample: Any) -> tuple[Any, int]:
             self.synthesized.append(text)
+            self.samples.append(sample)
             return np.full(240, 0.1, dtype=np.float32), 24000
 
     voice = _FakeVoicePipeline()
@@ -1462,6 +1464,15 @@ def test_voice_config_preview_and_status_fields(tmp_path: Path, monkeypatch) -> 
         }
         assert voice.tts.synthesized == ["Testing voice."]  # type: ignore[attr-defined]
         assert voice.audio_io.played == [(240, 24000)]  # type: ignore[attr-defined]
+
+        # Settings can play a voice that is not saved, without changing the one in use.
+        sample = {"voice": "bm_george", "speed": 1.3}
+        sample_resp = client.post("/api/voice/preview", headers=_auth_headers(), json=sample)
+        assert sample_resp.json()["tts_voice"] == "bm_george"
+        assert voice.tts.samples == [{}, sample]  # type: ignore[attr-defined]
+        assert (voice.tts.voice, settings.voice.tts_voice) == ("bm_daniel", "bm_daniel")  # type: ignore[attr-defined]
+        too_fast = client.post("/api/voice/preview", headers=_auth_headers(), json={"speed": 9})
+        assert too_fast.status_code == 422
 
 
 def test_voice_barge_in_yes_confirm_completes_tool_and_speaks_reply(tmp_path: Path) -> None:

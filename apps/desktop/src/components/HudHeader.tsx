@@ -1,12 +1,10 @@
 import emblemUrl from "../assets/alfred-emblem.webp";
-import type { AlfredState, EffortMode, SplashStatus } from "../lib/types";
+import type { AlfredState, SplashStatus } from "../lib/types";
 
 export interface HudHeaderProps {
   connected: boolean;
   state: AlfredState;
   splash: SplashStatus | null;
-  effortMode: EffortMode;
-  onEffortChange: (mode: EffortMode) => void | Promise<void>;
   onCollapseToOrb: () => void;
   onNewChat?: () => void | Promise<void>;
   newChatDisabled?: boolean;
@@ -19,13 +17,6 @@ export interface HudHeaderProps {
   onOpenUpdates?: () => void;
   onOpenSettings?: () => void;
 }
-
-const EFFORT_OPTIONS: { value: EffortMode; label: string }[] = [
-  { value: "auto", label: "Auto" },
-  { value: "low", label: "Low" },
-  { value: "high", label: "High" },
-  { value: "xhigh", label: "XHigh" },
-];
 
 function stateDotColor(connected: boolean, state: AlfredState): string {
   if (!connected || state === "offline") {
@@ -46,13 +37,11 @@ function stateDotColor(connected: boolean, state: AlfredState): string {
   return "bg-sky-400";
 }
 
-/** Top HUD bar with Alfred status, Splash model/vision badge, Effort selector, and Orb collapse. */
+/** Top HUD bar with Alfred status, Splash model/vision badge, settings, and Orb collapse. */
 export function HudHeader({
   connected,
   state,
   splash,
-  effortMode,
-  onEffortChange,
   onCollapseToOrb,
   onNewChat,
   newChatDisabled,
@@ -168,23 +157,6 @@ export function HudHeader({
             + New
           </button>
         )}
-
-        <label className="flex items-center gap-2 text-xs text-slate-400">
-          <span className="hidden min-[960px]:inline">Effort:</span>
-          <select
-            aria-label="Reasoning Effort"
-            value={effortMode}
-            disabled={!connected}
-            onChange={(e) => void onEffortChange(e.target.value as EffortMode)}
-            className="rounded-lg border border-slate-700/80 bg-slate-900/90 px-2 py-1 text-xs font-medium text-slate-100 outline-none transition focus:border-sky-500 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {EFFORT_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </label>
 
         {onOpenSettings && (
           <button
