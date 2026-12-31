@@ -76,6 +76,31 @@ export interface MemoryFact {
   created_at: string;
 }
 
+export interface SessionSummary {
+  id: string;
+  title: string | null;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+}
+
+export interface StoredMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  created_at: string;
+}
+
+export interface SessionsResponse {
+  sessions: SessionSummary[];
+  active_session_id: string | null;
+}
+
+export interface SessionMessagesResponse {
+  session_id: string;
+  messages: StoredMessage[];
+}
+
 export interface ActionLogEntry {
   id: number | null;
   timestamp: string;
@@ -120,4 +145,5 @@ export type WsEvent =
   | { type: "hide_for_capture"; payload: Record<string, never> }
   | { type: "restore_after_capture"; payload: Record<string, never> }
   | { type: "splash_status"; payload: SplashStatus }
+  | { type: "session_changed"; payload: { session_id: string | null } }
   | { type: "error"; payload: { source: string; message: string } };

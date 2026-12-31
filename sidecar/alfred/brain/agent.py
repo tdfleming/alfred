@@ -159,7 +159,7 @@ class Agent:
                 sid = session_id or self.session_id
                 if sid is None:
                     sid = self.memory.create_session()
-                    self.session_id = sid
+                self.session_id = sid
 
                 history = self.memory.get_messages(sid, limit=30)
                 self.memory.append_message(sid, "user", user_text)

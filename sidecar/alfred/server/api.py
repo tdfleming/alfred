@@ -179,6 +179,15 @@ class _ServerRuntime:
         with self._lock:
             return self._active_chat_tasks == {task}
 
+    def has_active_turn(self) -> bool:
+        """Return True if a text chat turn or voice turn is currently in progress."""
+        with self._lock:
+            voice_active = (
+                self._active_voice_turn is not None
+                and not self._active_voice_turn["done"]
+            )
+            return bool(self._active_chat_tasks) or voice_active
+
     def consume_stopped_flag(self, task: asyncio.Task[Any]) -> bool:
         with self._lock:
             if task in self._stopped_chat_tasks:
@@ -568,6 +577,10 @@ def create_app(
         settings=settings,
         registry=registry,
     )
+    if resolved_agent.session_id is None:
+        latest_session_id = resolved_memory.get_latest_session_id()
+        if latest_session_id is not None:
+            resolved_agent.session_id = latest_session_id
 
     runtime = _ServerRuntime(
         event_bus=bus,
@@ -690,7 +703,7 @@ def create_app(
         session_id = body.session_id or resolved_agent.session_id
         if session_id is None:
             session_id = resolved_memory.create_session()
-            resolved_agent.session_id = session_id
+        resolved_agent.session_id = session_id
 
         async def _on_delta(delta: str) -> None:
             await bus.broadcast("token_delta", {"delta": delta, "session_id": session_id})
@@ -801,6 +814,76 @@ def create_app(
     async def post_request_permission(body: PermissionRequestBody) -> dict[str, Any]:
         status = await asyncio.to_thread(request_macos_permission, body.permission)
         return {"permissions": _serialize_permissions(status)}
+
+    @app.get("/api/sessions", dependencies=[Depends(require_auth)])
+    async def get_sessions(
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        return {
+            "sessions": [s.model_dump() for s in resolved_memory.list_sessions(limit=limit)],
+            "active_session_id": resolved_agent.session_id,
+        }
+
+    @app.post("/api/sessions/new", dependencies=[Depends(require_auth)])
+    async def post_new_session() -> dict[str, Any]:
+        if runtime.has_active_turn():
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot switch sessions while a turn is in progress",
+            )
+        resolved_agent.session_id = None
+        await bus.broadcast("session_changed", {"session_id": None})
+        return {"session_id": None}
+
+    @app.get("/api/sessions/{session_id}/messages", dependencies=[Depends(require_auth)])
+    async def get_session_messages(
+        session_id: str,
+        limit: int = Query(default=200, ge=1, le=1000),
+    ) -> dict[str, Any]:
+        if resolved_memory.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
+        return {
+            "session_id": session_id,
+            "messages": resolved_memory.get_messages(session_id, limit=limit),
+        }
+
+    @app.post("/api/sessions/{session_id}/select", dependencies=[Depends(require_auth)])
+    async def post_select_session(
+        session_id: str,
+        limit: int = Query(default=200, ge=1, le=1000),
+    ) -> dict[str, Any]:
+        if runtime.has_active_turn():
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot switch sessions while a turn is in progress",
+            )
+        if resolved_memory.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
+        resolved_agent.session_id = session_id
+        await bus.broadcast("session_changed", {"session_id": session_id})
+        return {
+            "session_id": session_id,
+            "messages": resolved_memory.get_messages(session_id, limit=limit),
+        }
+
+    @app.delete("/api/sessions/{session_id}", dependencies=[Depends(require_auth)])
+    async def delete_session(session_id: str) -> dict[str, Any]:
+        if session_id == resolved_agent.session_id and runtime.has_active_turn():
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot delete the active session while a turn is in progress",
+            )
+        deleted = resolved_memory.delete_session(session_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
+        if resolved_agent.session_id == session_id:
+            resolved_agent.session_id = None
+            await bus.broadcast("session_changed", {"session_id": None})
+        return {
+            "deleted": True,
+            "id": session_id,
+            "active_session_id": resolved_agent.session_id,
+        }
 
     @app.get("/api/memory", dependencies=[Depends(require_auth)])
     async def get_memory() -> dict[str, list[dict[str, Any]]]:

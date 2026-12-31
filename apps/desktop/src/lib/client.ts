@@ -6,6 +6,8 @@ import type {
   MemoryFact,
   PermissionKind,
   PermissionsStatus,
+  SessionMessagesResponse,
+  SessionsResponse,
   SidecarConnection,
   StatusResponse,
   WsEvent,
@@ -145,6 +147,39 @@ export class AlfredClient {
 
   getMemory(): Promise<{ memories: MemoryFact[] }> {
     return this.request("/api/memory");
+  }
+
+  getSessions(limit = 50): Promise<SessionsResponse> {
+    return this.request(`/api/sessions?limit=${encodeURIComponent(String(limit))}`);
+  }
+
+  getSessionMessages(sessionId: string, limit = 200): Promise<SessionMessagesResponse> {
+    return this.request(
+      `/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${encodeURIComponent(
+        String(limit),
+      )}`,
+    );
+  }
+
+  selectSession(sessionId: string, limit = 200): Promise<SessionMessagesResponse> {
+    return this.request(
+      `/api/sessions/${encodeURIComponent(sessionId)}/select?limit=${encodeURIComponent(
+        String(limit),
+      )}`,
+      { method: "POST" },
+    );
+  }
+
+  newSession(): Promise<{ session_id: null }> {
+    return this.request("/api/sessions/new", { method: "POST" });
+  }
+
+  deleteSession(
+    sessionId: string,
+  ): Promise<{ deleted: boolean; id: string; active_session_id: string | null }> {
+    return this.request(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+    });
   }
 
   deleteMemory(factId: number): Promise<{ deleted: boolean; id: number }> {

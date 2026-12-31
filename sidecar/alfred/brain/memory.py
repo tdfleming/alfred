@@ -18,6 +18,26 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _summarize_title(content: str, max_len: int = 60) -> str:
+    """Collapse whitespace and truncate a message snippet for a session title."""
+    collapsed = " ".join(content.split())
+    if not collapsed:
+        return ""
+    if len(collapsed) <= max_len:
+        return collapsed
+    return collapsed[: max_len - 1].rstrip() + "…"
+
+
+class SessionSummary(BaseModel):
+    """Lightweight summary of a persisted conversation session."""
+
+    id: str
+    title: str | None = None
+    created_at: str
+    updated_at: str
+    message_count: int = 0
+
+
 class MemoryFact(BaseModel):
     """A persistent user-remembered fact stored across sessions."""
 
@@ -156,6 +176,17 @@ class MemoryStore:
                 "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
                 (session_id, role, content, now),
             )
+            if role == "user":
+                snippet = _summarize_title(content)
+                if snippet:
+                    conn.execute(
+                        """
+                        UPDATE sessions
+                        SET title = ?
+                        WHERE id = ? AND (title IS NULL OR TRIM(title) = '')
+                        """,
+                        (snippet, session_id),
+                    )
 
     def get_messages(self, session_id: str, limit: int | None = None) -> list[dict[str, str]]:
         """Return messages for a session in chronological order."""
@@ -163,7 +194,7 @@ class MemoryStore:
             if limit is not None:
                 rows = conn.execute(
                     """
-                    SELECT role, content, created_at
+                    SELECT id, role, content, created_at
                     FROM (
                         SELECT id, role, content, created_at
                         FROM messages
@@ -178,7 +209,7 @@ class MemoryStore:
             else:
                 rows = conn.execute(
                     """
-                    SELECT role, content, created_at
+                    SELECT id, role, content, created_at
                     FROM messages
                     WHERE session_id = ?
                     ORDER BY id ASC
@@ -186,9 +217,102 @@ class MemoryStore:
                     (session_id,),
                 ).fetchall()
         return [
-            {"role": row["role"], "content": row["content"], "created_at": row["created_at"]}
+            {
+                "id": str(row["id"]),
+                "role": row["role"],
+                "content": row["content"],
+                "created_at": row["created_at"],
+            }
             for row in rows
         ]
+
+    @staticmethod
+    def _row_to_session_summary(row: sqlite3.Row) -> SessionSummary:
+        raw_title = row["title"]
+        if isinstance(raw_title, str) and raw_title.strip():
+            title: str | None = raw_title.strip()
+        else:
+            first_user = row["first_user_message"]
+            derived = _summarize_title(first_user) if isinstance(first_user, str) else ""
+            title = derived or None
+        return SessionSummary(
+            id=str(row["id"]),
+            title=title,
+            created_at=str(row["created_at"]),
+            updated_at=str(row["updated_at"]),
+            message_count=int(row["message_count"]),
+        )
+
+    def list_sessions(self, limit: int = 50) -> list[SessionSummary]:
+        """Return persisted sessions ordered by most recent activity first."""
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    s.id,
+                    s.title,
+                    s.created_at,
+                    COALESCE(MAX(m.created_at), s.created_at) AS updated_at,
+                    COUNT(m.id) AS message_count,
+                    (
+                        SELECT m2.content
+                        FROM messages m2
+                        WHERE m2.session_id = s.id AND m2.role = 'user'
+                        ORDER BY m2.id ASC
+                        LIMIT 1
+                    ) AS first_user_message
+                FROM sessions s
+                LEFT JOIN messages m ON m.session_id = s.id
+                GROUP BY s.id
+                ORDER BY
+                    COALESCE(MAX(m.created_at), s.created_at) DESC,
+                    COALESCE(MAX(m.id), 0) DESC,
+                    s.rowid DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [self._row_to_session_summary(row) for row in rows]
+
+    def get_session(self, session_id: str) -> SessionSummary | None:
+        """Return summary metadata for a single session, or None if not found."""
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    s.id,
+                    s.title,
+                    s.created_at,
+                    COALESCE(MAX(m.created_at), s.created_at) AS updated_at,
+                    COUNT(m.id) AS message_count,
+                    (
+                        SELECT m2.content
+                        FROM messages m2
+                        WHERE m2.session_id = s.id AND m2.role = 'user'
+                        ORDER BY m2.id ASC
+                        LIMIT 1
+                    ) AS first_user_message
+                FROM sessions s
+                LEFT JOIN messages m ON m.session_id = s.id
+                WHERE s.id = ?
+                GROUP BY s.id
+                """,
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_session_summary(row)
+
+    def get_latest_session_id(self) -> str | None:
+        """Return the ID of the most recently active session, or None if empty."""
+        sessions = self.list_sessions(limit=1)
+        return sessions[0].id if sessions else None
+
+    def delete_session(self, session_id: str) -> bool:
+        """Delete a session and cascade-delete its messages; return True if deleted."""
+        with self._lock, closing(self._connect()) as conn, conn:
+            cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            return cursor.rowcount > 0
 
     def record_action(self, entry: ActionLogEntry) -> ActionLogEntry:
         """Insert a tool action audit record and return it with its assigned ID."""

@@ -11,9 +11,11 @@ import type {
   MemoryFact,
   PermissionKind,
   PermissionsStatus,
+  SessionSummary,
   SidecarConnection,
   SplashStatus,
   StatusResponse,
+  StoredMessage,
   WsEvent,
 } from "../lib/types";
 
@@ -56,11 +58,20 @@ export interface UseAlfredResult {
   voiceEnabled: boolean;
   aecActive: boolean;
   messages: ChatMessage[];
+  sessions: SessionSummary[];
+  activeSessionId: string | null;
   pendingConfirm: ConfirmRequest | null;
   memories: MemoryFact[];
   logs: ActionLogEntry[];
   sending: boolean;
   sendMessage: (text: string) => Promise<void>;
+  refreshSessions: (options?: {
+    limit?: number;
+    hydrateIfEmpty?: boolean;
+  }) => Promise<void>;
+  selectSession: (sessionId: string) => Promise<void>;
+  startNewChat: () => Promise<void>;
+  deleteSession: (sessionId: string) => Promise<void>;
   resolveConfirm: (requestId: string, approved: boolean) => Promise<void>;
   setEffort: (mode: EffortMode) => Promise<void>;
   toggleVoice: (enabled?: boolean) => Promise<void>;
@@ -81,6 +92,16 @@ function makeMessageId(): string {
   return `msg-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+function toChatMessages(stored: StoredMessage[]): ChatMessage[] {
+  return stored.map((msg) => ({
+    id: `db-${msg.id}`,
+    role: msg.role,
+    content: msg.content,
+    streaming: false,
+    createdAt: msg.created_at,
+  }));
+}
+
 /**
  * Connects a Tauri webview to the Alfred sidecar over REST + WebSocket and
  * bridges Tauri lifecycle, visibility, and hotkey events.
@@ -92,6 +113,8 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
   const connectedRef = useRef(false);
   const sessionIdRef = useRef<string | null>(null);
   const streamingMsgIdRef = useRef<string | null>(null);
+  const sendingRef = useRef(false);
+  const hasHydratedSessionRef = useRef(false);
 
   const [connected, setConnected] = useState(false);
   const [sidecarError, setSidecarError] = useState<string | null>(null);
@@ -106,10 +129,22 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [aecActive, setAecActive] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<ConfirmRequest | null>(null);
   const [memories, setMemories] = useState<MemoryFact[]>([]);
   const [logs, setLogs] = useState<ActionLogEntry[]>([]);
   const [sending, setSending] = useState(false);
+
+  const setActiveSession = useCallback((nextId: string | null) => {
+    sessionIdRef.current = nextId;
+    setActiveSessionId(nextId);
+  }, []);
+
+  const setSendingState = useCallback((next: boolean) => {
+    sendingRef.current = next;
+    setSending(next);
+  }, []);
 
   const applyStatus = useCallback((next: StatusResponse) => {
     setStatus(next);
@@ -173,7 +208,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
         break;
       case "token_delta": {
         if (event.payload.session_id) {
-          sessionIdRef.current = event.payload.session_id;
+          setActiveSession(event.payload.session_id);
         }
         const delta = event.payload.delta;
         setMessages((prev) => {
@@ -237,11 +272,11 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
         break;
       case "turn_complete": {
         if (event.payload.session_id) {
-          sessionIdRef.current = event.payload.session_id;
+          setActiveSession(event.payload.session_id);
         }
         const activeId = streamingMsgIdRef.current;
         streamingMsgIdRef.current = null;
-        setSending(false);
+        setSendingState(false);
         setMessages((prev) => {
           if (activeId) {
             const idx = prev.findIndex((m) => m.id === activeId);
@@ -286,15 +321,51 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
       case "splash_status":
         setSplash(event.payload);
         break;
+      case "session_changed": {
+        const nextId = event.payload.session_id;
+        if (nextId === null) {
+          if (!sendingRef.current && streamingMsgIdRef.current === null) {
+            setActiveSession(null);
+            streamingMsgIdRef.current = null;
+            setMessages([]);
+          }
+          break;
+        }
+        if (
+          nextId !== sessionIdRef.current &&
+          !sendingRef.current &&
+          streamingMsgIdRef.current === null
+        ) {
+          setActiveSession(nextId);
+          const client = clientRef.current;
+          if (client?.hasValidToken) {
+            void client
+              .getSessionMessages(nextId)
+              .then((msgRes) => {
+                if (
+                  sessionIdRef.current === nextId &&
+                  !sendingRef.current &&
+                  streamingMsgIdRef.current === null
+                ) {
+                  setMessages(toChatMessages(msgRes.messages));
+                }
+              })
+              .catch(() => {
+                // Non-fatal; user can switch/refresh manually.
+              });
+          }
+        }
+        break;
+      }
       case "error":
         setLastError(`${event.payload.source}: ${event.payload.message}`);
-        setSending(false);
+        setSendingState(false);
         break;
       case "hide_for_capture":
       case "restore_after_capture":
         break;
     }
-  }, []);
+  }, [setActiveSession, setSendingState]);
 
   const connectWith = useCallback(
     (conn: SidecarConnection) => {
@@ -378,7 +449,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
           await listen("emergency_stop", () => {
             if (!active) return;
             setPendingConfirm(null);
-            setSending(false);
+            setSendingState(false);
             setState("stopped");
           }),
         );
@@ -422,7 +493,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
       return;
     }
 
-    setSending(true);
+    setSendingState(true);
     setLastError(null);
     setMessages((prev) => [
       ...prev,
@@ -436,12 +507,123 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
 
     try {
       const res = await client.sendChat(trimmed, sessionIdRef.current, "text");
-      sessionIdRef.current = res.session_id;
+      setActiveSession(res.session_id);
     } catch (err) {
-      setSending(false);
+      setSendingState(false);
       setLastError(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [setActiveSession, setSendingState]);
+
+  const refreshSessions = useCallback(
+    async (options: { limit?: number; hydrateIfEmpty?: boolean } = {}) => {
+      const client = clientRef.current;
+      if (!client || !client.hasValidToken) {
+        return;
+      }
+      const { limit = 50, hydrateIfEmpty = false } = options;
+      try {
+        const res = await client.getSessions(limit);
+        setSessions(res.sessions);
+
+        if (hydrateIfEmpty && !hasHydratedSessionRef.current) {
+          hasHydratedSessionRef.current = true;
+          const targetId = res.active_session_id ?? res.sessions[0]?.id ?? null;
+          if (
+            targetId &&
+            sessionIdRef.current === null &&
+            !sendingRef.current &&
+            streamingMsgIdRef.current === null
+          ) {
+            const msgRes = await client.getSessionMessages(targetId);
+            if (
+              !sendingRef.current &&
+              streamingMsgIdRef.current === null &&
+              sessionIdRef.current === null
+            ) {
+              setActiveSession(targetId);
+              setMessages(toChatMessages(msgRes.messages));
+            }
+          }
+        }
+      } catch (err) {
+        setLastError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [setActiveSession],
+  );
+
+  const selectSession = useCallback(
+    async (sessionId: string) => {
+      const client = clientRef.current;
+      if (
+        !client ||
+        !client.hasValidToken ||
+        sendingRef.current ||
+        streamingMsgIdRef.current !== null
+      ) {
+        return;
+      }
+      try {
+        const res = await client.selectSession(sessionId);
+        hasHydratedSessionRef.current = true;
+        setActiveSession(res.session_id);
+        streamingMsgIdRef.current = null;
+        setMessages(toChatMessages(res.messages));
+        setLastError(null);
+      } catch (err) {
+        setLastError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [setActiveSession],
+  );
+
+  const startNewChat = useCallback(async () => {
+    const client = clientRef.current;
+    if (
+      !client ||
+      !client.hasValidToken ||
+      sendingRef.current ||
+      streamingMsgIdRef.current !== null
+    ) {
+      return;
+    }
+    try {
+      await client.newSession();
+      hasHydratedSessionRef.current = true;
+      setActiveSession(null);
+      streamingMsgIdRef.current = null;
+      setMessages([]);
+      setLastError(null);
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    }
+  }, [setActiveSession]);
+
+  const deleteSession = useCallback(
+    async (sessionId: string) => {
+      const client = clientRef.current;
+      if (
+        !client ||
+        !client.hasValidToken ||
+        (sessionId === sessionIdRef.current &&
+          (sendingRef.current || streamingMsgIdRef.current !== null))
+      ) {
+        return;
+      }
+      try {
+        const res = await client.deleteSession(sessionId);
+        setSessions((prev) => prev.filter((item) => item.id !== sessionId));
+        if (sessionId === sessionIdRef.current) {
+          setActiveSession(res.active_session_id);
+          streamingMsgIdRef.current = null;
+          setMessages([]);
+        }
+      } catch (err) {
+        setLastError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [setActiveSession],
+  );
 
   const resolveConfirm = useCallback(async (requestId: string, approved: boolean) => {
     const client = clientRef.current;
@@ -502,7 +684,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
 
   const emergencyStop = useCallback(async () => {
     setPendingConfirm(null);
-    setSending(false);
+    setSendingState(false);
     setState("stopped");
     try {
       if (isTauriRuntime()) {
@@ -585,11 +767,17 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     voiceEnabled,
     aecActive,
     messages,
+    sessions,
+    activeSessionId,
     pendingConfirm,
     memories,
     logs,
     sending,
     sendMessage,
+    refreshSessions,
+    selectSession,
+    startNewChat,
+    deleteSession,
     resolveConfirm,
     setEffort,
     toggleVoice,

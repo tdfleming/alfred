@@ -36,11 +36,17 @@ export function HudWindow() {
     effortMode,
     voiceEnabled,
     messages,
+    sessions,
+    activeSessionId,
     pendingConfirm,
     memories,
     logs,
     sending,
     sendMessage,
+    refreshSessions,
+    selectSession,
+    startNewChat,
+    deleteSession,
     resolveConfirm,
     setEffort,
     toggleVoice,
@@ -127,7 +133,7 @@ export function HudWindow() {
     };
   }, []);
 
-  // Populate Logs and Memory drawers on connection and when text or voice turns settle.
+  // Populate Logs, Memory, and Chats drawers on connection and when text or voice turns settle.
   useEffect(() => {
     const isStreaming = messages.some((m) => m.streaming);
     const justConnected = connected && !prevConnectedRef.current;
@@ -148,8 +154,11 @@ export function HudWindow() {
       return;
     }
 
-    if (
-      justConnected ||
+    if (justConnected) {
+      void refreshLogs();
+      void refreshMemory();
+      void refreshSessions({ hydrateIfEmpty: true });
+    } else if (
       stateSettled ||
       sendingFinished ||
       streamingFinished ||
@@ -157,8 +166,17 @@ export function HudWindow() {
     ) {
       void refreshLogs();
       void refreshMemory();
+      void refreshSessions();
     }
-  }, [connected, state, sending, messages, refreshLogs, refreshMemory]);
+  }, [
+    connected,
+    state,
+    sending,
+    messages,
+    refreshLogs,
+    refreshMemory,
+    refreshSessions,
+  ]);
 
   // Press Escape to collapse back to the floating Orb.
   useEffect(() => {
@@ -183,6 +201,8 @@ export function HudWindow() {
     return () => window.removeEventListener("focus", handleFocus);
   }, [connected, refreshStatus]);
 
+  const isBusy = sending || messages.some((m) => m.streaming);
+
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
       <div
@@ -198,6 +218,8 @@ export function HudWindow() {
           effortMode={effortMode}
           onEffortChange={setEffort}
           onCollapseToOrb={collapseToOrb}
+          onNewChat={startNewChat}
+          newChatDisabled={isBusy}
         />
 
         <div className="flex min-h-0 flex-1">
@@ -230,9 +252,15 @@ export function HudWindow() {
           <SideDrawer
             logs={logs}
             memories={memories}
+            sessions={sessions}
+            activeSessionId={activeSessionId}
+            busy={isBusy}
             onRefreshLogs={() => refreshLogs()}
             onRefreshMemory={refreshMemory}
             onDeleteMemory={deleteMemory}
+            onRefreshSessions={() => refreshSessions()}
+            onSelectSession={selectSession}
+            onDeleteSession={deleteSession}
           />
         </div>
       </div>

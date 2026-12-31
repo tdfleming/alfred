@@ -7,6 +7,8 @@ export interface HudHeaderProps {
   effortMode: EffortMode;
   onEffortChange: (mode: EffortMode) => void | Promise<void>;
   onCollapseToOrb: () => void;
+  onNewChat?: () => void | Promise<void>;
+  newChatDisabled?: boolean;
 }
 
 const EFFORT_OPTIONS: { value: EffortMode; label: string }[] = [
@@ -43,6 +45,8 @@ export function HudHeader({
   effortMode,
   onEffortChange,
   onCollapseToOrb,
+  onNewChat,
+  newChatDisabled,
 }: HudHeaderProps) {
   const modelName = splash?.model || "Qwen4-35B-A3B";
   const isSplashOnline = Boolean(splash?.online);
@@ -85,6 +89,19 @@ export function HudHeader({
       </div>
 
       <div className="flex items-center gap-3">
+        {onNewChat && (
+          <button
+            type="button"
+            aria-label="New Chat"
+            title="Start a new chat"
+            disabled={!connected || Boolean(newChatDisabled)}
+            onClick={() => void onNewChat()}
+            className="rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-sky-500/60 hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            + New
+          </button>
+        )}
+
         <label className="flex items-center gap-2 text-xs text-slate-400">
           <span>Effort:</span>
           <select

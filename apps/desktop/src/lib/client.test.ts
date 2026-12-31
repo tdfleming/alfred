@@ -178,10 +178,15 @@ describe("AlfredClient", () => {
     await client.emergencyStop();
     await client.getMemory();
     await client.deleteMemory(42);
+    await client.getSessions(25);
+    await client.getSessionMessages("sess 1", 100);
+    await client.selectSession("sess 1", 150);
+    await client.newSession();
+    await client.deleteSession("sess 1");
     await client.getLogs(50);
     await client.requestPermission("accessibility");
 
-    expect(fetchMock).toHaveBeenCalledTimes(10);
+    expect(fetchMock).toHaveBeenCalledTimes(15);
     for (const [, init] of fetchMock.mock.calls) {
       const headers = new Headers(init?.headers);
       expect(headers.get("Authorization")).toBe("Bearer bearer-xyz");
@@ -196,9 +201,25 @@ describe("AlfredClient", () => {
     expect(fetchMock.mock.calls[6][0]).toBe("http://127.0.0.1:51000/api/memory");
     expect(fetchMock.mock.calls[7][0]).toBe("http://127.0.0.1:51000/api/memory/42");
     expect(fetchMock.mock.calls[7][1]?.method).toBe("DELETE");
-    expect(fetchMock.mock.calls[8][0]).toBe("http://127.0.0.1:51000/api/logs?limit=50");
-    expect(fetchMock.mock.calls[9][0]).toBe("http://127.0.0.1:51000/api/permissions/request");
-    expect(fetchMock.mock.calls[9][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[8][0]).toBe("http://127.0.0.1:51000/api/sessions?limit=25");
+    expect(fetchMock.mock.calls[9][0]).toBe(
+      "http://127.0.0.1:51000/api/sessions/sess%201/messages?limit=100",
+    );
+    expect(fetchMock.mock.calls[10][0]).toBe(
+      "http://127.0.0.1:51000/api/sessions/sess%201/select?limit=150",
+    );
+    expect(fetchMock.mock.calls[10][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[11][0]).toBe("http://127.0.0.1:51000/api/sessions/new");
+    expect(fetchMock.mock.calls[11][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[12][0]).toBe(
+      "http://127.0.0.1:51000/api/sessions/sess%201",
+    );
+    expect(fetchMock.mock.calls[12][1]?.method).toBe("DELETE");
+    expect(fetchMock.mock.calls[13][0]).toBe("http://127.0.0.1:51000/api/logs?limit=50");
+    expect(fetchMock.mock.calls[14][0]).toBe(
+      "http://127.0.0.1:51000/api/permissions/request",
+    );
+    expect(fetchMock.mock.calls[14][1]?.method).toBe("POST");
   });
 
   it("refuses REST and WS calls when token is empty", async () => {

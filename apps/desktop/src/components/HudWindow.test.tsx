@@ -7,6 +7,7 @@ import type {
   ChatMessage,
   ConfirmRequest,
   MemoryFact,
+  SessionSummary,
   TelemetrySnapshot,
 } from "../lib/types";
 import { HudWindow } from "../windows/HudWindow";
@@ -56,6 +57,22 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
       createdAt: "2026-12-30T18:11:02Z",
     },
   ];
+  const sessions: SessionSummary[] = [
+    {
+      id: "sess-latest",
+      title: "What's on my screen?",
+      created_at: "2026-12-30T18:11:00Z",
+      updated_at: "2026-12-30T18:11:02Z",
+      message_count: 2,
+    },
+    {
+      id: "sess-older",
+      title: "Morning briefing",
+      created_at: "2026-12-29T09:00:00Z",
+      updated_at: "2026-12-29T09:15:00Z",
+      message_count: 1,
+    },
+  ];
 
   return {
     connected: true,
@@ -83,11 +100,17 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     voiceEnabled: true,
     aecActive: true,
     messages,
+    sessions,
+    activeSessionId: "sess-latest",
     pendingConfirm: null,
     memories,
     logs,
     sending: false,
     sendMessage: vi.fn().mockResolvedValue(undefined),
+    refreshSessions: vi.fn().mockResolvedValue(undefined),
+    selectSession: vi.fn().mockResolvedValue(undefined),
+    startNewChat: vi.fn().mockResolvedValue(undefined),
+    deleteSession: vi.fn().mockResolvedValue(undefined),
     resolveConfirm: vi.fn().mockResolvedValue(undefined),
     setEffort: vi.fn().mockResolvedValue(undefined),
     toggleVoice: vi.fn().mockResolvedValue(undefined),
@@ -515,5 +538,98 @@ describe("HudWindow", () => {
     expect(safeLink).toHaveAttribute("href", "https://example.com/");
     expect(screen.queryByRole("link", { name: "Bad link" })).not.toBeInTheDocument();
     expect(screen.getByText("Bad link").tagName).toBe("SPAN");
+  });
+
+  it("hydrates sessions on connect, refreshes on turn settle, and wires New Chat and Chats tab", async () => {
+    const refreshSessions = vi.fn().mockResolvedValue(undefined);
+    const selectSession = vi.fn().mockResolvedValue(undefined);
+    const startNewChat = vi.fn().mockResolvedValue(undefined);
+    const deleteSession = vi.fn().mockResolvedValue(undefined);
+
+    const idleMessages: ChatMessage[] = [
+      {
+        id: "m1",
+        role: "user",
+        content: "What's on my screen?",
+        streaming: false,
+        createdAt: "2026-12-30T18:11:00Z",
+      },
+    ];
+
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        state: "idle",
+        sending: false,
+        messages: idleMessages,
+        refreshSessions,
+        selectSession,
+        startNewChat,
+        deleteSession,
+      }),
+    );
+
+    const { rerender } = render(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Initial connect triggers one-time hydration.
+    expect(refreshSessions).toHaveBeenCalledWith({ hydrateIfEmpty: true });
+
+    // + New button triggers startNewChat when idle.
+    const newBtn = screen.getByRole("button", { name: /new chat/i });
+    expect(newBtn).toBeEnabled();
+    fireEvent.click(newBtn);
+    expect(startNewChat).toHaveBeenCalledTimes(1);
+
+    // Switch to Chats tab in SideDrawer.
+    fireEvent.click(screen.getByRole("tab", { name: /chats/i }));
+    expect(refreshSessions).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Morning briefing")).toBeInTheDocument();
+    expect(screen.getByText(/2 msgs/)).toBeInTheDocument();
+    expect(screen.getByText(/1 msg · Dec 29/)).toBeInTheDocument();
+
+    const activeBtn = screen.getByRole("button", { name: /^What's on my screen\?/i });
+    expect(activeBtn).toHaveAttribute("aria-current", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Morning briefing/i }));
+    expect(selectSession).toHaveBeenCalledWith("sess-older");
+
+    fireEvent.click(screen.getByRole("button", { name: /Delete chat: Morning briefing/i }));
+    expect(deleteSession).toHaveBeenCalledWith("sess-older");
+
+    // Disable + New and switching while sending/streaming.
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        state: "thinking",
+        sending: true,
+        messages: idleMessages,
+        refreshSessions,
+        selectSession,
+        startNewChat,
+        deleteSession,
+      }),
+    );
+    rerender(<HudWindow />);
+    expect(screen.getByRole("button", { name: /new chat/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Morning briefing/i })).toBeDisabled();
+
+    // Settled turn refreshes sessions without hydrateIfEmpty.
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        state: "idle",
+        sending: false,
+        messages: idleMessages,
+        refreshSessions,
+        selectSession,
+        startNewChat,
+        deleteSession,
+      }),
+    );
+    rerender(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(refreshSessions).toHaveBeenLastCalledWith();
   });
 });

@@ -1,0 +1,239 @@
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { WsEvent } from "../lib/types";
+import { useAlfred } from "./useAlfred";
+
+const invokeMock = vi.fn();
+const listenMock = vi.fn();
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (...args: unknown[]) => listenMock(...args),
+}));
+
+class MockWebSocket {
+  static instances: MockWebSocket[] = [];
+  static OPEN = 1;
+  static CLOSED = 3;
+
+  readonly url: string;
+  readyState = MockWebSocket.OPEN;
+  onopen: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onclose: ((ev: CloseEvent) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  close = vi.fn(() => {
+    this.readyState = MockWebSocket.CLOSED;
+  });
+
+  constructor(url: string) {
+    this.url = url;
+    MockWebSocket.instances.push(this);
+  }
+
+  emitOpen(): void {
+    this.onopen?.(new Event("open"));
+  }
+
+  emitMessage(data: WsEvent): void {
+    this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent);
+  }
+}
+
+describe("useAlfred session management", () => {
+  beforeEach(() => {
+    MockWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", MockWebSocket as unknown as typeof WebSocket);
+    (window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> }).__TAURI_INTERNALS__ =
+      {};
+    invokeMock.mockReset();
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "get_sidecar_connection") {
+        return Promise.resolve({
+          base_url: "http://127.0.0.1:43210",
+          ws_url: "ws://127.0.0.1:43210/ws",
+          token: "tok-123",
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+    listenMock.mockReset();
+    listenMock.mockResolvedValue(() => {});
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    delete (window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> })
+      .__TAURI_INTERNALS__;
+  });
+
+  it("hydrates latest session messages, switches sessions, resets for new chat, and deletes active session", async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      const method = init?.method ?? "GET";
+
+      if (path === "/api/status") {
+        return {
+          ok: true,
+          json: async () => ({
+            splash: {
+              online: true,
+              model: "Qwen4-35B-A3B",
+              vision: true,
+              reasoning_efforts: ["low", "high"],
+              error: null,
+            },
+            permissions: {
+              microphone: true,
+              accessibility: true,
+              screen_recording: true,
+              all_granted: true,
+              instructions: [],
+            },
+            effort_mode: "auto",
+            voice_state: "idle",
+            voice_enabled: false,
+            aec_active: false,
+          }),
+        };
+      }
+      if (path === "/api/sessions" && method === "GET") {
+        return {
+          ok: true,
+          json: async () => ({
+            active_session_id: "sess-latest",
+            sessions: [
+              {
+                id: "sess-latest",
+                title: "Latest chat",
+                created_at: "2026-12-30T18:00:00Z",
+                updated_at: "2026-12-30T18:05:00Z",
+                message_count: 2,
+              },
+              {
+                id: "sess-older",
+                title: "Older chat",
+                created_at: "2026-12-29T10:00:00Z",
+                updated_at: "2026-12-29T10:05:00Z",
+                message_count: 1,
+              },
+            ],
+          }),
+        };
+      }
+      if (path === "/api/sessions/sess-latest/messages" && method === "GET") {
+        return {
+          ok: true,
+          json: async () => ({
+            session_id: "sess-latest",
+            messages: [
+              {
+                id: "1",
+                role: "user",
+                content: "Hello again",
+                created_at: "2026-12-30T18:00:00Z",
+              },
+              {
+                id: "2",
+                role: "assistant",
+                content: "Welcome back, sir.",
+                created_at: "2026-12-30T18:00:05Z",
+              },
+            ],
+          }),
+        };
+      }
+      if (path === "/api/sessions/sess-older/select" && method === "POST") {
+        return {
+          ok: true,
+          json: async () => ({
+            session_id: "sess-older",
+            messages: [
+              {
+                id: "10",
+                role: "user",
+                content: "Old question",
+                created_at: "2026-12-29T10:00:00Z",
+              },
+            ],
+          }),
+        };
+      }
+      if (path === "/api/sessions/new" && method === "POST") {
+        return {
+          ok: true,
+          json: async () => ({ session_id: null }),
+        };
+      }
+      if (path === "/api/sessions/sess-older" && method === "DELETE") {
+        return {
+          ok: true,
+          json: async () => ({
+            deleted: true,
+            id: "sess-older",
+            active_session_id: null,
+          }),
+        };
+      }
+
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result } = renderHook(() =>
+      useAlfred({ handleCaptureVisibility: false }),
+    );
+
+    await vi.waitFor(() => {
+      expect(MockWebSocket.instances).toHaveLength(1);
+    });
+
+    await act(async () => {
+      MockWebSocket.instances[0].emitOpen();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await result.current.refreshSessions({ hydrateIfEmpty: true });
+    });
+
+    expect(result.current.activeSessionId).toBe("sess-latest");
+    expect(result.current.sessions).toHaveLength(2);
+    expect(result.current.messages.map((m) => m.content)).toEqual([
+      "Hello again",
+      "Welcome back, sir.",
+    ]);
+    expect(result.current.messages[0].id).toBe("db-1");
+
+    // Switch to older session.
+    await act(async () => {
+      await result.current.selectSession("sess-older");
+    });
+    expect(result.current.activeSessionId).toBe("sess-older");
+    expect(result.current.messages.map((m) => m.content)).toEqual(["Old question"]);
+
+    // Delete active session clears activeSessionId and messages.
+    await act(async () => {
+      await result.current.deleteSession("sess-older");
+    });
+    expect(result.current.activeSessionId).toBeNull();
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.sessions.map((s) => s.id)).toEqual(["sess-latest"]);
+
+    // Re-select and reset via startNewChat.
+    await act(async () => {
+      await result.current.selectSession("sess-older");
+    });
+    expect(result.current.activeSessionId).toBe("sess-older");
+
+    await act(async () => {
+      await result.current.startNewChat();
+    });
+    expect(result.current.activeSessionId).toBeNull();
+    expect(result.current.messages).toEqual([]);
+  });
+});

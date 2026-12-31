@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from alfred.brain.memory import ActionLogEntry, MemoryFact, MemoryStore
+from alfred.brain.memory import ActionLogEntry, MemoryFact, MemoryStore, SessionSummary
 from alfred.config import Settings, load_settings
 
 
@@ -101,3 +101,74 @@ def test_memory_store_persists_facts_sessions_and_actions(tmp_path: Path) -> Non
     assert reopened.delete_memory(fact.id) is True
     assert reopened.delete_memory(fact.id) is False
     assert reopened.list_memories() == []
+
+
+def test_memory_store_session_titles_ordering_and_delete(tmp_path: Path) -> None:
+    db_path = tmp_path / "sessions.db"
+    store = MemoryStore(db_path)
+
+    assert store.get_latest_session_id() is None
+    assert store.list_sessions() == []
+    assert store.get_session("missing") is None
+    assert store.delete_session("missing") is False
+
+    # Explicit title is preserved even after user messages are appended.
+    explicit_id = store.create_session(title="Explicit title")
+    store.append_message(explicit_id, "user", "This should not overwrite the title.")
+    explicit = store.get_session(explicit_id)
+    assert isinstance(explicit, SessionSummary)
+    assert explicit.title == "Explicit title"
+    assert explicit.message_count == 1
+
+    # Untitled session auto-titles from its first user message (whitespace collapsed + truncated).
+    auto_id = store.create_session()
+    long_prompt = "   Refactor   the   session   switching   logic   so   that   it   truncates   cleanly   past sixty characters   "
+    store.append_message(auto_id, "user", long_prompt)
+    store.append_message(auto_id, "assistant", "Sure, let's look at memory.py.")
+    store.append_message(auto_id, "user", "Second user message should not change title.")
+    auto_session = store.get_session(auto_id)
+    assert auto_session is not None
+    assert auto_session.title is not None
+    assert auto_session.title.endswith("…")
+    assert len(auto_session.title) <= 60
+    assert "  " not in auto_session.title
+    assert auto_session.message_count == 3
+
+    # Messages include stringified id alongside role, content, created_at.
+    msgs = store.get_messages(auto_id)
+    assert len(msgs) == 3
+    for msg in msgs:
+        assert set(msg.keys()) == {"id", "role", "content", "created_at"}
+        assert msg["id"].isdigit()
+
+    # Legacy untitled session inserted directly with title = NULL derives title from first user message.
+    with sqlite3.connect(db_path) as conn, conn:
+        conn.execute(
+            "INSERT INTO sessions (id, title, created_at) VALUES (?, NULL, ?)",
+            ("legacy-1", "2026-01-01T00:00:00Z"),
+        )
+        conn.execute(
+            "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+            ("legacy-1", "user", "Legacy\n  prompt   here", "2026-01-01T00:00:01Z"),
+        )
+    legacy = store.get_session("legacy-1")
+    assert legacy is not None
+    assert legacy.title == "Legacy prompt here"
+    assert legacy.message_count == 1
+
+    # Ordering reflects most recent activity (appending to explicit_id bumps it to the top).
+    store.append_message(explicit_id, "assistant", "Latest reply.")
+    ordered = store.list_sessions()
+    assert [s.id for s in ordered] == [explicit_id, auto_id, "legacy-1"]
+    assert store.get_latest_session_id() == explicit_id
+
+    # Delete cascades to messages and returns False when repeated.
+    assert store.delete_session(auto_id) is True
+    assert store.delete_session(auto_id) is False
+    assert store.get_session(auto_id) is None
+    assert store.get_messages(auto_id) == []
+    with sqlite3.connect(db_path) as conn:
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?", (auto_id,)
+        ).fetchone()[0]
+    assert remaining == 0

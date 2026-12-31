@@ -1,15 +1,53 @@
 import { useState } from "react";
-import type { ActionLogEntry, MemoryFact } from "../lib/types";
+import type { ActionLogEntry, MemoryFact, SessionSummary } from "../lib/types";
 
 export interface SideDrawerProps {
   logs: ActionLogEntry[];
   memories: MemoryFact[];
+  sessions: SessionSummary[];
+  activeSessionId: string | null;
+  busy?: boolean;
   onRefreshLogs: () => void | Promise<void>;
   onRefreshMemory: () => void | Promise<void>;
   onDeleteMemory: (factId: number) => void | Promise<void>;
+  onRefreshSessions: () => void | Promise<void>;
+  onSelectSession: (sessionId: string) => void | Promise<void>;
+  onDeleteSession: (sessionId: string) => void | Promise<void>;
 }
 
-type DrawerTab = "logs" | "memory";
+type DrawerTab = "logs" | "memory" | "chats";
+
+function formatSessionTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso.slice(11, 16) || "--:--";
+  }
+  const now = new Date();
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (isToday) {
+    const hh = String(date.getHours()).padStart(2, "0");
+    const mm = String(date.getMinutes()).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+  const months = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
+  return `${months[date.getMonth()]} ${date.getDate()}`;
+}
 
 function formatLogTime(iso: string): string {
   const date = new Date(iso);
@@ -35,13 +73,19 @@ function statusBadge(entry: ActionLogEntry): { label: string; colorClass: string
   };
 }
 
-/** Right HUD drawer switching between live actions.log entries and persistent Memory facts. */
+/** Right HUD drawer switching between live actions.log entries, persistent Memory facts, and Chats. */
 export function SideDrawer({
   logs,
   memories,
+  sessions,
+  activeSessionId,
+  busy = false,
   onRefreshLogs,
   onRefreshMemory,
   onDeleteMemory,
+  onRefreshSessions,
+  onSelectSession,
+  onDeleteSession,
 }: SideDrawerProps) {
   const [activeTab, setActiveTab] = useState<DrawerTab>("logs");
 
@@ -49,8 +93,10 @@ export function SideDrawer({
     setActiveTab(tab);
     if (tab === "logs") {
       void onRefreshLogs();
-    } else {
+    } else if (tab === "memory") {
       void onRefreshMemory();
+    } else {
+      void onRefreshSessions();
     }
   };
 
@@ -86,6 +132,19 @@ export function SideDrawer({
           }`}
         >
           Memory
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "chats"}
+          onClick={() => handleSelectTab("chats")}
+          className={`flex-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+            activeTab === "chats"
+              ? "bg-slate-800 text-white shadow-sm"
+              : "text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+          }`}
+        >
+          Chats
         </button>
       </div>
 
@@ -137,7 +196,7 @@ export function SideDrawer({
             </ul>
           )}
         </div>
-      ) : (
+      ) : activeTab === "memory" ? (
         <div
           role="tabpanel"
           aria-label="Memory"
@@ -180,6 +239,82 @@ export function SideDrawer({
                   </button>
                 </li>
               ))}
+            </ul>
+          )}
+        </div>
+      ) : (
+        <div
+          role="tabpanel"
+          aria-label="Chats"
+          className="min-h-0 flex-1 overflow-y-auto p-3"
+        >
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">
+              Conversations
+            </span>
+            <button
+              type="button"
+              onClick={() => void onRefreshSessions()}
+              className="text-[11px] text-slate-400 hover:text-slate-200"
+            >
+              Refresh
+            </button>
+          </div>
+          {sessions.length === 0 ? (
+            <p className="text-xs text-slate-500">No saved chats yet.</p>
+          ) : (
+            <ul className="space-y-2">
+              {sessions.map((session) => {
+                const isActive = session.id === activeSessionId;
+                const label = session.title?.trim() || "New chat";
+                const msgLabel = session.message_count === 1 ? "msg" : "msgs";
+                return (
+                  <li
+                    key={session.id}
+                    className={`flex items-start justify-between gap-2 rounded-lg border p-2 text-xs transition ${
+                      isActive
+                        ? "border-sky-500/50 bg-sky-500/10"
+                        : "border-slate-800/80 bg-slate-900/60 hover:border-slate-700"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-current={isActive ? "true" : undefined}
+                      onClick={() => void onSelectSession(session.id)}
+                      className="min-w-0 flex-1 text-left disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        {isActive && (
+                          <span
+                            aria-hidden="true"
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400"
+                          />
+                        )}
+                        <span
+                          className={`truncate font-medium ${
+                            isActive ? "text-sky-100" : "text-slate-200"
+                          }`}
+                        >
+                          {label}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 font-mono text-[10px] text-slate-400">
+                        {session.message_count} {msgLabel} · {formatSessionTime(session.updated_at)}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete chat: ${label}`}
+                      disabled={busy && isActive}
+                      onClick={() => void onDeleteSession(session.id)}
+                      className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-slate-400 transition hover:bg-rose-500/20 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      ✕
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

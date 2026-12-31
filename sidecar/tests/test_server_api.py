@@ -1060,3 +1060,171 @@ def test_request_permission_endpoint_validates_auth_and_kind(
         assert perms["all_granted"] is False
         assert isinstance(perms["instructions"], list)
         assert any("Screen Recording" in item for item in perms["instructions"])
+
+
+def test_sessions_endpoints_auth_restore_switch_new_delete(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+
+    older_id = memory.create_session()
+    memory.append_message(older_id, "user", "First older question")
+    memory.append_message(older_id, "assistant", "First older answer")
+
+    latest_id = memory.create_session()
+    memory.append_message(latest_id, "user", "Latest question")
+    memory.append_message(latest_id, "assistant", "Latest answer")
+
+    agent = _FakeAgent(memory)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=agent,
+    )
+
+    with TestClient(app) as client:
+        # Startup restores agent.session_id to the most recent session.
+        assert agent.session_id == latest_id
+
+        # All session routes require bearer auth.
+        assert client.get("/api/sessions").status_code == 401
+        assert client.post("/api/sessions/new").status_code == 401
+        assert client.get(f"/api/sessions/{latest_id}/messages").status_code == 401
+        assert client.post(f"/api/sessions/{latest_id}/select").status_code == 401
+        assert client.delete(f"/api/sessions/{latest_id}").status_code == 401
+
+        with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
+            list_resp = client.get("/api/sessions", headers=_auth_headers())
+            assert list_resp.status_code == 200
+            list_body = list_resp.json()
+            assert list_body["active_session_id"] == latest_id
+            assert [s["id"] for s in list_body["sessions"]] == [latest_id, older_id]
+            assert list_body["sessions"][0]["title"] == "Latest question"
+            assert list_body["sessions"][0]["message_count"] == 2
+
+            # GET messages returns chronological messages with IDs (404 on unknown).
+            assert (
+                client.get("/api/sessions/nonexistent/messages", headers=_auth_headers()).status_code
+                == 404
+            )
+            msgs_resp = client.get(f"/api/sessions/{older_id}/messages", headers=_auth_headers())
+            assert msgs_resp.status_code == 200
+            assert [(m["role"], m["content"]) for m in msgs_resp.json()["messages"]] == [
+                ("user", "First older question"),
+                ("assistant", "First older answer"),
+            ]
+
+            # POST /api/sessions/new clears active session lazily (no empty row created).
+            new_resp = client.post("/api/sessions/new", headers=_auth_headers())
+            assert new_resp.status_code == 200
+            assert new_resp.json() == {"session_id": None}
+            assert agent.session_id is None
+            assert len(memory.list_sessions()) == 2
+            assert ws.receive_json() == {
+                "type": "session_changed",
+                "payload": {"session_id": None},
+            }
+
+            # POST /api/sessions/{id}/select sets active session and broadcasts session_changed.
+            assert (
+                client.post("/api/sessions/nonexistent/select", headers=_auth_headers()).status_code
+                == 404
+            )
+            select_resp = client.post(f"/api/sessions/{older_id}/select", headers=_auth_headers())
+            assert select_resp.status_code == 200
+            select_body = select_resp.json()
+            assert select_body["session_id"] == older_id
+            assert len(select_body["messages"]) == 2
+            assert agent.session_id == older_id
+            assert ws.receive_json() == {
+                "type": "session_changed",
+                "payload": {"session_id": older_id},
+            }
+
+            # POST /api/chat with explicit session_id syncs agent.session_id.
+            chat_resp = client.post(
+                "/api/chat",
+                headers=_auth_headers(),
+                json={"message": "Follow up", "session_id": latest_id},
+            )
+            assert chat_resp.status_code == 200
+            assert agent.session_id == latest_id
+            for _ in range(4):
+                ws.receive_json()
+
+            # Deleting a non-active session leaves active_session_id untouched.
+            del_other = client.delete(f"/api/sessions/{older_id}", headers=_auth_headers())
+            assert del_other.status_code == 200
+            assert del_other.json() == {
+                "deleted": True,
+                "id": older_id,
+                "active_session_id": latest_id,
+            }
+            assert agent.session_id == latest_id
+
+            # Deleting the active session clears agent.session_id and broadcasts session_changed.
+            del_active = client.delete(f"/api/sessions/{latest_id}", headers=_auth_headers())
+            assert del_active.status_code == 200
+            assert del_active.json() == {
+                "deleted": True,
+                "id": latest_id,
+                "active_session_id": None,
+            }
+            assert agent.session_id is None
+            assert ws.receive_json() == {
+                "type": "session_changed",
+                "payload": {"session_id": None},
+            }
+
+            # Repeating delete returns 404.
+            assert (
+                client.delete(f"/api/sessions/{latest_id}", headers=_auth_headers()).status_code
+                == 404
+            )
+
+
+def test_sessions_endpoints_return_409_while_chat_turn_is_active(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    sid = memory.create_session(title="Busy session")
+    memory.append_message(sid, "user", "Hello")
+
+    agent = _FakeAgent(memory, delay_seconds=0.35)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=agent,
+    )
+
+    with TestClient(app) as client:
+        chat_result: dict[str, int] = {}
+
+        def _send_chat() -> None:
+            resp = client.post(
+                "/api/chat",
+                headers=_auth_headers(),
+                json={"message": "Slow turn", "session_id": sid},
+            )
+            chat_result["status"] = resp.status_code
+
+        worker = threading.Thread(target=_send_chat, daemon=True)
+        worker.start()
+
+        deadline = time.monotonic() + 2.0
+        while not app.state.runtime.has_active_turn():
+            assert time.monotonic() < deadline, "Chat turn did not become active in time"
+            time.sleep(0.01)
+
+        assert client.post("/api/sessions/new", headers=_auth_headers()).status_code == 409
+        assert (
+            client.post(f"/api/sessions/{sid}/select", headers=_auth_headers()).status_code == 409
+        )
+        assert client.delete(f"/api/sessions/{sid}", headers=_auth_headers()).status_code == 409
+
+        worker.join(timeout=2.0)
+        assert chat_result["status"] == 200
