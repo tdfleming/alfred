@@ -482,44 +482,106 @@ def _build_voice_pipeline(
     return pipeline
 
 
-async def _run_cli(args: argparse.Namespace) -> int:
-    settings = load_settings(Path(args.config) if args.config else None)
-    if args.effort:
-        settings.effort_mode = args.effort
+def _cancel_task_threadsafe(task: asyncio.Task[None]) -> None:
+    """Cancel an asyncio task safely from either its owning loop thread or another thread."""
+    if task.done():
+        return
+    task_loop = task.get_loop()
+    if task_loop.is_closed():
+        return
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+    if running_loop is task_loop:
+        task.cancel()
+        return
+    try:
+        task_loop.call_soon_threadsafe(task.cancel)
+    except RuntimeError:
+        pass
 
-    memory = MemoryStore(settings.db_path)
-    client = SplashClient(settings)
-    pipeline_holder: dict[str, Any | None] = {"pipeline": None}
-    confirm_lock = threading.Lock()
-    confirm_state: dict[str, Any] = {
-        "active_id": None,
-        "stop_event": None,
-        "repl_busy": False,
-    }
-    bg_tasks: set[asyncio.Task[None]] = set()
-    loop = asyncio.get_running_loop()
 
-    def _track_bg(task: asyncio.Task[None]) -> None:
-        bg_tasks.add(task)
-        task.add_done_callback(bg_tasks.discard)
+class _CLIRuntimeCoordinator:
+    """Coordinates CLI confirmation prompts, voice confirmation tasks, and emergency stop."""
 
-    def _stop_prompt_waiter(request_id: str | None = None) -> None:
-        with confirm_lock:
-            if request_id is not None and confirm_state["active_id"] != request_id:
+    def __init__(self, agent: Agent) -> None:
+        self.agent = agent
+        self.pipeline: Any | None = None
+        self.confirm_mgr: ConfirmationManager | None = None
+        self._lock = threading.Lock()
+        self._active_id: str | None = None
+        self._stop_event: threading.Event | None = None
+        self._repl_busy = False
+        self._confirm_tasks: dict[str, asyncio.Task[None]] = {}
+        self._bg_tasks: set[asyncio.Task[None]] = set()
+
+    @property
+    def active_confirm_id(self) -> str | None:
+        with self._lock:
+            return self._active_id
+
+    def set_repl_busy(self, busy: bool) -> None:
+        with self._lock:
+            self._repl_busy = bool(busy)
+
+    def _track_bg(self, task: asyncio.Task[None]) -> None:
+        with self._lock:
+            self._bg_tasks.add(task)
+
+        def _discard(done: asyncio.Task[None]) -> None:
+            with self._lock:
+                self._bg_tasks.discard(done)
+
+        task.add_done_callback(_discard)
+
+    def _stop_prompt_waiter(self, request_id: str | None = None) -> None:
+        with self._lock:
+            if request_id is not None and self._active_id != request_id:
                 return
-            stop_ev: threading.Event | None = confirm_state["stop_event"]
-            confirm_state["active_id"] = None
-            confirm_state["stop_event"] = None
+            stop_ev = self._stop_event
+            self._active_id = None
+            self._stop_event = None
         if stop_ev is not None:
             stop_ev.set()
 
-    confirm_mgr_holder: dict[str, ConfirmationManager] = {}
+    def _pop_and_cancel_confirm_task(self, request_id: str) -> None:
+        with self._lock:
+            task = self._confirm_tasks.pop(request_id, None)
+        if task is not None:
+            _cancel_task_threadsafe(task)
 
-    async def _prompt_cli_confirm(req: ConfirmRequest, stop_ev: threading.Event) -> None:
+    def _cancel_all_confirm_tasks(self) -> None:
+        with self._lock:
+            tasks = list(self._confirm_tasks.values())
+            self._confirm_tasks.clear()
+        for task in tasks:
+            _cancel_task_threadsafe(task)
+
+    async def _enter_voice_confirm(self, request_id: str, speech: str, destructive: bool) -> None:
+        current = asyncio.current_task()
+        try:
+            with self._lock:
+                if self._active_id != request_id:
+                    return
+                pipeline = self.pipeline
+            if pipeline is None:
+                return
+            await pipeline.enter_confirmation(request_id, speech, destructive=destructive)
+        except asyncio.CancelledError:
+            return
+        finally:
+            with self._lock:
+                if self._confirm_tasks.get(request_id) is current:
+                    self._confirm_tasks.pop(request_id, None)
+
+    async def _prompt_cli_confirm(self, req: ConfirmRequest, stop_ev: threading.Event) -> None:
         raw = await asyncio.to_thread(_read_line_interruptible, stop_ev)
         if stop_ev.is_set():
             return
-        mgr = confirm_mgr_holder["mgr"]
+        mgr = self.confirm_mgr
+        if mgr is None:
+            return
         if raw is None:
             mgr.resolve(req.request_id, False, "cli")
             return
@@ -530,71 +592,96 @@ async def _run_cli(args: argparse.Namespace) -> int:
         else:
             mgr.resolve(req.request_id, decision, "cli")
 
-    async def _on_confirm_request(req: ConfirmRequest) -> None:
+    async def on_confirm_request(self, req: ConfirmRequest) -> None:
         tag = "CONFIRM - DESTRUCTIVE" if req.destructive else "CONFIRM"
         print(f"\n[{tag}] {req.tool_name}: {req.summary}", flush=True)
         stop_ev = threading.Event()
-        with confirm_lock:
-            confirm_state["active_id"] = req.request_id
-            confirm_state["stop_event"] = stop_ev
-            repl_busy = bool(confirm_state["repl_busy"])
+        with self._lock:
+            self._active_id = req.request_id
+            self._stop_event = stop_ev
+            repl_busy = self._repl_busy
+            pipeline = self.pipeline
 
         prompt_hint = "[y/N] " if req.destructive else "[y/n] "
-        pipeline = pipeline_holder["pipeline"]
         if pipeline is not None:
             speech = (
                 f"Confirm destructive action: {req.summary}. Say yes confirm or no cancel."
                 if req.destructive
                 else f"Confirm {req.summary}. Say allow or deny."
             )
-            _track_bg(
-                asyncio.create_task(
-                    pipeline.enter_confirmation(
-                        req.request_id, speech, destructive=req.destructive
-                    )
-                )
+            enter_task = asyncio.create_task(
+                self._enter_voice_confirm(req.request_id, speech, req.destructive)
             )
+            should_cancel = False
+            with self._lock:
+                if self._active_id == req.request_id:
+                    self._confirm_tasks[req.request_id] = enter_task
+                else:
+                    should_cancel = True
+            if should_cancel:
+                enter_task.cancel()
+            else:
+                self._track_bg(enter_task)
             print(f"Approve via voice or type {prompt_hint}", end="", flush=True)
         else:
             print(f"Approve? {prompt_hint}", end="", flush=True)
 
         if repl_busy:
-            _track_bg(asyncio.create_task(_prompt_cli_confirm(req, stop_ev)))
+            self._track_bg(asyncio.create_task(self._prompt_cli_confirm(req, stop_ev)))
 
-    def _on_confirm_resolved(request_id: str, approved: bool, source: str) -> None:
-        _stop_prompt_waiter(request_id)
-        pipeline = pipeline_holder["pipeline"]
+    def on_confirm_resolved(self, request_id: str, approved: bool, source: str) -> None:
+        self._stop_prompt_waiter(request_id)
+        self._pop_and_cancel_confirm_task(request_id)
+        pipeline = self.pipeline
         if pipeline is not None:
             pipeline.exit_confirmation()
         outcome = "approved" if approved else "denied"
         print(f"\n[confirm] {outcome} ({source})", flush=True)
 
+    def emergency_stop(self) -> None:
+        self.agent.cancel()
+        if self.confirm_mgr is not None:
+            self.confirm_mgr.cancel_all()
+        self._stop_prompt_waiter()
+        self._cancel_all_confirm_tasks()
+        pipeline = self.pipeline
+        if pipeline is not None:
+            try:
+                from alfred.voice.pipeline import VoiceState
+
+                pipeline.interrupt(VoiceState.IDLE)
+            except Exception:
+                pass
+
+
+async def _run_cli(args: argparse.Namespace) -> int:
+    settings = load_settings(Path(args.config) if args.config else None)
+    if args.effort:
+        settings.effort_mode = args.effort
+
+    memory = MemoryStore(settings.db_path)
+    client = SplashClient(settings)
+    loop = asyncio.get_running_loop()
+
+    # Placeholder agent is replaced immediately after registry construction.
+    coordinator = _CLIRuntimeCoordinator(agent=None)  # type: ignore[arg-type]
+
     confirm_mgr = ConfirmationManager(
         timeout_seconds=float(settings.safety.confirm_timeout_seconds),
-        on_request=_on_confirm_request,
-        on_resolved=_on_confirm_resolved,
+        on_request=coordinator.on_confirm_request,
+        on_resolved=coordinator.on_confirm_resolved,
     )
-    confirm_mgr_holder["mgr"] = confirm_mgr
+    coordinator.confirm_mgr = confirm_mgr
 
     registry, confirm_mgr = build_tool_registry(settings, memory, confirm_mgr=confirm_mgr)
     agent = Agent(client=client, memory=memory, settings=settings, registry=registry)
-
-    def _emergency_stop() -> None:
-        agent.cancel()
-        confirm_mgr.cancel_all()
-        _stop_prompt_waiter()
-        pipeline = pipeline_holder["pipeline"]
-        if pipeline is not None:
-            try:
-                pipeline.interrupt()
-            except Exception:
-                pass
+    coordinator.agent = agent
 
     def _schedule_emergency_stop() -> None:
         if loop.is_closed():
             return
         try:
-            loop.call_soon_threadsafe(_emergency_stop)
+            loop.call_soon_threadsafe(coordinator.emergency_stop)
         except RuntimeError:
             pass
 
@@ -606,8 +693,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
 
     try:
         if args.once:
-            with confirm_lock:
-                confirm_state["repl_busy"] = True
+            coordinator.set_repl_busy(True)
             try:
                 await agent.run_turn(
                     args.once,
@@ -616,8 +702,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
                     on_tool_call=_on_tool_call,
                 )
             finally:
-                with confirm_lock:
-                    confirm_state["repl_busy"] = False
+                coordinator.set_repl_busy(False)
             print()
             return 0
 
@@ -642,7 +727,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
 
         if args.voice:
             pipeline = _build_voice_pipeline(settings, agent, confirm_mgr=confirm_mgr)
-            pipeline_holder["pipeline"] = pipeline
+            coordinator.pipeline = pipeline
             await pipeline.start()
             aec_badge = "AEC=on" if pipeline.audio_io.aec_active else "AEC=off"
             print(
@@ -664,14 +749,16 @@ async def _run_cli(args: argparse.Namespace) -> int:
                 continue
 
             if text.startswith("/"):
-                action = _handle_slash_command(text, agent, memory, on_stop=_emergency_stop)
+                action = _handle_slash_command(
+                    text, agent, memory, on_stop=coordinator.emergency_stop
+                )
                 if action == "quit":
                     break
                 if action == "status":
                     health = await client.check_health()
                     print(health.model_dump())
                 elif action == "listen":
-                    pipeline = pipeline_holder["pipeline"]
+                    pipeline = coordinator.pipeline
                     if pipeline is not None:
                         pipeline.trigger_listen()
                         print("Listening... speak now.")
@@ -679,8 +766,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
                         await _run_mic_diagnostic(settings)
                 continue
 
-            with confirm_lock:
-                pending_id = confirm_state["active_id"]
+            pending_id = coordinator.active_confirm_id
             if pending_id is not None:
                 parsed = _parse_cli_confirm_answer(text)
                 if parsed is not None:
@@ -688,8 +774,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
                     continue
 
             print("alfred> ", end="", flush=True)
-            with confirm_lock:
-                confirm_state["repl_busy"] = True
+            coordinator.set_repl_busy(True)
             try:
                 await agent.run_turn(
                     text,
@@ -698,13 +783,12 @@ async def _run_cli(args: argparse.Namespace) -> int:
                     on_tool_call=_on_tool_call,
                 )
             finally:
-                with confirm_lock:
-                    confirm_state["repl_busy"] = False
+                coordinator.set_repl_busy(False)
             print()
     finally:
         hotkey.stop()
-        _emergency_stop()
-        pipeline = pipeline_holder["pipeline"]
+        coordinator.emergency_stop()
+        pipeline = coordinator.pipeline
         if pipeline is not None:
             await pipeline.stop()
         await client.aclose()

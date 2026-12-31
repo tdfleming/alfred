@@ -482,3 +482,160 @@ async def test_cli_registers_builtin_tools_and_stop_command(tmp_path: Path) -> N
     # Also ensure confirm_mgr.cancel_all works directly
     assert confirm_mgr.cancel_all() == 1
     assert await pending == (False, "cancelled")
+
+
+@pytest.mark.asyncio
+async def test_cli_emergency_stop_settles_voice_pipeline_to_idle(tmp_path: Path) -> None:
+    """Emergency stop transitions VoicePipeline to IDLE instead of opening LISTENING."""
+    from alfred.cli import _CLIRuntimeCoordinator
+    from alfred.voice.pipeline import VoicePipeline, VoiceState
+
+    class _FakeAudioIO:
+        aec_active = True
+
+        def __init__(self) -> None:
+            self.stopped = 0
+
+        def start_capture(self, _cb: Any) -> None:
+            pass
+
+        def stop_capture(self) -> None:
+            pass
+
+        def stop_playback(self) -> None:
+            self.stopped += 1
+
+        def is_playing(self) -> bool:
+            return False
+
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    client = _SequenceFakeClient([])
+    agent = Agent(client=client, memory=memory, settings=settings, registry=None)
+    audio_io = _FakeAudioIO()
+    pipeline = VoicePipeline(settings, audio_io)
+    await pipeline.start()
+
+    coordinator = _CLIRuntimeCoordinator(agent)
+    coordinator.pipeline = pipeline
+
+    try:
+        for active_state in (
+            VoiceState.SPEAKING,
+            VoiceState.THINKING,
+            VoiceState.AWAITING_CONFIRMATION,
+            VoiceState.LISTENING,
+        ):
+            pipeline._set_state(active_state)
+            coordinator.emergency_stop()
+            assert pipeline.state == VoiceState.IDLE
+    finally:
+        await pipeline.stop()
+
+
+@pytest.mark.asyncio
+async def test_cli_confirm_resolution_cancels_queued_and_inflight_voice_prompt(
+    tmp_path: Path,
+) -> None:
+    """Resolving or stopping cancels queued enter_confirmation tasks before stale entry."""
+    import threading
+    import time
+
+    from alfred.cli import _CLIRuntimeCoordinator
+
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    client = _SequenceFakeClient([])
+    agent = Agent(client=client, memory=memory, settings=settings, registry=None)
+
+    enter_calls: list[str] = []
+    exit_calls: list[int] = []
+    enter_started = asyncio.Event()
+    enter_cancelled = asyncio.Event()
+    hold_enter = asyncio.Event()
+
+    class _SpyPipeline:
+        async def enter_confirmation(
+            self, request_id: str, _prompt: str, *, destructive: bool = False
+        ) -> None:
+            enter_calls.append(request_id)
+            enter_started.set()
+            try:
+                await hold_enter.wait()
+            except asyncio.CancelledError:
+                enter_cancelled.set()
+                raise
+
+        def exit_confirmation(self) -> None:
+            exit_calls.append(len(exit_calls) + 1)
+
+        def interrupt(self, _next_state: Any = None) -> bool:
+            return True
+
+    coordinator = _CLIRuntimeCoordinator(agent)
+    coordinator.pipeline = _SpyPipeline()
+
+    # Case 1: Resolved immediately after on_confirm_request, before queued task runs.
+    req1 = ConfirmRequest(
+        request_id="req-race-1",
+        tool_name="run_shell",
+        summary="echo hi",
+        destructive=True,
+        expires_at=time.time() + 30.0,
+    )
+    await coordinator.on_confirm_request(req1)
+    coordinator.on_confirm_resolved(req1.request_id, True, "cli")
+    await asyncio.sleep(0.02)
+    assert enter_calls == []
+    assert len(exit_calls) == 1
+    assert coordinator._confirm_tasks == {}
+
+    # Case 2: Emergency stop immediately after on_confirm_request, before queued task runs.
+    req2 = ConfirmRequest(
+        request_id="req-race-2",
+        tool_name="delete_file",
+        summary="Delete note",
+        destructive=True,
+        expires_at=time.time() + 30.0,
+    )
+    await coordinator.on_confirm_request(req2)
+    coordinator.emergency_stop()
+    await asyncio.sleep(0.02)
+    assert enter_calls == []
+    assert coordinator._confirm_tasks == {}
+
+    # Case 3: Resolved from another thread before queued task runs.
+    req3 = ConfirmRequest(
+        request_id="req-race-3",
+        tool_name="write_note",
+        summary="Write note",
+        expires_at=time.time() + 30.0,
+    )
+    await coordinator.on_confirm_request(req3)
+    thread = threading.Thread(
+        target=coordinator.on_confirm_resolved,
+        args=(req3.request_id, False, "voice"),
+    )
+    thread.start()
+    thread.join(timeout=1.0)
+    await asyncio.sleep(0.02)
+    assert enter_calls == []
+    assert len(exit_calls) == 2
+    assert coordinator._confirm_tasks == {}
+
+    # Case 4: Resolved mid-flight while enter_confirmation is awaiting.
+    req4 = ConfirmRequest(
+        request_id="req-inflight-4",
+        tool_name="close_app",
+        summary="Quit Safari",
+        expires_at=time.time() + 30.0,
+    )
+    await coordinator.on_confirm_request(req4)
+    await asyncio.wait_for(enter_started.wait(), timeout=1.0)
+    coordinator.on_confirm_resolved(req4.request_id, False, "timeout")
+    await asyncio.wait_for(enter_cancelled.wait(), timeout=1.0)
+    await asyncio.sleep(0.02)
+    assert enter_calls == ["req-inflight-4"]
+    assert len(exit_calls) == 3
+    assert coordinator._confirm_tasks == {}
+
