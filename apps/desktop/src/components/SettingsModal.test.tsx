@@ -39,12 +39,14 @@ async function open(overrides: Partial<SettingsModalProps> = {}) {
       { id: "bm_george", label: "George" },
       { id: "bm_lewis", label: "Lewis" },
     ],
+    ttsEngine: "kokoro",
     mcpServers: [],
     updateStatus: null,
     covered: false,
     onLoad: vi.fn().mockResolvedValue(makeSnapshot()),
     onSave: vi.fn().mockResolvedValue(makeSnapshot()),
     onTestModel: vi.fn(),
+    onPreviewVoice: vi.fn().mockResolvedValue(undefined),
     onOpenMcp: vi.fn(),
     onOpenUpdates: vi.fn(),
     onClose: vi.fn(),
@@ -101,6 +103,21 @@ describe("SettingsModal", () => {
     save();
     expect(await screen.findByText("must be on this Mac")).toBeInTheDocument();
     expect(screen.getByLabelText("Server address")).toHaveValue("https://example.com");
+  });
+
+  it("plays the chosen voice and speed before they are saved", async () => {
+    const { props } = await open();
+    go("Voice");
+    type("Voice", "bm_lewis");
+    type("Speaking speed", "5");
+    fireEvent.click(screen.getByRole("button", { name: "Hear this voice" }));
+    expect(screen.getByText("Choose a speed from 0.75 to 1.4 first.")).toBeInTheDocument();
+    type("Speaking speed", "1.2");
+    fireEvent.click(screen.getByRole("button", { name: "Hear this voice" }));
+    await screen.findByRole("button", { name: "Hear this voice" });
+    expect(props.onPreviewVoice).toHaveBeenCalledOnce();
+    expect(props.onPreviewVoice).toHaveBeenCalledWith({ voice: "bm_lewis", speed: 1.2 });
+    expect(props.onSave).not.toHaveBeenCalled();
   });
 
   it("resets to the default and locks settings from the environment", async () => {

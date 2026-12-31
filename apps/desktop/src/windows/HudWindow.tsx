@@ -38,9 +38,7 @@ export function HudWindow() {
     transcript,
     splash,
     permissions,
-    effortMode,
     voiceEnabled,
-    ttsVoice,
     ttsEngine,
     availableVoices,
     messages,
@@ -67,10 +65,8 @@ export function HudWindow() {
     cancelCodingJob,
     openCodingJobInRex,
     resolveConfirm,
-    setEffort,
     toggleVoice,
     triggerListen,
-    setVoiceConfig,
     previewVoice,
     emergencyStop,
     refreshStatus,
@@ -262,8 +258,6 @@ export function HudWindow() {
           connected={connected}
           state={state}
           splash={splash}
-          effortMode={effortMode}
-          onEffortChange={setEffort}
           onCollapseToOrb={collapseToOrb}
           onNewChat={startNewChat}
           newChatDisabled={isBusy}
@@ -289,13 +283,8 @@ export function HudWindow() {
             permissions={permissions}
             voiceEnabled={voiceEnabled}
             connected={connected}
-            ttsVoice={ttsVoice}
-            ttsEngine={ttsEngine}
-            availableVoices={availableVoices}
             onToggleVoice={() => toggleVoice()}
             onTriggerListen={triggerListen}
-            onVoiceChange={(voice) => setVoiceConfig({ voice })}
-            onPreviewVoice={() => previewVoice()}
             onEmergencyStop={emergencyStop}
             onRequestPermission={requestPermission}
           />
@@ -335,12 +324,14 @@ export function HudWindow() {
         <SettingsModal
           revision={settingsRevision}
           availableVoices={availableVoices}
+          ttsEngine={ttsEngine}
           mcpServers={mcpServers}
           updateStatus={updater.status}
           covered={mcpOpen || updatesOpen}
           onLoad={loadSettings}
           onSave={saveSettings}
           onTestModel={testModel}
+          onPreviewVoice={previewVoice}
           onOpenMcp={() => {
             setMcpOpen(true);
             void refreshMcpServers();

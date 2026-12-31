@@ -165,10 +165,8 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     cancelCodingJob: vi.fn().mockResolvedValue(undefined),
     openCodingJobInRex: vi.fn().mockResolvedValue(undefined),
     resolveConfirm: vi.fn().mockResolvedValue(undefined),
-    setEffort: vi.fn().mockResolvedValue(undefined),
     toggleVoice: vi.fn().mockResolvedValue(undefined),
     triggerListen: vi.fn().mockResolvedValue(undefined),
-    setVoiceConfig: vi.fn().mockResolvedValue(undefined),
     previewVoice: vi.fn().mockResolvedValue(undefined),
     emergencyStop: vi.fn().mockResolvedValue(undefined),
     refreshStatus: vi.fn().mockResolvedValue(undefined),
@@ -241,10 +239,7 @@ describe("HudWindow", () => {
       .__TAURI_INTERNALS__;
   });
 
-  it("renders HudHeader with model, Vision badge, Offline state, effort selector, and Orb collapse button", async () => {
-    const setEffort = vi.fn().mockResolvedValue(undefined);
-    useAlfredMock.mockReturnValue(makeAlfredState({ setEffort }));
-
+  it("renders HudHeader with model, Vision badge, Offline state, and Orb collapse button", async () => {
     render(<HudWindow />);
     await act(async () => {
       await Promise.resolve();
@@ -253,16 +248,6 @@ describe("HudWindow", () => {
     expect(screen.getByText(/ALFRED/)).toBeInTheDocument();
     expect(screen.getByText(/Qwen4-35B-A3B/)).toBeInTheDocument();
     expect(screen.getByText(/Vision ✓/)).toBeInTheDocument();
-
-    const effortSelect = screen.getByRole("combobox", { name: /reasoning effort/i });
-    expect(effortSelect).toHaveValue("auto");
-    expect(screen.getByRole("option", { name: "Auto" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "Low" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "High" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "XHigh" })).toBeInTheDocument();
-
-    fireEvent.change(effortSelect, { target: { value: "xhigh" } });
-    expect(setEffort).toHaveBeenCalledWith("xhigh");
 
     fireEvent.click(screen.getByRole("button", { name: /orb/i }));
     expect(invokeMock).toHaveBeenCalledWith("set_window_mode", { mode: "orb" });
@@ -801,30 +786,14 @@ describe("HudWindow", () => {
     expect(invokeMock).not.toHaveBeenCalledWith("set_window_mode", { mode: "orb" });
   });
 
-  it("renders Kokoro badge and voice picker in TelemetryRail and calls setVoiceConfig / previewVoice", async () => {
-    const setVoiceConfig = vi.fn().mockResolvedValue(undefined);
-    const previewVoice = vi.fn().mockResolvedValue(undefined);
-    useAlfredMock.mockReturnValue(
-      makeAlfredState({
-        setVoiceConfig,
-        previewVoice,
-      }),
-    );
-
+  it("keeps saved settings out of the HUD and in the settings screen", async () => {
     render(<HudWindow />);
     await act(async () => {
       await Promise.resolve();
     });
-
-    expect(screen.getByText("Kokoro")).toBeInTheDocument();
-    const voiceSelect = screen.getByRole("combobox", { name: /Alfred Voice/i });
-    expect(voiceSelect).toHaveValue("bm_george");
-
-    fireEvent.change(voiceSelect, { target: { value: "bm_daniel" } });
-    expect(setVoiceConfig).toHaveBeenCalledWith({ voice: "bm_daniel" });
-
-    fireEvent.click(screen.getByRole("button", { name: /Preview Voice/i }));
-    expect(previewVoice).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Voice: ON/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
   });
 
   it("opens Coding Jobs modal, shows running count, expands details, triggers Open in Rex and Cancel, and closes on Escape", async () => {

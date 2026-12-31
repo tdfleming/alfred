@@ -82,7 +82,10 @@ class VoiceConfigBody(BaseModel):
 class VoicePreviewBody(BaseModel):
     """Request body for POST /api/voice/preview."""
 
-    text: str = "At your service, sir. Kokoro neural voice is active."
+    text: str = "At your service, sir. How may I help?"
+    # Unsaved choices from the settings screen; the saved voice and speed are used otherwise.
+    voice: str | None = Field(default=None, max_length=200)
+    speed: float | None = Field(default=None, ge=0.75, le=1.4)
 
 
 class PermissionRequestBody(BaseModel):
@@ -1005,14 +1008,17 @@ def create_app(
         if pipeline is None or tts_obj is None or audio_obj is None:
             raise HTTPException(status_code=503, detail="Voice pipeline is not available.")
 
-        sample_text = body.text.strip() or "At your service, sir. Kokoro neural voice is active."
-        pcm, sample_rate = await asyncio.to_thread(tts_obj.synthesize, sample_text)
+        sample_text = body.text.strip() or VoicePreviewBody().text
+        sample_voice = body.model_dump(include={"voice", "speed"}, exclude_none=True)
+        pcm, sample_rate = await asyncio.to_thread(
+            tts_obj.synthesize, sample_text, **sample_voice
+        )
         if getattr(pcm, "size", 0) > 0:
             audio_obj.play_pcm(pcm, sample_rate)
         tts_engine = str(getattr(tts_obj, "engine", "say"))
         return {
             "ok": True,
-            "tts_voice": str(getattr(tts_obj, "voice", settings.voice.tts_voice)),
+            "tts_voice": body.voice or str(getattr(tts_obj, "voice", settings.voice.tts_voice)),
             "tts_engine": tts_engine,
         }
 

@@ -2,7 +2,6 @@ import type {
   PermissionKind,
   PermissionsStatus,
   TelemetrySnapshot,
-  VoiceOption,
 } from "../lib/types";
 
 export interface TelemetryRailProps {
@@ -10,13 +9,8 @@ export interface TelemetryRailProps {
   permissions: PermissionsStatus | null;
   voiceEnabled: boolean;
   connected: boolean;
-  ttsVoice?: string;
-  ttsEngine?: string;
-  availableVoices?: VoiceOption[];
   onToggleVoice: () => void | Promise<void>;
   onTriggerListen: () => void | Promise<void>;
-  onVoiceChange?: (voice: string) => void | Promise<void>;
-  onPreviewVoice?: () => void | Promise<void>;
   onEmergencyStop: () => void | Promise<void>;
   onRequestPermission?: (permission: PermissionKind) => void | Promise<void>;
 }
@@ -50,13 +44,8 @@ export function TelemetryRail({
   permissions,
   voiceEnabled,
   connected,
-  ttsVoice,
-  ttsEngine,
-  availableVoices = [],
   onToggleVoice,
   onTriggerListen,
-  onVoiceChange,
-  onPreviewVoice,
   onEmergencyStop,
   onRequestPermission,
 }: TelemetryRailProps) {
@@ -239,46 +228,6 @@ export function TelemetryRail({
           <span>Voice: {voiceEnabled ? "ON" : "OFF"}</span>
           <span aria-hidden="true">{voiceEnabled ? "🎤" : "🔇"}</span>
         </button>
-
-        {availableVoices.length > 0 && onVoiceChange && (
-          <div className="space-y-1.5 rounded-lg border border-slate-800/80 bg-slate-900/50 p-2">
-            <div className="flex items-center justify-between gap-1.5">
-              <span
-                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-                  ttsEngine === "kokoro"
-                    ? "bg-emerald-500/15 text-emerald-300"
-                    : "bg-amber-500/15 text-amber-300"
-                }`}
-              >
-                {ttsEngine === "kokoro" ? "Kokoro" : "macOS say"}
-              </span>
-              {onPreviewVoice && (
-                <button
-                  type="button"
-                  aria-label="Preview Voice"
-                  disabled={!connected}
-                  onClick={() => void onPreviewVoice()}
-                  className="rounded border border-slate-700/80 bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  ▶ Test
-                </button>
-              )}
-            </div>
-            <select
-              aria-label="Alfred Voice"
-              value={ttsVoice ?? availableVoices[0].id}
-              disabled={!connected}
-              onChange={(e) => void onVoiceChange(e.target.value)}
-              className="w-full rounded border border-slate-700/80 bg-slate-950/90 px-1.5 py-1 text-[11px] text-slate-100 outline-none focus:border-sky-500 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {availableVoices.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
 
         <button
           type="button"

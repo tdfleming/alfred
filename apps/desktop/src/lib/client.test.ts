@@ -191,7 +191,7 @@ describe("AlfredClient", () => {
     await client.updateMcpServer("hyper box", { safety: "confirm" });
     await client.deleteMcpServer("hyper box");
     await client.setVoiceConfig({ voice: "bm_daniel", speed: 1.05 });
-    await client.previewVoice("Hello sir.");
+    await client.previewVoice({ text: "Hello sir." });
     await client.ackWindowMode("mode-req-1");
     await client.getCodingJobs(20);
     await client.cancelCodingJob("job 1");

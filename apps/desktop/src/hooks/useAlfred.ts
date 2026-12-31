@@ -98,11 +98,10 @@ export interface UseAlfredResult {
   cancelCodingJob: (jobId: string) => Promise<void>;
   openCodingJobInRex: (jobId: string) => Promise<void>;
   resolveConfirm: (requestId: string, approved: boolean) => Promise<void>;
-  setEffort: (mode: EffortMode) => Promise<void>;
   toggleVoice: (enabled?: boolean) => Promise<void>;
   triggerListen: () => Promise<void>;
-  setVoiceConfig: (config: { voice?: string; speed?: number }) => Promise<void>;
-  previewVoice: (text?: string) => Promise<void>;
+  /** Speak a sample, optionally with a voice and speed that are not saved yet. */
+  previewVoice: (sample: { voice?: string; speed?: number }) => Promise<void>;
   emergencyStop: () => Promise<void>;
   refreshStatus: () => Promise<void>;
   requestPermission: (permission: PermissionKind) => Promise<void>;
@@ -725,19 +724,6 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     }
   }, []);
 
-  const setEffort = useCallback(async (mode: EffortMode) => {
-    const client = clientRef.current;
-    if (!client || !client.hasValidToken) {
-      return;
-    }
-    try {
-      const res = await client.setEffort(mode);
-      setEffortMode(res.effort_mode);
-    } catch (err) {
-      setLastError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
   const toggleVoice = useCallback(
     async (enabled?: boolean) => {
       const client = clientRef.current;
@@ -764,36 +750,6 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     try {
       const res = await client.triggerListen();
       setState(res.state);
-    } catch (err) {
-      setLastError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  const setVoiceConfig = useCallback(
-    async (config: { voice?: string; speed?: number }) => {
-      const client = clientRef.current;
-      if (!client || !client.hasValidToken) {
-        return;
-      }
-      try {
-        const res = await client.setVoiceConfig(config);
-        setTtsVoice(res.tts_voice);
-        setTtsSpeed(res.tts_speed);
-        setTtsEngine(res.tts_engine);
-      } catch (err) {
-        setLastError(err instanceof Error ? err.message : String(err));
-      }
-    },
-    [],
-  );
-
-  const previewVoice = useCallback(async (text?: string) => {
-    const client = clientRef.current;
-    if (!client || !client.hasValidToken) {
-      return;
-    }
-    try {
-      await client.previewVoice(text);
     } catch (err) {
       setLastError(err instanceof Error ? err.message : String(err));
     }
@@ -988,6 +944,12 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     async (changes: Record<string, unknown>) => requireClient().updateSettings(changes),
     [requireClient],
   );
+  const previewVoice = useCallback(
+    async (sample: { voice?: string; speed?: number }) => {
+      await requireClient().previewVoice(sample);
+    },
+    [requireClient],
+  );
   const testModel = useCallback(
     async (baseUrl: string, model: string) => requireClient().testModel(baseUrl, model),
     [requireClient],
@@ -1034,10 +996,8 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     cancelCodingJob,
     openCodingJobInRex,
     resolveConfirm,
-    setEffort,
     toggleVoice,
     triggerListen,
-    setVoiceConfig,
     previewVoice,
     emergencyStop,
     refreshStatus,
