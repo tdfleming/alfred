@@ -53,8 +53,13 @@ fn restore_after_capture(
 }
 
 #[tauri::command]
-fn get_system_telemetry(telemetry: State<'_, TelemetryCollector>) -> TelemetrySnapshot {
-    telemetry.snapshot()
+async fn get_system_telemetry(
+    telemetry: State<'_, Arc<TelemetryCollector>>,
+) -> Result<TelemetrySnapshot, String> {
+    let collector = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || collector.snapshot())
+        .await
+        .map_err(|err| format!("Telemetry task failed: {err}"))
 }
 
 #[tauri::command]
@@ -156,7 +161,7 @@ pub fn run() {
         .plugin(hotkeys::build_plugin())
         .manage(sidecar_state.clone())
         .manage(CaptureVisibilityState::default())
-        .manage(TelemetryCollector::new())
+        .manage(Arc::new(TelemetryCollector::new()))
         .invoke_handler(tauri::generate_handler![
             get_sidecar_connection,
             set_window_mode,

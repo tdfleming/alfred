@@ -1,5 +1,7 @@
+use std::ffi::OsStr;
 use std::io;
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -80,8 +82,46 @@ pub fn resolve_sidecar_dir() -> Result<PathBuf, String> {
     Err("Could not locate Alfred sidecar directory (pyproject.toml). Set ALFRED_SIDECAR_DIR.".to_string())
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) => meta.is_file() && (meta.permissions().mode() & 0o111 != 0),
+        Err(_) => false,
+    }
+}
+
+fn resolve_uv_binary_from(path_env: Option<&OsStr>, fallback_candidates: &[PathBuf]) -> PathBuf {
+    if let Some(paths) = path_env {
+        for dir in std::env::split_paths(paths) {
+            let candidate = dir.join("uv");
+            if is_executable_file(&candidate) {
+                return candidate;
+            }
+        }
+    }
+
+    for candidate in fallback_candidates {
+        if is_executable_file(candidate) {
+            return candidate.clone();
+        }
+    }
+
+    PathBuf::from("uv")
+}
+
+pub fn resolve_uv_binary() -> PathBuf {
+    let mut fallbacks = vec![
+        PathBuf::from("/opt/homebrew/bin/uv"),
+        PathBuf::from("/usr/local/bin/uv"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        fallbacks.push(PathBuf::from(home).join(".local/bin/uv"));
+    }
+    let path_env = std::env::var_os("PATH");
+    resolve_uv_binary_from(path_env.as_deref(), &fallbacks)
+}
+
 pub fn build_uv_command(sidecar_dir: &Path, port: u16, token: &str) -> Command {
-    let mut cmd = Command::new("uv");
+    let mut cmd = Command::new(resolve_uv_binary());
     cmd.args(["run", "--project"])
         .arg(sidecar_dir)
         .args(["alfred-server", "--port"])
@@ -172,6 +212,12 @@ impl SidecarSupervisor {
             .map_err(|err| format!("Failed to allocate free loopback port: {err}"))?;
         let token = generate_auth_token();
 
+        let http = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|err| format!("Failed to construct HTTP client: {err}"))?;
+
         let mut cmd = build_uv_command(&sidecar_dir, port, &token);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::inherit())
@@ -192,11 +238,6 @@ impl SidecarSupervisor {
             .spawn()
             .map_err(|err| format!("Failed to spawn sidecar via uv: {err}"))?;
         let pgid = child.id();
-
-        let http = Client::builder()
-            .timeout(Duration::from_secs(5))
-            .build()
-            .map_err(|err| format!("Failed to construct HTTP client: {err}"))?;
 
         Ok(Self {
             connection: SidecarConnection::from_port_and_token(port, token),
@@ -426,7 +467,7 @@ mod tests {
     fn test_build_uv_command_passes_port_and_token() {
         let sidecar_dir = PathBuf::from("/tmp/example-repo/sidecar");
         let cmd = build_uv_command(&sidecar_dir, 43210, "deadbeef");
-        assert_eq!(cmd.get_program(), "uv");
+        assert_eq!(Path::new(cmd.get_program()).file_name(), Some(OsStr::new("uv")));
         let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -448,6 +489,48 @@ mod tests {
             .and_then(|(_, v)| v)
             .map(|v| v.to_string_lossy().into_owned());
         assert_eq!(token_env.as_deref(), Some("deadbeef"));
+    }
+
+    #[test]
+    fn test_resolve_uv_binary_falls_back_to_known_locations() {
+        let base = std::env::temp_dir().join(format!("alfred_uv_test_{}", std::process::id()));
+        let path_dir = base.join("path_bin");
+        let fallback_dir = base.join("fallback_bin");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&path_dir).unwrap();
+        std::fs::create_dir_all(&fallback_dir).unwrap();
+
+        let fallback_uv = fallback_dir.join("uv");
+        std::fs::write(&fallback_uv, "#!/bin/sh\n").unwrap();
+        let mut perms = std::fs::metadata(&fallback_uv).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fallback_uv, perms).unwrap();
+
+        // Missing from PATH -> resolves to executable fallback candidate
+        let resolved = resolve_uv_binary_from(
+            Some(path_dir.as_os_str()),
+            &[base.join("nonexistent/uv"), fallback_uv.clone()],
+        );
+        assert_eq!(resolved, fallback_uv);
+
+        // Present in PATH -> prefers PATH over fallbacks
+        let path_uv = path_dir.join("uv");
+        std::fs::write(&path_uv, "#!/bin/sh\n").unwrap();
+        let mut pperms = std::fs::metadata(&path_uv).unwrap().permissions();
+        pperms.set_mode(0o755);
+        std::fs::set_permissions(&path_uv, pperms).unwrap();
+
+        let from_path = resolve_uv_binary_from(
+            Some(path_dir.as_os_str()),
+            &[fallback_uv],
+        );
+        assert_eq!(from_path, path_uv);
+
+        // Absent everywhere -> defaults to bare "uv"
+        let default = resolve_uv_binary_from(None, &[base.join("nonexistent/uv")]);
+        assert_eq!(default, PathBuf::from("uv"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
