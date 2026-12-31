@@ -3,12 +3,44 @@
 from __future__ import annotations
 
 import threading
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 
 from alfred.voice.audio_io import CAPTURE_SAMPLE_RATE, compute_rms, resample_audio, to_mono_f32
+
+
+class NoiseFloor:
+    """Tracks background noise so the speech threshold can rise in a noisy room.
+
+    macOS voice processing amplifies a quiet room until its noise can pass a fixed threshold.
+    Every moment then counts as speech, and an utterance never ends.
+    """
+
+    WINDOW_MS = 3000.0
+    MIN_HISTORY_MS = 1000.0
+    # Speech has short gaps, so its quietest tenth is close to the background level.
+    QUIET_PERCENTILE = 10
+    SPEECH_RATIO = 2.5
+    # Keeps long, loud speech from raising the threshold until Alfred cannot hear it.
+    MAX_THRESHOLD = 0.06
+
+    def __init__(self) -> None:
+        self._levels: deque[tuple[float, float]] = deque()
+        self._total_ms = 0.0
+
+    def update(self, level: float, frame_ms: float) -> float:
+        """Add a frame's level and return the level speech must exceed, or 0 if unknown."""
+        self._levels.append((level, frame_ms))
+        self._total_ms += frame_ms
+        while self._total_ms - self._levels[0][1] >= self.WINDOW_MS:
+            self._total_ms -= self._levels.popleft()[1]
+        if self._total_ms < self.MIN_HISTORY_MS:
+            return 0.0
+        floor = float(np.percentile([lvl for lvl, _ in self._levels], self.QUIET_PERCENTILE))
+        return min(floor * self.SPEECH_RATIO, self.MAX_THRESHOLD)
 
 
 class SpeechSegmenter:
@@ -47,7 +79,9 @@ class SpeechSegmenter:
         self._silence_accum_ms = 0.0
         self._total_ms = 0.0
 
-    def push(self, pcm_f32: np.ndarray, rms: float | None = None) -> np.ndarray | None:
+    def push(
+        self, pcm_f32: np.ndarray, rms: float | None = None, noise_threshold: float = 0.0
+    ) -> np.ndarray | None:
         """Feed a PCM frame; return a completed utterance float32 array or None."""
         frame = to_mono_f32(pcm_f32)
         if frame.size == 0:
@@ -55,7 +89,7 @@ class SpeechSegmenter:
 
         level = compute_rms(frame) if rms is None else float(rms)
         frame_ms = (frame.size / self.sample_rate) * 1000.0
-        is_speech = level >= self.rms_threshold
+        is_speech = level >= max(self.rms_threshold, noise_threshold)
 
         if not self._in_speech:
             if not is_speech:
