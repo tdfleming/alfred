@@ -7,7 +7,7 @@ import hmac
 import logging
 import threading
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -154,6 +154,11 @@ class _ServerRuntime:
             self._stopped_chat_tasks.discard(task)
             return was_stopped
 
+    def is_sole_active_chat_task(self, task: asyncio.Task[Any]) -> bool:
+        """Return True if task is the only currently registered active chat task."""
+        with self._lock:
+            return self._active_chat_tasks == {task}
+
     def consume_stopped_flag(self, task: asyncio.Task[Any]) -> bool:
         with self._lock:
             if task in self._stopped_chat_tasks:
@@ -206,10 +211,26 @@ class _ServerRuntime:
                     self._confirm_tasks.pop(request_id, None)
 
     async def on_confirm_request(self, req: ConfirmRequest) -> None:
+        old_queue: asyncio.Queue[str | None] | None = None
+        old_loop: asyncio.AbstractEventLoop | None = None
         with self._lock:
             self._active_confirm_id = req.request_id
             pipeline = self.voice_pipeline
             target_loop = self._loop
+            if pipeline is not None and pipeline.enabled:
+                active_turn = self._active_voice_turn
+                if active_turn is not None and not active_turn["done"]:
+                    active_turn["confirm_active"] = True
+                    active_speak = active_turn["speak_task"]
+                    if active_speak is not None:
+                        active_turn["preempted_tasks"].add(active_speak)
+                        active_turn["speak_task"] = None
+                    old_queue = active_turn["queue"]
+                    active_turn["queue"] = None
+                    old_loop = active_turn["loop"]
+
+        if old_queue is not None and old_loop is not None:
+            _signal_queue_end(old_queue, old_loop)
 
         await self.event_bus.broadcast("confirm_request", req.model_dump())
 
@@ -251,6 +272,9 @@ class _ServerRuntime:
         with self._lock:
             if self._active_confirm_id == request_id:
                 self._active_confirm_id = None
+            active_turn = self._active_voice_turn
+            if active_turn is not None:
+                active_turn["confirm_active"] = self._active_confirm_id is not None
             pipeline = self.voice_pipeline
 
         self._pop_and_cancel_confirm_task(request_id)
@@ -275,16 +299,24 @@ class _ServerRuntime:
         turn_state: dict[str, Any] = {
             "done": False,
             "interrupted": False,
+            "confirm_active": False,
+            "preempted_tasks": set(),
             "queue": None,
             "speak_task": None,
             "loop": loop,
         }
         with self._lock:
+            turn_state["confirm_active"] = self._active_confirm_id is not None
             self._active_voice_turn = turn_state
 
         def _ensure_speak_started() -> asyncio.Queue[str | None] | None:
             with self._lock:
-                if turn_state["interrupted"] or turn_state["done"]:
+                if (
+                    turn_state["interrupted"]
+                    or turn_state["done"]
+                    or turn_state["confirm_active"]
+                    or self._active_confirm_id is not None
+                ):
                     return None
                 queue: asyncio.Queue[str | None] | None = turn_state["queue"]
                 if queue is not None:
@@ -294,9 +326,14 @@ class _ServerRuntime:
                 speak_task = asyncio.create_task(pipeline.speak_stream(_iter_delta_queue(queue)))
                 turn_state["speak_task"] = speak_task
 
-            def _cancel_agent_if_interrupted(_task: asyncio.Task[None]) -> None:
+            def _cancel_agent_if_interrupted(done_task: asyncio.Task[None]) -> None:
                 with self._lock:
-                    if turn_state["done"]:
+                    if (
+                        turn_state["done"]
+                        or done_task in turn_state["preempted_tasks"]
+                        or turn_state["confirm_active"]
+                        or self._active_confirm_id is not None
+                    ):
                         return
                     turn_state["interrupted"] = True
                 self.agent.cancel()
@@ -310,13 +347,24 @@ class _ServerRuntime:
             )
             with self._lock:
                 interrupted = turn_state["interrupted"]
+                confirm_active = bool(
+                    turn_state["confirm_active"] or self._active_confirm_id is not None
+                )
                 speak_task: asyncio.Task[None] | None = turn_state["speak_task"]
                 queue: asyncio.Queue[str | None] | None = turn_state["queue"]
             if interrupted:
                 self.agent.cancel()
                 return
+            if confirm_active:
+                return
             if speak_task is not None and speak_task.done():
                 with self._lock:
+                    if (
+                        speak_task in turn_state["preempted_tasks"]
+                        or turn_state["confirm_active"]
+                        or self._active_confirm_id is not None
+                    ):
+                        return
                     turn_state["interrupted"] = True
                 self.agent.cancel()
                 return
@@ -325,7 +373,12 @@ class _ServerRuntime:
                     return
                 queue = _ensure_speak_started()
                 if queue is None:
-                    self.agent.cancel()
+                    with self._lock:
+                        still_confirming = bool(
+                            turn_state["confirm_active"] or self._active_confirm_id is not None
+                        )
+                    if not still_confirming:
+                        self.agent.cancel()
                     return
             queue.put_nowait(delta)
 
@@ -356,13 +409,13 @@ class _ServerRuntime:
                     self._active_voice_turn = None
                 queue = turn_state["queue"]
                 speak_task = turn_state["speak_task"]
+                preempted_tasks = list(turn_state["preempted_tasks"])
+                turn_state["preempted_tasks"].clear()
             if queue is not None:
                 queue.put_nowait(None)
-            if speak_task is not None:
-                try:
-                    await speak_task
-                except asyncio.CancelledError:
-                    pass
+            tasks_to_wait = [t for t in (*preempted_tasks, speak_task) if t is not None]
+            if tasks_to_wait:
+                await asyncio.gather(*tasks_to_wait, return_exceptions=True)
             await self.event_bus.broadcast(
                 "turn_complete",
                 {
@@ -387,6 +440,8 @@ class _ServerRuntime:
 
         with self._lock:
             self._active_confirm_id = None
+            if self._active_voice_turn is not None:
+                self._active_voice_turn["confirm_active"] = False
             chat_tasks = list(self._active_chat_tasks)
             self._stopped_chat_tasks.update(chat_tasks)
             pipeline = self.voice_pipeline
@@ -631,14 +686,27 @@ def create_app(
             reply = await chat_task
             cancelled = runtime.consume_stopped_flag(chat_task)
         except asyncio.CancelledError:
-            if runtime.consume_stopped_flag(chat_task):
+            stopped = runtime.consume_stopped_flag(chat_task)
+            if stopped:
                 cancelled = True
             else:
+                if runtime.is_sole_active_chat_task(chat_task):
+                    resolved_agent.cancel()
+                if not chat_task.done():
+                    chat_task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await chat_task
                 raise
         except Exception as exc:
             await bus.broadcast("error", {"source": "chat", "message": str(exc)})
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         finally:
+            if not chat_task.done():
+                if runtime.is_sole_active_chat_task(chat_task):
+                    resolved_agent.cancel()
+                chat_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await chat_task
             runtime.unregister_chat_task(chat_task)
 
         await bus.broadcast(

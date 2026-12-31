@@ -17,12 +17,12 @@ from starlette.websockets import WebSocketDisconnect
 from alfred.brain.client import SplashClient, SplashStatus, ToolCallRequest
 from alfred.brain.memory import ActionLogEntry, MemoryStore
 from alfred.config import Settings
+from alfred.main import build_uvicorn_config, validate_loopback_host
 from alfred.main import main as server_main
-from alfred.main import validate_loopback_host
 from alfred.server import EventBus, create_app
-from alfred.server.api import _verify_token
+from alfred.server.api import ChatRequest, _verify_token
 from alfred.tools.safety import ConfirmationManager
-from alfred.voice.pipeline import VoiceState
+from alfred.voice.pipeline import VoicePipeline, VoiceState
 
 _TEST_TOKEN = "test-loopback-token-12345"
 
@@ -619,3 +619,233 @@ def test_stop_cancels_inflight_chat_and_stale_voice_confirm_task(tmp_path: Path)
         assert confirm_result["outcome"] == (False, "cancelled")
         assert voice.enter_confirm_cancelled.wait(timeout=1.0)
         assert voice.interrupt_calls == [VoiceState.IDLE]
+
+
+async def test_voice_preamble_before_confirm_tool_does_not_self_cancel(tmp_path: Path) -> None:
+    import numpy as np
+
+    class _SimpleAudioIO:
+        aec_active = True
+
+        def start_capture(self, _on_frame: Any) -> None:
+            return None
+
+        def stop_capture(self) -> None:
+            return None
+
+        def play_pcm(self, _pcm: np.ndarray, _sample_rate: int) -> None:
+            return None
+
+        def stop_playback(self) -> None:
+            return None
+
+        def is_playing(self) -> bool:
+            return False
+
+    class _SimpleTTS:
+        def __init__(self) -> None:
+            self.synthesized: list[str] = []
+            self.preamble_started = threading.Event()
+            self.preamble_stopped = threading.Event()
+            self._cancel = threading.Event()
+
+        def synthesize(self, text: str) -> tuple[np.ndarray, int]:
+            self.synthesized.append(text)
+            if text == "Sure, I will delete that file.":
+                self._cancel.clear()
+                self.preamble_started.set()
+                if self._cancel.wait(timeout=2.0):
+                    self.preamble_stopped.set()
+                    return np.zeros(0, dtype=np.float32), 22050
+            return np.full(100, 0.1, dtype=np.float32), 22050
+
+        def stop(self) -> None:
+            self._cancel.set()
+
+    class _PreambleConfirmAgent:
+        def __init__(self, mgr: ConfirmationManager, mem: MemoryStore, tts_obj: _SimpleTTS) -> None:
+            self.mgr = mgr
+            self.memory = mem
+            self.tts_obj = tts_obj
+            self.session_id: str | None = None
+            self.effort_mode = "auto"
+            self.cancelled = False
+            self.confirm_outcome: tuple[bool, str] | None = None
+            self.confirm_started = asyncio.Event()
+
+        def set_effort_mode(self, mode: str) -> str:
+            self.effort_mode = mode
+            return mode
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        async def run_turn(
+            self,
+            _text: str,
+            *,
+            input_source: str = "text",
+            session_id: str | None = None,
+            on_delta: Any = None,
+            on_tool_call: Any = None,
+        ) -> str:
+            assert input_source == "voice"
+            self.session_id = session_id or self.memory.create_session()
+            await on_delta("Sure, I will delete that file.")
+            assert await asyncio.to_thread(self.tts_obj.preamble_started.wait, 2.0)
+            self.confirm_started.set()
+            self.confirm_outcome = await self.mgr.request(
+                tool_name="delete_file",
+                summary="Delete temp.txt",
+                destructive=True,
+                request_id="req-preamble-1",
+            )
+            if self.confirm_outcome == (True, "ui_click") and not self.cancelled:
+                await on_delta("Done, deleted temp.txt.")
+                return "Done, deleted temp.txt."
+            return "Aborted."
+
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    confirm_mgr = ConfirmationManager(timeout_seconds=10.0)
+    tts = _SimpleTTS()
+    agent = _PreambleConfirmAgent(confirm_mgr, memory, tts)
+    pipeline = VoicePipeline(settings, _SimpleAudioIO(), stt=None, tts=tts)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=agent,  # type: ignore[arg-type]
+        voice_pipeline=pipeline,
+        confirm_mgr=confirm_mgr,
+    )
+    runtime = app.state.runtime
+    runtime.bind_loop(asyncio.get_running_loop())
+    await pipeline.start()
+    try:
+        turn_task = asyncio.create_task(runtime.handle_voice_utterance("Delete temp.txt"))
+        await asyncio.wait_for(agent.confirm_started.wait(), timeout=2.0)
+
+        for _ in range(40):
+            if pipeline.state == VoiceState.AWAITING_CONFIRMATION:
+                break
+            await asyncio.sleep(0.01)
+
+        assert tts.preamble_stopped.is_set()
+        assert pipeline.state == VoiceState.AWAITING_CONFIRMATION
+        assert agent.cancelled is False
+        assert not turn_task.done()
+
+        # Approve via UI click: turn completes cleanly and speaks post-confirm reply.
+        assert confirm_mgr.resolve("req-preamble-1", True, "ui_click") is True
+        await asyncio.wait_for(turn_task, timeout=2.0)
+
+        assert agent.cancelled is False
+        assert agent.confirm_outcome == (True, "ui_click")
+        assert tts.synthesized[0] == "Sure, I will delete that file."
+        assert any("Confirm destructive action" in s for s in tts.synthesized)
+        assert tts.synthesized[-1] == "Done, deleted temp.txt."
+    finally:
+        await pipeline.stop()
+
+
+async def test_chat_endpoint_cancels_chat_task_on_client_disconnect(tmp_path: Path) -> None:
+    started = asyncio.Event()
+    turn_cancelled = asyncio.Event()
+    post_disconnect_delta = asyncio.Event()
+
+    class _BlockingAgent:
+        def __init__(self, mem: MemoryStore) -> None:
+            self.memory = mem
+            self.session_id: str | None = None
+            self.effort_mode = "auto"
+            self.cancelled = False
+
+        def set_effort_mode(self, mode: str) -> str:
+            self.effort_mode = mode
+            return mode
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        async def run_turn(
+            self,
+            _text: str,
+            *,
+            input_source: str = "text",
+            session_id: str | None = None,
+            on_delta: Any = None,
+            on_tool_call: Any = None,
+        ) -> str:
+            self.session_id = session_id or self.memory.create_session()
+            started.set()
+            try:
+                await asyncio.sleep(10.0)
+                if on_delta is not None:
+                    await on_delta("should never emit")
+                post_disconnect_delta.set()
+                return "should never return"
+            except asyncio.CancelledError:
+                turn_cancelled.set()
+                raise
+
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    agent = _BlockingAgent(memory)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=agent,  # type: ignore[arg-type]
+    )
+    runtime = app.state.runtime
+    runtime.bind_loop(asyncio.get_running_loop())
+
+    post_chat_route = next(
+        r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/chat"
+    )
+    request_task = asyncio.create_task(post_chat_route(ChatRequest(message="Hang please")))
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+
+    # Simulate HTTP client disconnect cancelling the route handler (without /api/stop).
+    request_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request_task
+
+    assert turn_cancelled.is_set()
+    assert agent.cancelled is True
+    assert not post_disconnect_delta.is_set()
+    assert not runtime._active_chat_tasks
+    assert not runtime._stopped_chat_tasks
+
+
+def test_uvicorn_config_disables_access_log_to_protect_ws_token(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    secret_token = "super-secret-ws-bearer-token-98765"
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings,
+        auth_token=secret_token,
+        start_voice=False,
+        client=_FakeSplashClient(),
+    )
+
+    config = build_uvicorn_config(app, "127.0.0.1", 8765)
+    assert config.host == "127.0.0.1"
+    assert config.port == 8765
+    assert config.access_log is False
+
+    with pytest.raises(ValueError):
+        build_uvicorn_config(app, "0.0.0.0", 8765)
+
+    # Also confirm a real WS handshake through TestClient/uvicorn logging emits no secret token.
+    with caplog.at_level("DEBUG"):
+        with TestClient(app) as client:
+            with client.websocket_connect(f"/ws?token={secret_token}") as ws:
+                ws.send_text("ping")
+    assert all(secret_token not in rec.getMessage() for rec in caplog.records)

@@ -41,6 +41,18 @@ def resolve_auth_token(env_token: str | None = None) -> str:
     return generated
 
 
+def build_uvicorn_config(app: object, host: str, port: int) -> uvicorn.Config:
+    """Build a loopback uvicorn Config with access logging disabled to avoid leaking WS tokens."""
+    validated_host = validate_loopback_host(host)
+    return uvicorn.Config(
+        app,  # type: ignore[arg-type]
+        host=validated_host,
+        port=int(port),
+        log_level="info",
+        access_log=False,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse arguments and run the Alfred FastAPI sidecar server on 127.0.0.1."""
     parser = argparse.ArgumentParser(description="Alfred FastAPI sidecar server")
@@ -69,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     auth_token = resolve_auth_token()
     app = create_app(settings, auth_token=auth_token, start_voice=not args.no_voice)
 
-    config = uvicorn.Config(app, host=host, port=int(args.port), log_level="info")
+    config = build_uvicorn_config(app, host=host, port=int(args.port))
     server = uvicorn.Server(config)
     server.run()
     return 0
