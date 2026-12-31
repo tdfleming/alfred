@@ -20,7 +20,9 @@ const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(150);
 const KILL_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const EMERGENCY_STOP_TIMEOUT: Duration = Duration::from_secs(2);
-pub const DEFAULT_HEALTH_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_HEALTH_TIMEOUT: Duration = Duration::from_secs(30);
+/// First start, or first start after dependencies change, may download large packages.
+const SETUP_HEALTH_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SidecarConnection {
@@ -50,38 +52,69 @@ pub fn allocate_free_port() -> io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-pub fn resolve_sidecar_dir() -> Result<PathBuf, String> {
-    if let Ok(override_dir) = std::env::var("ALFRED_SIDECAR_DIR") {
-        let trimmed = override_dir.trim();
-        if !trimmed.is_empty() {
-            let path = PathBuf::from(trimmed);
-            if path.join("pyproject.toml").is_file() {
-                return Ok(path.canonicalize().unwrap_or(path));
-            }
-            return Err(format!(
-                "ALFRED_SIDECAR_DIR points to '{}' which does not contain pyproject.toml",
-                path.display()
-            ));
+/// Where the Python sidecar's code comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SidecarSource {
+    /// The project folder, run through `uv run`. Used in development.
+    Project(PathBuf),
+    /// The copy inside an installed Alfred.app, run with its own Python environment.
+    Bundled(PathBuf),
+}
+
+/// Return the `Contents` folder if `exe` is the main program of an app bundle.
+fn app_contents_dir(exe: &Path) -> Option<&Path> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let is_bundle = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && contents.parent()?.extension()? == "app";
+    is_bundle.then_some(contents)
+}
+
+fn resolve_sidecar_source_from(
+    override_dir: Option<&str>,
+    exe: &Path,
+    project_dir: &Path,
+) -> Result<SidecarSource, String> {
+    if let Some(dir) = override_dir.map(str::trim).filter(|dir| !dir.is_empty()) {
+        let path = PathBuf::from(dir);
+        if path.join("pyproject.toml").is_file() {
+            return Ok(SidecarSource::Project(path.canonicalize().unwrap_or(path)));
         }
+        return Err(format!(
+            "ALFRED_SIDECAR_DIR points to '{dir}' which does not contain pyproject.toml"
+        ));
     }
 
-    let manifest_candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../sidecar");
-    if manifest_candidate.join("pyproject.toml").is_file() {
-        return Ok(manifest_candidate
-            .canonicalize()
-            .unwrap_or(manifest_candidate));
-    }
-
-    if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors().skip(1) {
-            let candidate = ancestor.join("sidecar");
-            if candidate.join("pyproject.toml").is_file() {
-                return Ok(candidate.canonicalize().unwrap_or(candidate));
-            }
+    // An installed app must never fall back to the project folder, where the code changes
+    // with every branch.
+    if let Some(contents) = app_contents_dir(exe) {
+        let dir = contents.join("Resources/backend/sidecar");
+        if dir.join("pyproject.toml").is_file() {
+            return Ok(SidecarSource::Bundled(dir));
         }
+        return Err("Alfred.app is missing its Python code. Please reinstall Alfred.".to_string());
     }
 
-    Err("Could not locate Alfred sidecar directory (pyproject.toml). Set ALFRED_SIDECAR_DIR.".to_string())
+    if project_dir.join("pyproject.toml").is_file() {
+        return Ok(SidecarSource::Project(
+            project_dir
+                .canonicalize()
+                .unwrap_or_else(|_| project_dir.to_path_buf()),
+        ));
+    }
+    Err("Could not locate the Alfred sidecar directory. Set ALFRED_SIDECAR_DIR.".to_string())
+}
+
+pub fn resolve_sidecar_source() -> Result<SidecarSource, String> {
+    let exe = std::env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(|err| format!("Could not determine Alfred's own location: {err}"))?;
+    resolve_sidecar_source_from(
+        std::env::var("ALFRED_SIDECAR_DIR").ok().as_deref(),
+        &exe,
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../sidecar"),
+    )
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -127,6 +160,65 @@ pub fn build_uv_command(sidecar_dir: &Path, port: u16, token: &str) -> Command {
     cmd.args(["run", "--project"])
         .arg(sidecar_dir)
         .args(["alfred-server", "--port"])
+        .arg(port.to_string())
+        .env("ALFRED_AUTH_TOKEN", token);
+    cmd
+}
+
+/// Runs the server from a folder without installing it there or adding it to PYTHONPATH,
+/// which shell commands and coding agents would inherit.
+const PYTHON_ENTRY: &str = "import sys; sys.path.insert(0, sys.argv.pop(1)); \
+from alfred.main import main; sys.exit(main())";
+
+/// Prepares the Python environment, then becomes the server. The lock file is recorded last, so
+/// an interrupted setup runs again. uv never sees the auth token.
+const SETUP_SCRIPT: &str = r#"set -e
+uv=$1 sidecar=$2 venv=$3
+shift 3
+rm -f "$venv/alfred-uv.lock"
+env -u ALFRED_AUTH_TOKEN UV_PROJECT_ENVIRONMENT="$venv" \
+  "$uv" sync --project "$sidecar" --locked --no-dev --no-install-project
+cp "$sidecar/uv.lock" "$venv/alfred-uv.lock"
+exec "$venv/bin/python" "$@"
+"#;
+
+/// Python environment for the installed app. It lives outside Alfred.app because changing files
+/// inside the app would break its signature.
+fn bundled_venv_dir() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support/Alfred/venv"))
+        .ok_or_else(|| "HOME is not set".to_string())
+}
+
+/// Return whether the environment is missing or was built from a different lock file.
+fn venv_needs_setup(sidecar_dir: &Path, venv: &Path) -> bool {
+    let recorded = std::fs::read(venv.join("alfred-uv.lock")).ok();
+    recorded.is_none()
+        || recorded != std::fs::read(sidecar_dir.join("uv.lock")).ok()
+        || !is_executable_file(&venv.join("bin/python"))
+}
+
+fn build_bundled_command(
+    sidecar_dir: &Path,
+    venv: &Path,
+    needs_setup: bool,
+    port: u16,
+    token: &str,
+) -> Command {
+    let mut cmd = if needs_setup {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", SETUP_SCRIPT, "alfred-setup"])
+            .arg(resolve_uv_binary())
+            .arg(sidecar_dir)
+            .arg(venv);
+        cmd
+    } else {
+        Command::new(venv.join("bin/python"))
+    };
+    // -B: writing bytecode caches into Alfred.app would break its signature.
+    cmd.args(["-B", "-c", PYTHON_ENTRY])
+        .arg(sidecar_dir)
+        .arg("--port")
         .arg(port.to_string())
         .env("ALFRED_AUTH_TOKEN", token);
     cmd
@@ -235,11 +327,12 @@ pub struct SidecarSupervisor {
     process: Mutex<ProcessState>,
     ready: AtomicBool,
     http: Client,
+    health_timeout: Duration,
 }
 
 impl SidecarSupervisor {
     pub fn spawn() -> Result<Self, String> {
-        let sidecar_dir = resolve_sidecar_dir()?;
+        let source = resolve_sidecar_source()?;
         let port = allocate_free_port()
             .map_err(|err| format!("Failed to allocate free loopback port: {err}"))?;
         let token = generate_auth_token();
@@ -250,12 +343,23 @@ impl SidecarSupervisor {
             .build()
             .map_err(|err| format!("Failed to construct HTTP client: {err}"))?;
 
-        let mut cmd = build_uv_command(&sidecar_dir, port, &token);
+        let mut health_timeout = DEFAULT_HEALTH_TIMEOUT;
+        let mut cmd = match &source {
+            SidecarSource::Project(dir) => build_uv_command(dir, port, &token),
+            SidecarSource::Bundled(dir) => {
+                let venv = bundled_venv_dir()?;
+                let needs_setup = venv_needs_setup(dir, &venv);
+                if needs_setup {
+                    health_timeout = SETUP_HEALTH_TIMEOUT;
+                }
+                build_bundled_command(dir, &venv, needs_setup, port, &token)
+            }
+        };
         cmd.stdin(Stdio::null())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
 
-        // Place the uv launcher and its Python descendant in a dedicated process group
+        // Place the launcher and its Python descendant in a dedicated process group
         // so shutdown tears down the entire subtree cleanly.
         unsafe {
             cmd.pre_exec(|| {
@@ -268,7 +372,7 @@ impl SidecarSupervisor {
 
         let child = cmd
             .spawn()
-            .map_err(|err| format!("Failed to spawn sidecar via uv: {err}"))?;
+            .map_err(|err| format!("Failed to start the sidecar: {err}"))?;
         let pgid = child.id();
 
         Ok(Self {
@@ -279,6 +383,7 @@ impl SidecarSupervisor {
             }),
             ready: AtomicBool::new(false),
             http,
+            health_timeout,
         })
     }
 
@@ -474,7 +579,7 @@ impl Drop for SidecarSupervisor {
 
 pub struct SidecarState {
     pub connection: SidecarConnection,
-    supervisor: Option<SidecarSupervisor>,
+    supervisor: Result<SidecarSupervisor, String>,
 }
 
 impl SidecarState {
@@ -482,7 +587,7 @@ impl SidecarState {
         let connection = supervisor.connection();
         Self {
             connection,
-            supervisor: Some(supervisor),
+            supervisor: Ok(supervisor),
         }
     }
 
@@ -490,40 +595,40 @@ impl SidecarState {
         eprintln!("[alfred] Sidecar failed to start: {error}");
         Self {
             connection: SidecarConnection::from_port_and_token(0, String::new()),
-            supervisor: None,
+            supervisor: Err(error.to_string()),
         }
     }
 
-    pub fn wait_for_health(&self, timeout: Duration) -> Result<(), String> {
+    pub fn wait_for_health(&self) -> Result<(), String> {
         match &self.supervisor {
-            Some(sup) => sup.wait_for_health(timeout),
-            None => Err("Sidecar supervisor is not running".to_string()),
+            Ok(sup) => sup.wait_for_health(sup.health_timeout),
+            Err(reason) => Err(reason.clone()),
         }
     }
 
     pub fn post_action(&self, path: &str) -> Result<String, String> {
         match &self.supervisor {
-            Some(sup) => sup.post_action(path),
-            None => Err("Sidecar supervisor is not running".to_string()),
+            Ok(sup) => sup.post_action(path),
+            Err(reason) => Err(reason.clone()),
         }
     }
 
     pub fn toggle_voice(&self) -> Result<bool, String> {
         match &self.supervisor {
-            Some(sup) => sup.toggle_voice(),
-            None => Err("Sidecar supervisor is not running".to_string()),
+            Ok(sup) => sup.toggle_voice(),
+            Err(reason) => Err(reason.clone()),
         }
     }
 
     pub fn trigger_emergency_stop(&self) -> Result<(), String> {
         match &self.supervisor {
-            Some(sup) => sup.trigger_emergency_stop(),
-            None => Err("Sidecar supervisor is not running".to_string()),
+            Ok(sup) => sup.trigger_emergency_stop(),
+            Err(reason) => Err(reason.clone()),
         }
     }
 
     pub fn shutdown(&self) {
-        if let Some(sup) = &self.supervisor {
+        if let Ok(sup) = &self.supervisor {
             sup.shutdown();
         }
     }
@@ -618,10 +723,85 @@ mod tests {
         assert!(port > 0);
     }
 
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("alfred {name} {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
-    fn test_resolve_sidecar_dir_finds_repo_sidecar() {
-        let dir = resolve_sidecar_dir().expect("should resolve sidecar dir dynamically");
-        assert!(dir.join("pyproject.toml").is_file());
+    fn test_development_build_uses_the_project_folder() {
+        let source = resolve_sidecar_source().expect("should find the project sidecar");
+        assert!(matches!(source, SidecarSource::Project(dir) if dir.join("uv.lock").is_file()));
+    }
+
+    #[test]
+    fn test_installed_app_uses_only_its_own_code() {
+        let base = temp_dir("bundle");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("pyproject.toml"), "").unwrap();
+        let exe = base.join("Alfred.app/Contents/MacOS/alfred-desktop");
+
+        // A missing bundle is an error, never a silent fallback to the project.
+        let err = resolve_sidecar_source_from(None, &exe, &project).unwrap_err();
+        assert!(err.contains("reinstall"));
+
+        let bundled = base.join("Alfred.app/Contents/Resources/backend/sidecar");
+        std::fs::create_dir_all(&bundled).unwrap();
+        std::fs::write(bundled.join("pyproject.toml"), "").unwrap();
+        assert_eq!(
+            resolve_sidecar_source_from(Some(" "), &exe, &project),
+            Ok(SidecarSource::Bundled(bundled))
+        );
+        assert!(matches!(
+            resolve_sidecar_source_from(project.to_str(), &exe, &base),
+            Ok(SidecarSource::Project(_))
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_bundled_setup_runs_until_it_succeeds_and_passes_arguments_through() {
+        let base = temp_dir("setup");
+        let (sidecar, venv) = (base.join("sidecar"), base.join("venv"));
+        std::fs::create_dir_all(&sidecar).unwrap();
+        std::fs::write(sidecar.join("uv.lock"), "v1").unwrap();
+        let write_script = |path: &Path, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let uv = base.join("uv");
+        let run = || {
+            Command::new("/bin/sh")
+                .args(["-c", SETUP_SCRIPT, "alfred-setup"])
+                .args([&uv, &sidecar, &venv])
+                .args(["-B", "two words"])
+                .env("ALFRED_AUTH_TOKEN", "secret")
+                .output()
+                .unwrap()
+        };
+
+        assert!(venv_needs_setup(&sidecar, &venv));
+        write_script(&uv, "#!/bin/sh\nexit 1\n");
+        assert!(!run().status.success());
+        assert!(venv_needs_setup(&sidecar, &venv));
+
+        write_script(
+            &venv.join("bin/python"),
+            "#!/bin/sh\nprintf '%s|' \"$@\" \"$ALFRED_AUTH_TOKEN\" \"$UV_PROJECT_ENVIRONMENT\"\n",
+        );
+        write_script(&uv, "#!/bin/sh\necho \"uv:${ALFRED_AUTH_TOKEN:-none}\"\n");
+        let output = String::from_utf8(run().stdout).unwrap();
+        // The server gets the token but not uv's environment setting; uv gets no token.
+        assert_eq!(output, "uv:none\n-B|two words|secret||");
+        assert!(!venv_needs_setup(&sidecar, &venv));
+
+        std::fs::write(sidecar.join("uv.lock"), "v2").unwrap();
+        assert!(venv_needs_setup(&sidecar, &venv));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -709,6 +889,7 @@ mod tests {
             }),
             ready: AtomicBool::new(true),
             http,
+            health_timeout: DEFAULT_HEALTH_TIMEOUT,
         };
 
         let err = sup
@@ -742,6 +923,7 @@ mod tests {
             }),
             ready: AtomicBool::new(true),
             http,
+            health_timeout: DEFAULT_HEALTH_TIMEOUT,
         };
 
         let err = sup

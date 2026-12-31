@@ -98,6 +98,8 @@ All user state lives outside git under `~/.alfred/` (overridable via `ALFRED_DAT
 - `models/kokoro/` — Local ONNX weights (`kokoro-v1.0.onnx`, `voices-v1.0.bin`).
 - `notes/` & `plugins/` — Local Markdown notes and user drop-in Python `ToolProvider` modules.
 
+The installed app runs the Python code bundled in `Alfred.app/Contents/Resources/backend`, with its environment in `~/Library/Application Support/Alfred/venv`. Development builds run from the project folder.
+
 ---
 
 ## 3. Current Codebase Survey (Baseline Status)
@@ -143,7 +145,7 @@ All 5 foundational v1 stages plus six post-v1 milestones are implemented and tes
      - `apps/desktop/src/hooks/useAlfred.ts` (~1,015 lines) manages WebSocket lifecycle, capture hooks, chat streaming, sessions, memories, logs, MCP servers, and coding jobs in a single React hook.
   2. **Unified workspace commands:** There is no root `package.json` or `Makefile`/`justfile` yet to run full-stack verification (`pytest` + `cargo test` + `pnpm test` + `pnpm build`) in one command from the repo root.
   3. **Sidecar resilience:** If `alfred-server` terminates unexpectedly (or is killed by the hard `Ctrl+Opt+Q` fallback when hung), `SidecarSupervisor` marks it unavailable rather than offering one-click or supervised restart from the Tauri shell.
-  4. **Known safety gaps (from PR #3 and the capability analysis):** `run_shell` can still read credential files once approved, `open_url` does not ask for confirmation, and the `uv` launcher process still holds `ALFRED_AUTH_TOKEN` in its own environment. MCP servers inherit Alfred's environment variables, MCP `safe` mode also allows destructive tools, and `ask_coding_agent` can send project content to a cloud service without asking.
+  4. **Known safety gaps (from PR #3 and the capability analysis):** `run_shell` can still read credential files once approved, `open_url` does not ask for confirmation, and in development the `uv` launcher process still holds `ALFRED_AUTH_TOKEN` in its own environment (the installed app no longer uses that launcher). MCP servers inherit Alfred's environment variables, MCP `safe` mode also allows destructive tools, and `ask_coding_agent` can send project content to a cloud service without asking.
   5. **Voice latency trade-off (from PR #4):** Spoken replies wait until the model finishes writing, because speech cannot be withdrawn. In single runs on the development Mac, text was ready to speak after 0.26s instead of 0.12s for a short answer, and 2.6s instead of 1.3s for about 150 words.
 
 ---
