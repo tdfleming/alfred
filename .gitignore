@@ -8,3 +8,4 @@ apps/desktop/dist/
 apps/desktop/src-tauri/target/
 .DS_Store
 .pytest_cache/
+.pnpm-store/
