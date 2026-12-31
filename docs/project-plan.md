@@ -1,7 +1,7 @@
 # Alfred — Project Plan & Roadmap
 
 **Last Updated:** 2026-12-31  
-**Status:** Living Project Plan (v1 Core, v1.1 Workflow Integrations, and v1.2 Safety & Reliability Complete; Phase 1 In Progress; Phases 2–4 Planned)
+**Status:** Living Project Plan (v1 Core, v1.1 Workflow Integrations, and v1.2 Safety & Reliability Complete; Phase A Next; Phases B–E Planned)
 
 ---
 
@@ -143,82 +143,83 @@ All 5 foundational v1 stages plus six post-v1 milestones are implemented and tes
      - `apps/desktop/src/hooks/useAlfred.ts` (~1,015 lines) manages WebSocket lifecycle, capture hooks, chat streaming, sessions, memories, logs, MCP servers, and coding jobs in a single React hook.
   2. **Unified workspace commands:** There is no root `package.json` or `Makefile`/`justfile` yet to run full-stack verification (`pytest` + `cargo test` + `pnpm test` + `pnpm build`) in one command from the repo root.
   3. **Sidecar resilience:** If `alfred-server` terminates unexpectedly (or is killed by the hard `Ctrl+Opt+Q` fallback when hung), `SidecarSupervisor` marks it unavailable rather than offering one-click or supervised restart from the Tauri shell.
-  4. **Known safety gaps (from PR #3):** `run_shell` can still read credential files once approved, `open_url` does not ask for confirmation, and the `uv` launcher process still holds `ALFRED_AUTH_TOKEN` in its own environment.
+  4. **Known safety gaps (from PR #3 and the capability analysis):** `run_shell` can still read credential files once approved, `open_url` does not ask for confirmation, and the `uv` launcher process still holds `ALFRED_AUTH_TOKEN` in its own environment. MCP servers inherit Alfred's environment variables, MCP `safe` mode also allows destructive tools, and `ask_coding_agent` can send project content to a cloud service without asking.
   5. **Voice latency trade-off (from PR #4):** Spoken replies wait until the model finishes writing, because speech cannot be withdrawn. In single runs on the development Mac, text was ready to speak after 0.26s instead of 0.12s for a short answer, and 2.6s instead of 1.3s for about 150 words.
 
 ---
 
 ## 4. Phased Project Plan & Roadmap
 
-### Phase 1 — Codebase Hygiene, Modularity & Runtime Resilience (Short-Term)
+This order replaces the earlier Phases 1–4. The reasoning, comparisons and sizes are in [`capability-analysis.md`](capability-analysis.md).
 
-**Goal:** Keep iteration fast and reliable as daily-driver features expand, paying down structural growth from the rapid v1 → v1.1 sprint.
+**Direction:** built for Tony first, then open source; strictly local models; able to act unattended within set limits. Search queries may leave the Mac when a search is requested, with the provider shown.
 
-1. **Workspace & Build Ergonomics**
-   - ✅ **Done:** `.pnpm-store/` and `.DS_Store` are ignored by git.
-   - Add a root task runner (`Makefile` or root `package.json` scripts) for one-command dev, lint/typecheck, full-stack tests, and macOS `.app` install.
-   - ✅ **Done (PR #3):** CI workflow (`.github/workflows/ci.yml`) running `pytest`, `cargo test`, `pnpm test`, and `tsc && vite build`.
-   - Add a matching local verification script (can be a target in the root task runner).
-2. **Modularize Sidecar Server & Frontend State**
-   - Split `sidecar/alfred/server/api.py` into focused FastAPI `APIRouter` modules (`routes/status.py`, `routes/chat.py`, `routes/voice.py`, `routes/sessions.py`, `routes/mcp.py`, `routes/coding.py`) and extract `_ServerRuntime` into `server/runtime.py`.
-   - Decompose `apps/desktop/src/hooks/useAlfred.ts` into composable hooks (`useSidecarSocket`, `useChatSessions`, `useMcpServers`, `useCodingJobs`) while preserving the `HudWindow` / `OrbWindow` public contract.
-3. **Sidecar Watchdog & HUD Recovery**
-   - Add a `restart_sidecar` Tauri IPC command and menu-bar tray action (`Restart Sidecar`) in `apps/desktop/src-tauri/src/sidecar.rs` so recovering from a hard emergency-stop kill or sidecar crash never requires relaunching `Alfred.app`.
-   - Surface Splash named model profiles (`settings.yaml` → `splash.profiles`) in `HudHeader` for runtime endpoint/model switching.
-4. **Safety & Agent Reliability Follow-Ups**
-   - ✅ **Done (PR #3, PR #4):** Safety boundary fixes and grounded agent replies (see Section 3.1).
-   - Address the remaining safety gaps listed in Section 3.3.
-   - Review the agent areas PR #4 left unchanged: effort routing, tool selection, argument validation, context budgeting, and keeping reasoning between turns.
+**Already done from the earlier plan:** git ignores for `.pnpm-store/` and `.DS_Store`; CI for all three layers (PR #3); safety boundary fixes and grounded replies (PRs #3 and #4); storage of tool records (PR #4).
 
-**Exit Criteria:** Clean `git status`, modular router/hook structure (<400 LOC per file), all existing + new restart tests green, and recovery from a forced sidecar kill without restarting the Tauri app.
+### Phase A — Foundations
 
----
+**Goal:** Make Alfred configurable, stop repeated approvals, and close safety gaps. Design: [`2026-12-31-settings-and-approvals-design.md`](superpowers/specs/2026-12-31-settings-and-approvals-design.md).
 
-### Phase 2 — Email, Triage & Knowledge Workflows (Core Daily Goal #1)
+1. **Settings store and modal** for persona, model, voice, approvals, integrations, coding and privacy.
+2. **Approval rules:** allow once, for this chat, or always within a shown scope. Built-in blocks cannot be overridden.
+3. **Safety gaps:** private data check before outbound tools, per-project approval for coding agents, destructive MCP tools always ask, reduced MCP environment, launcher token, and the recursive delete change.
+4. **Agent reliability:** token-based history instead of a 30-message cutoff, tool argument validation, and a first evaluation suite against the local model.
+5. **Sidecar recovery:** `restart_sidecar` command and tray action.
+6. **Code structure:** split `server/api.py` into routers and `useAlfred.ts` into smaller hooks as these areas are touched; add a root task runner for development, full tests and install.
 
-**Goal:** Turn the generic stdio MCP and SQLite session foundations into a polished, high-trust daily email, calendar, and personal knowledge workflow.
+**Exit Criteria:** Common settings need no YAML; repeated approvals can be saved; a hostile email cannot open a URL without approval; the sidecar recovers without relaunching the app.
 
-1. **Email & Triage Workflow Layer (on top of Stdio MCP)**
-   - Validate and ship first-class presets/templates in `McpModal` for local email & productivity MCP servers (starting with **Hyperbox Email Client**).
-   - **Rich Outbound Confirmation Cards:** Enhance `ConfirmCard` / `OrbConfirmPopover` so outbound communication tools (`send`, `reply`, `forward`, `archive`, `delete`) render structured recipient, subject, and body previews rather than raw JSON args.
-   - **Inbox Briefing & Triage Skills/Prompts:** Guided voice and HUD workflows for *"Summarize unread priority emails"*, *"Draft a reply to..."* (draft-first by default), and action-item extraction into `~/.alfred/notes/`.
-2. **Conversation & Memory Upgrades**
-   - **Persisted Tool Badges (storage done in PR #4):** Tool name, redacted arguments, status, and result are now saved in `messages.tool_records`. Remaining: return them from the sessions API and show them in the HUD when a past session is reloaded.
-   - **Session Search & Rename:** Add FTS5 full-text search across past `Chats`, inline session title editing in `SideDrawer`, and pinned conversations.
-   - **Scoped & Searchable Memory:** Add FTS5/keyword retrieval for `memories` and `~/.alfred/notes/` so prompt context stays lean even after hundreds of saved facts and notes.
+### Phase B — Teach and Learn
 
-**Exit Criteria:** End-to-end daily email triage and draft/send confirmation working smoothly via voice and HUD; instant full-text search across chat history, notes, and saved memories.
+**Goal:** Add new abilities without changing Alfred's core, and answer from sources Alfred has actually read.
 
----
+1. **Skills** in the open `SKILL.md` format, loaded when needed, by name or by voice. Skills never grant permission. Starter skills cover inbox triage, reply drafting, morning briefing, coding job review, research and meeting preparation.
+2. **Built-in page reading and search results,** so research works without an MCP server such as Firecrawl.
+3. **Search** across chats, notes and memories (FTS5), plus chat renaming and pinning.
+4. **Memory:** a small profile that is always loaded, with the rest searched when needed.
+5. **Folder search and PDF reading** with citations, for folders the user chooses.
+6. **MCP protocol update** to 2026-07-28, falling back for older servers.
 
-### Phase 3 — Deep Development Orchestration & Proactive Assistance (Core Daily Goal #2)
+**Exit Criteria:** A new workflow can be added with one `SKILL.md`; research answers cite pages Alfred read; servers using the old and new MCP protocols both connect.
 
-**Goal:** Elevate Alfred from a coding job launcher into an interactive engineering co-pilot tightly paired with `agy`, `claude`, and `Rex`.
+### Phase C — Daily Work
 
-1. **Live Coding Job Telemetry & Review Loop**
-   - **Streaming Job Output:** Stream incremental stdout/progress events from `CodingJobManager` over WebSocket (`coding_job_log_delta`) into `CodingJobsModal` so long `agy` / `claude` runs aren't opaque until exit.
-   - **Diff & Status Digests:** Add read-only project status helpers (git branch, dirty file count, latest test/job summary) surfaced in the HUD project pill and inspectable by voice (*"What did Claude change in Alfred?"*).
-   - **Project Profiles:** Store per-project preferences in SQLite (`default_agent`, preferred Rex layout, test command, custom context notes) automatically loaded when `set_active_project` switches repos.
-2. **Opt-In Local Schedules & Watchers**
-   - Lightweight local scheduler in the sidecar for user-defined routines (e.g., morning inbox + open PR/job digest, reminder timers, or watching a background build/test command in a Rex pane and alerting on failure).
-   - Quiet-hours / notification policy (voice announcement when idle vs. subtle Orb pulse / HUD badge when focused or in a call).
+**Goal:** Handle email, calendar, coding review and common Mac tasks from start to finish.
 
-**Exit Criteria:** Live-streaming job output in `CodingJobsModal`, voice-accessible diff/project digests, per-project agent defaults, and non-intrusive background completion/watcher alerts.
+1. **Mail and calendar:** Apple Mail and Apple Calendar by default, with a setting to use an MCP server instead, such as Hyperbox. Draft first; sending always asks.
+2. **Outbound confirmation cards** with recipient, subject and body, editable before approval.
+3. **Coding agents:** live progress, a review step with diff and test results, agent questions answered from Alfred, a separate worktree per editing job, and project profiles.
+4. **Mac control:** trial Peekaboo over MCP, then element-based control; Shortcuts; app and window context; window capture and local OCR.
+5. **Chat history:** show saved tool activity when a past chat is reopened.
+6. **Voice:** evaluate neural voice detection (`silero-vad`), wake-word sensitivity and configurable hotkeys.
 
----
+**Exit Criteria:** Email triage through sending, reviewing a coding job, and common app tasks work by voice or HUD.
 
-### Phase 4 — Audio/Vision Polish, Settings UI & Standalone Packaging (Long-Term)
+### Phase D — Unattended Work
 
-**Goal:** Polish hardware edge cases, eliminate manual YAML editing for common preferences, and streamline single-machine app lifecycle.
+**Goal:** Let Alfred work while the user is away, inside limits it cannot exceed.
 
-1. **Audio & Vision Refinements**
-   - Evaluate neural VAD (`silero-vad` ONNX) alongside RMS VAD to improve endpointing and false-wake rejection in noisy rooms.
-   - Configurable hotkeys and wake-word sensitivity directly in a **HUD Settings Modal** (persisting user overrides cleanly without hand-editing `config/settings.yaml`).
-   - Region / specific-window capture option for `Eyes` (`take_screenshot(window="...")`) and fast local OCR via macOS `Vision` framework (`pyobjc-framework-Vision`) for dense text screens before VLM reasoning.
-2. **First-Run Diagnostics & Lifecycle Polish**
-   - First-run readiness checklist inside the HUD verifying Splash reachability, `Qwen4-35B-A3B` vision capability, Kokoro ONNX model presence (with one-click trigger for `download-kokoro.sh`), and macOS TCC permissions.
-   - Optional macOS Login Item toggle (`tauri-plugin-autostart`) so Alfred starts quietly in Menu-Bar + Orb mode on login.
-   - Optional self-contained release packaging (bundled Python environment + signed/notarized `.dmg`) only if Alfred moves beyond single-Mac developer deployment.
+1. **Read-only routines** on a schedule or trigger, in sessions separate from live chat.
+2. **Run inbox:** what ran, what changed and what needs approval. Actions that need approval wait there.
+3. **Notifications and quiet hours:** voice when idle, a subtle signal when busy.
+4. **Command sandbox and undo.**
+5. **Routines that make changes,** only after item 4, each with its own rules and limits.
+6. **Pause all,** included in the emergency stop.
+
+**Exit Criteria:** A morning briefing runs reliably, and tests show an approved routine cannot exceed its limits.
+
+### Phase E — Open Source Release
+
+**Goal:** Let someone else install and use Alfred without help.
+
+1. **License, contributor guide and security policy.**
+2. **Other local model servers:** Ollama, LM Studio, llama.cpp and MLX, with named profiles and detected capabilities.
+3. **First-run setup** for the model, vision, Kokoro voice files and macOS permissions; optional start at login.
+4. **Documented interfaces** for skills and plugins.
+5. **Signed, notarized builds** with a bundled Python environment.
+6. **Remote MCP servers** with OAuth, and tool search if evaluations show a need.
+
+**Exit Criteria:** A new user on a clean Apple Silicon Mac can install and complete a first task using only the documentation.
 
 ---
 
@@ -251,23 +252,5 @@ cd apps/desktop && pnpm tauri dev
 # 5. Build, sign (preserving macOS TCC grants), and install /Applications/Alfred.app
 ./scripts/install-macos.sh
 ```
-### Feature Request: Confirmation Tier for Shell & Path Denylist (Ask-Before-Block)
 
-**Motivation:** The current SafetyGuard treats every denylist match as a hard block with no opportunity for user confirmation. Commands like `shutdown`, `reboot`, or `halt` are blocked as firmly as `rm -rf /` or a fork bomb — there is no middle ground. A user who genuinely wants to shut down the Mac (or run another denylisted-but-legitimate command) must either manually disable the guard or do it outside Alfred entirely.
-
-**Proposal:** Introduce a **three-tier** model for denylist entries instead of the current binary allow/block:
-
-| Tier | Behaviour | Example |
-|---|---|---|
-| `allow` | Runs without confirmation | `ls`, `git status` |
-| `confirm` | Prompts user (Click + Voice) before executing | `shutdown`, `reboot`, `rm -rf ~/Downloads` |
-| `block` | Hard-refused, no override | `rm -rf /`, fork bomb, `dd` to raw devices |
-
-**Implementation sketch:**
-1. Extend `safety.json` schema: each denylist entry becomes `{ "pattern": "...", "tier": "confirm" | "block" }` (default: `block` for backward compatibility).
-2. Split `shell_denylist` (regex list) into `shell_confirm_list` and `shell_block_list`; same for path denylist (`confirm_paths` vs `block_paths`).
-3. When a `confirm`-tier match fires, route through the existing `ConfirmationManager` (Click + Voice popover) showing the full command and asking for explicit approval. On deny, log as `blocked_by_user` in the audit trail.
-4. Path denylist entries that are truly critical (`~/.ssh`, Keychains, sudoers) remain hard `block` with no override path.
-5. Update tests: new pytest cases for confirm-tier routing, user-denial audit logging, and backward-compat (missing `tier` field defaults to `block`).
-
-**Phase placement:** Natural fit in **Phase 1** (Codebase Hygiene & Modularity) since it touches `SafetyGuard` internals that Phase 1 is already refactoring, or as a standalone quick win if preferred.
+The earlier "Ask-Before-Block" feature request is now part of the Phase A design, updated to match the current code.
