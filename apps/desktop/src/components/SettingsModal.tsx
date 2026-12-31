@@ -1,0 +1,703 @@
+import { useCallback, useEffect, useState } from "react";
+import { SidecarRequestError } from "../lib/client";
+import type {
+  MCPServerStatus,
+  ModelTestResult,
+  SettingEntry,
+  SettingsSnapshot,
+  UpdateStatus,
+  VoiceOption,
+} from "../lib/types";
+
+export interface SettingsModalProps {
+  /** Changes whenever settings were saved anywhere, so the modal reloads. */
+  revision: number;
+  availableVoices: VoiceOption[];
+  mcpServers: MCPServerStatus[];
+  updateStatus: UpdateStatus | null;
+  /** True while another dialog is open on top, which then owns the Escape key. */
+  covered: boolean;
+  onLoad: () => Promise<SettingsSnapshot>;
+  onSave: (changes: Record<string, unknown>) => Promise<SettingsSnapshot>;
+  onTestModel: (baseUrl: string, model: string) => Promise<ModelTestResult>;
+  onOpenMcp: () => void;
+  onOpenUpdates: () => void;
+  onClose: () => void;
+}
+
+interface Field {
+  key: string;
+  label: string;
+  help?: string;
+  kind: "text" | "long_text" | "number" | "choice" | "lines" | "added_lines";
+  step?: number;
+  options?: { value: string; label: string }[];
+}
+
+interface Section {
+  id: string;
+  label: string;
+  fields: Field[];
+}
+
+const EFFORT_CHOICES = [
+  { value: "auto", label: "Auto" },
+  { value: "low", label: "Low (fastest)" },
+  { value: "high", label: "High" },
+  { value: "xhigh", label: "Extra high (slowest)" },
+];
+
+const SECTIONS: Section[] = [
+  {
+    id: "general",
+    label: "General",
+    fields: [
+      {
+        key: "persona",
+        label: "Personality",
+        help: "How Alfred should behave and speak.",
+        kind: "long_text",
+      },
+      {
+        key: "safety.confirm_timeout_seconds",
+        label: "Approval time limit (seconds)",
+        help: "How long Alfred waits for you to approve an action before cancelling it.",
+        kind: "number",
+        step: 5,
+      },
+    ],
+  },
+  {
+    id: "model",
+    label: "Model",
+    fields: [
+      {
+        key: "splash.base_url",
+        label: "Server address",
+        help: "Must be a model server on this Mac.",
+        kind: "text",
+      },
+      { key: "splash.model", label: "Model name", kind: "text" },
+      {
+        key: "effort_mode",
+        label: "Reasoning effort",
+        help: "Auto uses more effort for longer or harder requests.",
+        kind: "choice",
+        options: EFFORT_CHOICES,
+      },
+    ],
+  },
+  {
+    id: "voice",
+    label: "Voice",
+    fields: [
+      { key: "voice.tts_voice", label: "Voice", kind: "choice" },
+      {
+        key: "voice.tts_speed",
+        label: "Speaking speed",
+        help: "1 is normal. Use 0.75 to 1.4.",
+        kind: "number",
+        step: 0.05,
+      },
+      { key: "voice.wake_word", label: "Wake word", kind: "text" },
+      {
+        key: "voice.aliases",
+        label: "Other spellings",
+        help: "Ways the wake word may be misheard. One per line.",
+        kind: "lines",
+      },
+      {
+        key: "voice.followup_seconds",
+        label: "Follow-up time (seconds)",
+        help: "How long Alfred keeps listening after a reply.",
+        kind: "number",
+        step: 1,
+      },
+      { key: "voice.stt_model", label: "Speech recognition model", kind: "text" },
+    ],
+  },
+  {
+    id: "safety",
+    label: "Safety",
+    fields: [
+      {
+        key: "safety.denied_path_patterns",
+        label: "Protected files and folders",
+        help: "Alfred's file tools can never open these. One per line, for example ~/Private/*",
+        kind: "added_lines",
+      },
+      {
+        key: "safety.blocked_shell_patterns",
+        label: "Blocked commands",
+        help: "Commands matching these patterns never run. One regular expression per line.",
+        kind: "added_lines",
+      },
+    ],
+  },
+  {
+    id: "coding",
+    label: "Coding",
+    fields: [
+      {
+        key: "coding.default_agent",
+        label: "Default agent",
+        kind: "choice",
+        options: [
+          { value: "agy", label: "agy" },
+          { value: "claude", label: "claude" },
+        ],
+      },
+      { key: "coding.projects_root", label: "Projects folder", kind: "text" },
+      {
+        key: "coding.job_timeout_seconds",
+        label: "Job time limit (seconds)",
+        kind: "number",
+        step: 60,
+      },
+      {
+        key: "coding.inline_wait_seconds",
+        label: "Wait before moving a question to the background (seconds)",
+        kind: "number",
+        step: 1,
+      },
+      {
+        key: "coding.agy_binary",
+        label: "agy location",
+        help: "Leave empty to find it automatically.",
+        kind: "text",
+      },
+      {
+        key: "coding.claude_binary",
+        label: "claude location",
+        help: "Leave empty to find it automatically.",
+        kind: "text",
+      },
+      {
+        key: "coding.rex_binary",
+        label: "Rex location",
+        help: "Leave empty to find it automatically.",
+        kind: "text",
+      },
+    ],
+  },
+  { id: "privacy", label: "Privacy", fields: [] },
+  { id: "about", label: "About", fields: [] },
+];
+
+const ALL_FIELDS = SECTIONS.flatMap((section) => section.fields);
+
+const INPUT_CLASS =
+  "w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-xs text-slate-100 outline-none transition focus:border-sky-500 disabled:cursor-not-allowed disabled:opacity-60";
+const BUTTON_CLASS =
+  "rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50";
+const PRIMARY_BUTTON_CLASS =
+  "rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-50";
+
+function toLines(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/** Text shown in the editor for a stored value. */
+function toDraft(field: Field, entry: SettingEntry, value: unknown): string {
+  if (field.kind === "added_lines") {
+    const builtIn = entry.default as string[];
+    return (value as string[]).filter((item) => !builtIn.includes(item)).join("\n");
+  }
+  return Array.isArray(value) ? value.join("\n") : String(value);
+}
+
+/** Value to save for edited text; throws a readable message if it cannot be used. */
+function fromDraft(field: Field, entry: SettingEntry, draft: string): unknown {
+  switch (field.kind) {
+    case "number": {
+      const parsed = Number(draft);
+      if (!draft.trim() || !Number.isFinite(parsed)) {
+        throw new Error("Enter a number.");
+      }
+      return parsed;
+    }
+    case "lines":
+      return toLines(draft);
+    case "added_lines":
+      return [...(entry.default as string[]), ...toLines(draft)];
+    default:
+      return draft;
+  }
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function PrivacySection({
+  servers,
+  onOpenMcp,
+}: {
+  servers: MCPServerStatus[];
+  onOpenMcp: () => void;
+}) {
+  const enabled = servers.filter((server) => server.enabled).map((server) => server.name);
+  return (
+    <div className="space-y-4 text-xs leading-relaxed text-slate-300">
+      <div>
+        <h4 className="font-semibold text-slate-100">Stays on this Mac</h4>
+        <p className="mt-1">
+          Your chats with the local model, microphone audio, screenshots, memories, notes and
+          activity log. Alfred keeps its data in{" "}
+          <code className="text-sky-300">~/.alfred</code>.
+        </p>
+      </div>
+      <div>
+        <h4 className="font-semibold text-slate-100">Can leave this Mac</h4>
+        <ul className="mt-1 list-disc space-y-1 pl-4">
+          <li>
+            <strong>Web searches and links</strong> open in your browser. Searches go to
+            DuckDuckGo.
+          </li>
+          <li>
+            <strong>Coding agents</strong> may send project files and your request to their cloud
+            services.
+          </li>
+          <li>
+            <strong>MCP servers</strong> receive whatever Alfred passes to their tools, and may send
+            it online.{" "}
+            {enabled.length > 0 ? `Enabled now: ${enabled.join(", ")}.` : "None are enabled."}
+          </li>
+          <li>
+            <strong>Speech models</strong> are downloaded from Hugging Face, which may be contacted
+            when one loads. Your audio is not sent.
+          </li>
+          <li>
+            <strong>Update checks</strong> contact GitHub daily using your GitHub login.
+          </li>
+        </ul>
+      </div>
+      <button type="button" onClick={onOpenMcp} className={BUTTON_CLASS}>
+        Manage MCP servers
+      </button>
+    </div>
+  );
+}
+
+/** Modal for viewing and changing Alfred's saved settings. */
+export function SettingsModal({
+  revision,
+  availableVoices,
+  mcpServers,
+  updateStatus,
+  covered,
+  onLoad,
+  onSave,
+  onTestModel,
+  onOpenMcp,
+  onOpenUpdates,
+  onClose,
+}: SettingsModalProps) {
+  const [snapshot, setSnapshot] = useState<SettingsSnapshot | null>(null);
+  const [sectionId, setSectionId] = useState(SECTIONS[0].id);
+  // Only edited fields are here, so a change saved elsewhere never overwrites an edit.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [failure, setFailure] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [modelTest, setModelTest] = useState<ModelTestResult | "running" | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    onLoad()
+      .then((next) => active && setSnapshot(next))
+      .catch((err) => active && setFailure(errorMessage(err)));
+    return () => {
+      active = false;
+    };
+  }, [onLoad, revision]);
+
+  const draftOf = (field: Field): string => {
+    const entry = snapshot?.settings[field.key];
+    return drafts[field.key] ?? (entry ? toDraft(field, entry, entry.value) : "");
+  };
+  const edited = ALL_FIELDS.filter((field) => {
+    const entry = snapshot?.settings[field.key];
+    return (
+      entry !== undefined &&
+      drafts[field.key] !== undefined &&
+      drafts[field.key] !== toDraft(field, entry, entry.value)
+    );
+  });
+  const dirty = edited.length > 0;
+
+  const edit = (key: string, value: string) => {
+    setDrafts((prev) => ({ ...prev, [key]: value }));
+    setErrors(({ [key]: _removed, ...rest }) => rest);
+    setSaved(false);
+    setConfirmDiscard(false);
+    if (key.startsWith("splash.")) {
+      setModelTest(null);
+    }
+  };
+
+  const requestClose = useCallback(() => {
+    if (dirty) {
+      setConfirmDiscard(true);
+    } else {
+      onClose();
+    }
+  }, [dirty, onClose]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !covered) {
+        requestClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [covered, requestClose]);
+
+  const showErrors = (next: Record<string, string>) => {
+    setErrors(next);
+    const inCurrent = SECTIONS.find((item) => item.id === sectionId)?.fields.some(
+      (field) => next[field.key],
+    );
+    const firstBad = SECTIONS.find((item) => item.fields.some((field) => next[field.key]));
+    if (!inCurrent && firstBad) {
+      setSectionId(firstBad.id);
+    }
+  };
+
+  const save = async () => {
+    if (!snapshot) {
+      return;
+    }
+    const changes: Record<string, unknown> = {};
+    const invalid: Record<string, string> = {};
+    for (const field of edited) {
+      try {
+        changes[field.key] = fromDraft(field, snapshot.settings[field.key], drafts[field.key]);
+      } catch (err) {
+        invalid[field.key] = errorMessage(err);
+      }
+    }
+    setFailure(null);
+    if (Object.keys(invalid).length > 0) {
+      showErrors(invalid);
+      return;
+    }
+    setSaving(true);
+    try {
+      setSnapshot(await onSave(changes));
+      setDrafts({});
+      setErrors({});
+      setSaved(true);
+    } catch (err) {
+      if (err instanceof SidecarRequestError && err.fieldErrors) {
+        showErrors(err.fieldErrors);
+      } else {
+        setFailure(errorMessage(err));
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const testModel = async () => {
+    const [url, model] = ["splash.base_url", "splash.model"].map((key) =>
+      draftOf(ALL_FIELDS.find((field) => field.key === key)!),
+    );
+    setModelTest("running");
+    try {
+      setModelTest(await onTestModel(url, model));
+    } catch (err) {
+      const reason =
+        err instanceof SidecarRequestError && err.fieldErrors
+          ? `Server address ${Object.values(err.fieldErrors)[0]}.`
+          : errorMessage(err);
+      setModelTest({ ok: false, message: reason });
+    }
+  };
+
+  const renderInput = (field: Field, entry: SettingEntry) => {
+    const id = `setting-${field.key}`;
+    const shared = {
+      id,
+      value: draftOf(field),
+      disabled: entry.source === "environment" || saving,
+      "aria-invalid": errors[field.key] !== undefined,
+      className: INPUT_CLASS,
+    };
+    if (field.kind === "choice") {
+      let options =
+        field.options ??
+        availableVoices.map((voice) => ({ value: voice.id, label: voice.label }));
+      if (!options.some((option) => option.value === shared.value)) {
+        options = [{ value: shared.value, label: shared.value }, ...options];
+      }
+      return (
+        <select {...shared} onChange={(event) => edit(field.key, event.target.value)}>
+          {options.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      );
+    }
+    if (field.kind === "long_text" || field.kind === "lines" || field.kind === "added_lines") {
+      return (
+        <textarea
+          {...shared}
+          rows={field.kind === "long_text" ? 8 : 3}
+          spellCheck={field.kind === "long_text"}
+          onChange={(event) => edit(field.key, event.target.value)}
+        />
+      );
+    }
+    return (
+      <input
+        {...shared}
+        type={field.kind === "number" ? "number" : "text"}
+        step={field.step}
+        spellCheck={false}
+        autoComplete="off"
+        onChange={(event) => edit(field.key, event.target.value)}
+      />
+    );
+  };
+
+  const renderField = (field: Field) => {
+    const entry = snapshot?.settings[field.key];
+    if (!entry) {
+      return null;
+    }
+    const defaultDraft = toDraft(field, entry, entry.default);
+    const canReset = entry.source !== "environment" && draftOf(field) !== defaultDraft;
+    const builtIn = field.kind === "added_lines" ? (entry.default as string[]) : [];
+    return (
+      <div key={field.key}>
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <label htmlFor={`setting-${field.key}`} className="text-xs font-medium text-slate-200">
+            {field.label}
+          </label>
+          {canReset && (
+            <button
+              type="button"
+              aria-label={`Reset ${field.label}`}
+              disabled={saving}
+              onClick={() => edit(field.key, defaultDraft)}
+              className="text-[11px] text-sky-300 hover:text-sky-200"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+        {renderInput(field, entry)}
+        {errors[field.key] && (
+          <p role="alert" className="mt-1 text-[11px] text-rose-300">
+            {errors[field.key]}
+          </p>
+        )}
+        {field.help && <p className="mt-1 text-[11px] text-slate-400">{field.help}</p>}
+        {entry.source === "environment" && (
+          <p className="mt-1 text-[11px] text-amber-300">
+            Set by an environment variable, so it cannot be changed here.
+          </p>
+        )}
+        {entry.applies === "restart" && (
+          <p className="mt-1 text-[11px] text-slate-400">Takes effect after you reopen Alfred.</p>
+        )}
+        {builtIn.length > 0 && (
+          <details className="mt-1 text-[11px] text-slate-400">
+            <summary className="cursor-pointer hover:text-slate-200">
+              Always on ({builtIn.length})
+            </summary>
+            <ul className="mt-1 space-y-0.5 break-all font-mono text-[10px] text-slate-300">
+              {builtIn.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </div>
+    );
+  };
+
+  const section = SECTIONS.find((item) => item.id === sectionId) ?? SECTIONS[0];
+  const restartLabels = (snapshot?.restart_required ?? []).map(
+    (key) => ALL_FIELDS.find((field) => field.key === key)?.label ?? key,
+  );
+  const problems = Object.entries(snapshot?.problems ?? {});
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings"
+      className="absolute inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-md"
+    >
+      <div className="flex h-full max-h-[540px] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/95 shadow-2xl">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3">
+          <h2 className="text-sm font-semibold text-slate-100">Settings</h2>
+          <button
+            type="button"
+            aria-label="Close settings"
+            onClick={requestClose}
+            className="rounded-lg px-2 py-1 text-xs text-slate-400 transition hover:bg-slate-800 hover:text-white"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div className="flex min-h-0 flex-1">
+          <nav
+            aria-label="Settings sections"
+            className="flex w-32 shrink-0 flex-col gap-1 border-r border-slate-800 p-3"
+          >
+            {SECTIONS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={item.id === section.id ? "page" : undefined}
+                onClick={() => setSectionId(item.id)}
+                className={`flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
+                  item.id === section.id
+                    ? "bg-slate-800 text-white"
+                    : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
+                }`}
+              >
+                {item.label}
+                {item.fields.some((field) => errors[field.key]) ? (
+                  <span title="Needs attention" className="text-rose-400">
+                    !
+                  </span>
+                ) : (
+                  item.fields.some((field) => edited.includes(field)) && (
+                    <span title="Unsaved changes" className="text-sky-400">
+                      •
+                    </span>
+                  )
+                )}
+              </button>
+            ))}
+          </nav>
+
+          <div className="min-w-0 flex-1 space-y-4 overflow-y-auto p-5">
+            {failure && (
+              <p
+                role="alert"
+                className="rounded-lg border border-rose-500/40 bg-rose-950/50 px-3 py-2 text-xs text-rose-200"
+              >
+                {failure}
+              </p>
+            )}
+            {problems.length > 0 && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+                <p>Some saved settings could not be used:</p>
+                <ul className="mt-1 list-disc pl-4">
+                  {problems.map(([key, message]) => (
+                    <li key={key}>
+                      {ALL_FIELDS.find((field) => field.key === key)?.label ?? key} {message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {restartLabels.length > 0 && (
+              <p className="rounded-lg border border-sky-500/40 bg-sky-950/40 px-3 py-2 text-xs text-sky-200">
+                Quit and reopen Alfred to finish changing: {restartLabels.join(", ")}.
+              </p>
+            )}
+            {!snapshot && !failure && <p className="text-xs text-slate-400">Loading…</p>}
+
+            {section.fields.map(renderField)}
+
+            {section.id === "model" && snapshot && (
+              <div>
+                <button
+                  type="button"
+                  disabled={modelTest === "running"}
+                  onClick={() => void testModel()}
+                  className={BUTTON_CLASS}
+                >
+                  {modelTest === "running" ? "Testing…" : "Test connection"}
+                </button>
+                {modelTest !== null && modelTest !== "running" && (
+                  <p
+                    role="status"
+                    className={`mt-2 text-xs ${modelTest.ok ? "text-emerald-300" : "text-rose-300"}`}
+                  >
+                    {modelTest.message}
+                  </p>
+                )}
+              </div>
+            )}
+            {section.id === "privacy" && (
+              <PrivacySection servers={mcpServers} onOpenMcp={onOpenMcp} />
+            )}
+            {section.id === "about" && (
+              <div className="space-y-3 text-xs text-slate-300">
+                <p>
+                  Alfred {updateStatus?.current_version ?? ""}
+                  {updateStatus && !updateStatus.supported && " (development build)"}
+                </p>
+                <button
+                  type="button"
+                  disabled={!updateStatus?.supported}
+                  onClick={onOpenUpdates}
+                  className={BUTTON_CLASS}
+                >
+                  Check for updates
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
+          {confirmDiscard && dirty ? (
+            <>
+              <p role="alert" className="mr-auto text-xs text-amber-200">
+                Close without saving your changes?
+              </p>
+              <button type="button" onClick={() => setConfirmDiscard(false)} className={BUTTON_CLASS}>
+                Keep editing
+              </button>
+              <button type="button" onClick={onClose} className={BUTTON_CLASS}>
+                Discard changes
+              </button>
+            </>
+          ) : (
+            <>
+              <p role="status" className="mr-auto text-xs text-slate-400">
+                {dirty ? "Unsaved changes" : saved ? "Saved" : ""}
+              </p>
+              <button
+                type="button"
+                disabled={!dirty || saving}
+                onClick={() => {
+                  setDrafts({});
+                  setErrors({});
+                }}
+                className={BUTTON_CLASS}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!dirty || saving}
+                onClick={() => void save()}
+                className={PRIMARY_BUTTON_CLASS}
+              >
+                {saving ? "Saving…" : "Save"}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

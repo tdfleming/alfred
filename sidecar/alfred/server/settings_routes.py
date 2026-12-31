@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel
 
@@ -12,13 +13,42 @@ from alfred.brain.agent import Agent
 from alfred.brain.client import SplashClient
 from alfred.server.ws import EventBus
 from alfred.tools.safety import ConfirmationManager, SafetyGuard
-from alfred.user_settings import SettingsError, SettingsStore
+from alfred.user_settings import SETTING_SPECS, SettingsError, SettingsStore
 
 
 class SettingsPatchBody(BaseModel):
     """Request body for PATCH /api/settings; null resets a setting to its default."""
 
     settings: dict[str, Any]
+
+
+class ModelTestBody(BaseModel):
+    """Request body for POST /api/settings/test-model."""
+
+    base_url: str
+    model: str
+
+
+async def check_model_server(
+    base_url: str, model: str, *, transport: httpx.AsyncBaseTransport | None = None
+) -> dict[str, Any]:
+    """Report whether a model server responds and offers the named model."""
+    try:
+        async with httpx.AsyncClient(timeout=5.0, trust_env=False, transport=transport) as http:
+            response = await http.get(f"{base_url.rstrip('/')}/models")
+            response.raise_for_status()
+            entries = response.json()["data"]
+            names = [str(entry["id"]) for entry in entries]
+    except httpx.HTTPStatusError as exc:
+        return {"ok": False, "message": f"The server returned an error ({exc.response.status_code})."}
+    except httpx.HTTPError:
+        return {"ok": False, "message": "No model server responded at this address."}
+    except (ValueError, KeyError, TypeError):
+        return {"ok": False, "message": "This address is not a compatible model server."}
+    if model.strip() not in names:
+        offered = ", ".join(names[:10]) or "none"
+        return {"ok": False, "message": f"Connected, but the model was not found. Available: {offered}."}
+    return {"ok": True, "message": "Connected, and the model is available."}
 
 
 class SettingsService:
@@ -89,7 +119,7 @@ class SettingsService:
 def register_settings_routes(
     app: FastAPI, service: SettingsService, require_auth: Callable[..., None]
 ) -> None:
-    """Add GET and PATCH /api/settings."""
+    """Add the /api/settings routes."""
 
     @app.get("/api/settings", dependencies=[Depends(require_auth)])
     async def get_settings() -> dict[str, Any]:
@@ -99,3 +129,11 @@ def register_settings_routes(
     async def patch_settings(body: SettingsPatchBody) -> dict[str, Any]:
         await service.update(body.settings)
         return service.store.describe()
+
+    @app.post("/api/settings/test-model", dependencies=[Depends(require_auth)])
+    async def test_model(body: ModelTestBody) -> dict[str, Any]:
+        try:
+            base_url = SETTING_SPECS["splash.base_url"].validate(body.base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={"splash.base_url": str(exc)}) from exc
+        return await check_model_server(base_url, body.model)

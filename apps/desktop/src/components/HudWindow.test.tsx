@@ -177,11 +177,40 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     deleteMemory: vi.fn().mockResolvedValue(undefined),
     refreshLogs: vi.fn().mockResolvedValue(undefined),
     clearError: vi.fn(),
+    settingsRevision: 0,
+    loadSettings: vi.fn().mockResolvedValue({ settings: {}, restart_required: [], problems: {} }),
+    saveSettings: vi.fn(),
+    testModel: vi.fn(),
     ...overrides,
   };
 }
 
 describe("HudWindow", () => {
+  it("closes a dialog opened from settings before settings itself", async () => {
+    render(<HudWindow />);
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Privacy" }));
+    fireEvent.click(screen.getByRole("button", { name: "Manage MCP servers" }));
+    expect(screen.getAllByRole("dialog")).toHaveLength(2);
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    expect(screen.getAllByRole("dialog")).toEqual([
+      screen.getByRole("dialog", { name: "Settings" }),
+    ]);
+  });
+
+  it("opens settings and lets Escape close them without collapsing the HUD", async () => {
+    render(<HudWindow />);
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith("set_window_mode", { mode: "orb" });
+  });
+
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-30T18:12:00.000Z"));

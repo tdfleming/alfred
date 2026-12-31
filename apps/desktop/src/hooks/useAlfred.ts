@@ -13,10 +13,12 @@ import type {
   MCPServerStatus,
   MCPServerUpsertPayload,
   MemoryFact,
+  ModelTestResult,
   PermissionKind,
   PermissionsStatus,
   SessionSummary,
   SidecarConnection,
+  SettingsSnapshot,
   SplashStatus,
   StatusResponse,
   StoredMessage,
@@ -108,6 +110,11 @@ export interface UseAlfredResult {
   deleteMemory: (factId: number) => Promise<void>;
   refreshLogs: (limit?: number) => Promise<void>;
   clearError: () => void;
+  /** Increases whenever any window or tool saves settings. */
+  settingsRevision: number;
+  loadSettings: () => Promise<SettingsSnapshot>;
+  saveSettings: (changes: Record<string, unknown>) => Promise<SettingsSnapshot>;
+  testModel: (baseUrl: string, model: string) => Promise<ModelTestResult>;
 }
 
 function makeMessageId(): string {
@@ -134,6 +141,7 @@ function toChatMessages(stored: StoredMessage[]): ChatMessage[] {
 export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
   const handleCaptureVisibility =
     options.handleCaptureVisibility ?? shouldHandleCaptureVisibility();
+  const [settingsRevision, setSettingsRevision] = useState(0);
   const clientRef = useRef<AlfredClient | null>(null);
   const connectedRef = useRef(false);
   const sessionIdRef = useRef<string | null>(null);
@@ -413,6 +421,10 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
         });
         break;
       }
+      case "settings_updated":
+        setSettingsRevision((prev) => prev + 1);
+        void refreshStatus();
+        break;
       case "error":
         setLastError(`${event.payload.source}: ${event.payload.message}`);
         setSendingState(false);
@@ -440,7 +452,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
       case "restore_after_capture":
         break;
     }
-  }, [setActiveSession, setSendingState]);
+  }, [refreshStatus, setActiveSession, setSendingState]);
 
   const connectWith = useCallback(
     (conn: SidecarConnection) => {
@@ -964,6 +976,23 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     setLastError(null);
   }, []);
 
+  const requireClient = useCallback((): AlfredClient => {
+    const client = clientRef.current;
+    if (!client?.hasValidToken) {
+      throw new Error("Alfred is not connected yet.");
+    }
+    return client;
+  }, []);
+  const loadSettings = useCallback(async () => requireClient().getSettings(), [requireClient]);
+  const saveSettings = useCallback(
+    async (changes: Record<string, unknown>) => requireClient().updateSettings(changes),
+    [requireClient],
+  );
+  const testModel = useCallback(
+    async (baseUrl: string, model: string) => requireClient().testModel(baseUrl, model),
+    [requireClient],
+  );
+
   return {
     connected,
     sidecarError,
@@ -1017,5 +1046,9 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     deleteMemory,
     refreshLogs,
     clearError,
+    settingsRevision,
+    loadSettings,
+    saveSettings,
+    testModel,
   };
 }

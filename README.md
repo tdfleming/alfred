@@ -16,7 +16,7 @@ Verify Splash is reachable and reports vision support:
 curl -s http://127.0.0.1:8001/v1/models
 ```
 
-Default configuration lives in [`config/settings.yaml`](config/settings.yaml) (persona, Splash URL/model profiles, wake word, effort defaults, and safety denylists/blocklists). Your own changes are saved separately in `~/.alfred/settings.json`, which takes priority over the defaults. Persistent memory (`alfred.db`), notes (`notes/`), and the JSONL audit log (`actions.log`) are stored under `~/.alfred/` by default.
+Default configuration lives in [`config/settings.yaml`](config/settings.yaml) (persona, Splash URL/model profiles, wake word, effort defaults, and safety denylists/blocklists). Change common settings in the app with the ⚙ button in the HUD or **Alfred → Settings…** (`⌘,`). Your own changes are saved separately in `~/.alfred/settings.json`, which takes priority over the defaults. Persistent memory (`alfred.db`), notes (`notes/`), and the JSONL audit log (`actions.log`) are stored under `~/.alfred/` by default.
 
 ## Quick Start
 
@@ -53,7 +53,7 @@ The installed app and `pnpm tauri dev` share the same data in `~/.alfred/`. Set 
 
 ### 4. Updates and Releases
 
-The installed app checks GitHub for a new release shortly after it starts and then once a day. When one is available, an **Update** button appears in the HUD. Nothing is installed until you choose **Install and restart**, and Alfred waits if a coding job is running. You can also use **Check for Updates…** in the menu bar.
+The installed app checks GitHub for a new release shortly after it starts and then once a day. When one is available, an **Update** button appears in the HUD. Nothing is installed until you choose **Install and restart**, and Alfred waits if a coding job is running. You can also choose **Alfred → Check for Updates…**, or use the menu bar icon.
 
 The repository is private, so the app uses your GitHub CLI login. Run `gh auth login` once if you have not already.
 
@@ -71,7 +71,7 @@ Releases need two things on the Mac that builds them: the "Alfred" signing ident
 | `Option+Space` | Tap-to-listen (immediately starts listening, or interrupts TTS and listens) |
 | `Ctrl+Opt+Q` | Global Emergency Stop (halts LLM generation, TTS playback, pending confirmations, and running coding jobs) |
 
-Tray menu items (`Show/Hide Orb`, `Open Full HUD`, `Toggle Voice`, `Emergency Stop (⌃⌥Q)`, `Check for Updates…`, `Quit Alfred`) are always available in the macOS menu bar.
+Tray menu items (`Show/Hide Orb`, `Open Full HUD`, `Toggle Voice`, `Emergency Stop (⌃⌥Q)`, `Settings…`, `Check for Updates…`, `Quit Alfred`) are always available in the macOS menu bar.
 
 ## macOS Privacy & Security (TCC) Permissions
 

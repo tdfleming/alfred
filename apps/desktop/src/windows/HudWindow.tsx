@@ -4,6 +4,7 @@ import { ChatPanel } from "../components/ChatPanel";
 import { CodingJobsModal } from "../components/CodingJobsModal";
 import { HudHeader } from "../components/HudHeader";
 import { McpModal } from "../components/McpModal";
+import { SettingsModal } from "../components/SettingsModal";
 import { SideDrawer } from "../components/SideDrawer";
 import { TelemetryRail } from "../components/TelemetryRail";
 import { UpdateModal } from "../components/UpdateModal";
@@ -78,14 +79,20 @@ export function HudWindow() {
     deleteMemory,
     refreshLogs,
     clearError,
+    settingsRevision,
+    loadSettings,
+    saveSettings,
+    testModel,
   } = useAlfred({ handleCaptureVisibility: false });
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [jobsOpen, setJobsOpen] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const openUpdates = useCallback(() => setUpdatesOpen(true), []);
-  const updater = useUpdater(openUpdates);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const updater = useUpdater(openUpdates, openSettings);
   const prevConnectedRef = useRef(false);
   const prevStateRef = useRef<AlfredState>(state);
   const prevSendingRef = useRef(sending);
@@ -217,14 +224,15 @@ export function HudWindow() {
           setJobsOpen(false);
         } else if (mcpOpen) {
           setMcpOpen(false);
-        } else {
+        } else if (!settingsOpen) {
+          // The settings modal handles Escape itself, to protect unsaved changes.
           collapseToOrb();
         }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [collapseToOrb, jobsOpen, mcpOpen, updatesOpen]);
+  }, [collapseToOrb, jobsOpen, mcpOpen, settingsOpen, updatesOpen]);
 
   // Refresh permission and server status automatically when returning from System Settings.
   useEffect(() => {
@@ -272,6 +280,7 @@ export function HudWindow() {
           }}
           updateVersion={updater.status?.version}
           onOpenUpdates={openUpdates}
+          onOpenSettings={openSettings}
         />
 
         <div className="flex min-h-0 flex-1">
@@ -321,6 +330,28 @@ export function HudWindow() {
           />
         </div>
       </div>
+
+      {settingsOpen && (
+        <SettingsModal
+          revision={settingsRevision}
+          availableVoices={availableVoices}
+          mcpServers={mcpServers}
+          updateStatus={updater.status}
+          covered={mcpOpen || updatesOpen}
+          onLoad={loadSettings}
+          onSave={saveSettings}
+          onTestModel={testModel}
+          onOpenMcp={() => {
+            setMcpOpen(true);
+            void refreshMcpServers();
+          }}
+          onOpenUpdates={() => {
+            setUpdatesOpen(true);
+            updater.check();
+          }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
 
       {updatesOpen && updater.status && (
         <UpdateModal

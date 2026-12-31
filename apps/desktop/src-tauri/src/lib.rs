@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
@@ -87,6 +87,24 @@ async fn trigger_emergency_stop(
     result
 }
 
+/// Add Alfred's own items to the standard "Alfred" menu at the top left of the screen. The tray's
+/// menu handler receives events from every menu, so it handles these too.
+fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
+    let Some(menu) = app.menu() else {
+        return Ok(());
+    };
+    if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+        let check_updates =
+            MenuItem::with_id(app, "check_updates", "Check for Updates…", true, None::<&str>)?;
+        let separator = PredefinedMenuItem::separator(app)?;
+        let settings =
+            MenuItem::with_id(app, "open_settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+        // Position 1 is just below "About Alfred".
+        app_menu.insert_items(&[&check_updates, &separator, &settings], 1)?;
+    }
+    Ok(())
+}
+
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_hide_orb = MenuItem::with_id(app, "show_hide_orb", "Show/Hide Orb", true, None::<&str>)?;
     let open_hud = MenuItem::with_id(app, "open_hud", "Open Full HUD", true, None::<&str>)?;
@@ -101,6 +119,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     )?;
     let check_updates =
         MenuItem::with_id(app, "check_updates", "Check for Updates…", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "open_settings", "Settings…", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Alfred", true, None::<&str>)?;
 
@@ -113,6 +132,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &sep1,
             &emergency_stop,
             &sep2,
+            &settings,
             &check_updates,
             &quit,
         ],
@@ -143,6 +163,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                         let _ = handle.emit("sidecar_error", err);
                     }
                 });
+            }
+            "open_settings" => {
+                let _ = apply_window_mode(app, "hud");
+                let _ = app.emit("open_settings", ());
             }
             "check_updates" => {
                 let _ = apply_window_mode(app, "hud");
@@ -220,6 +244,7 @@ pub fn run() {
         })
         .setup(move |app| {
             restore_orb_position(app.handle());
+            setup_app_menu(app.handle())?;
             setup_tray(app.handle())?;
             hotkeys::register_shortcuts(app.handle());
             updater::start_periodic_checks(app.handle());
