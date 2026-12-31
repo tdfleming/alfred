@@ -560,3 +560,90 @@ def test_av_audio_engine_io_stop_capture_waits_for_in_flight_play_pcm() -> None:
     assert events == ["play", "schedule_enter", "schedule_exit", "remove_tap"]
     assert running["value"] is True
     assert io.is_playing() is True
+
+
+def test_av_audio_engine_io_dispatches_tap_callback_off_audio_queue_thread() -> None:
+    tap_block_holder: dict[str, object] = {}
+    recorded: dict[str, int | bool] = {}
+    callback_done = threading.Event()
+
+    class FakeChannelData:
+        def __init__(self, arr: np.ndarray) -> None:
+            self._arr = arr
+
+        def as_buffer(self, count: int) -> memoryview:
+            return memoryview(self._arr[:count])
+
+    class FakeInputBuffer:
+        def __init__(self, arr: np.ndarray) -> None:
+            self._arr = arr
+
+        def frameLength(self) -> int:
+            return int(self._arr.size)
+
+        def floatChannelData(self):
+            return (FakeChannelData(self._arr),)
+
+    class FakeInputFormat:
+        def sampleRate(self) -> float:
+            return 16000.0
+
+        def channelCount(self) -> int:
+            return 1
+
+        def isInterleaved(self) -> bool:
+            return False
+
+    class FakeInputNode:
+        def outputFormatForBus_(self, _bus: int) -> FakeInputFormat:
+            return FakeInputFormat()
+
+        def installTapOnBus_bufferSize_format_block_(
+            self, _bus: int, _size: int, _fmt: object, block: object
+        ) -> None:
+            tap_block_holder["block"] = block
+
+        def removeTapOnBus_(self, _bus: int) -> None:
+            tap_block_holder["removed"] = True
+
+    class FakePlayer:
+        def stop(self) -> None:
+            recorded["stop_thread_id"] = threading.get_ident()
+
+    io = _make_fake_av_audio_engine_io(FakePlayer())
+    io._input_node = FakeInputNode()
+    io._engine = types.SimpleNamespace(
+        isRunning=lambda: True,
+        prepare=lambda: None,
+        startAndReturnError_=lambda _err: (True, None),
+        stop=lambda: None,
+    )
+
+    def _on_frame(_frame: np.ndarray, _rms: float) -> None:
+        recorded["on_frame_thread_id"] = threading.get_ident()
+        io.stop_playback()
+        callback_done.set()
+
+    io.start_capture(_on_frame)
+    worker_thread = io._capture_thread
+    assert worker_thread is not None and worker_thread.is_alive()
+
+    samples = np.full(512, 0.25, dtype=np.float32)
+
+    def _invoke_tap() -> None:
+        recorded["tap_thread_id"] = threading.get_ident()
+        tap_block = tap_block_holder["block"]
+        assert callable(tap_block)
+        tap_block(FakeInputBuffer(samples), None)
+
+    tap_thread = threading.Thread(target=_invoke_tap, name="fake-realtime-messenger")
+    tap_thread.start()
+    tap_thread.join(timeout=2.0)
+
+    assert callback_done.wait(timeout=2.0)
+    assert recorded["on_frame_thread_id"] != recorded["tap_thread_id"]
+    assert recorded["stop_thread_id"] != recorded["tap_thread_id"]
+
+    io.stop_capture()
+    assert tap_block_holder.get("removed") is True
+    assert not worker_thread.is_alive()

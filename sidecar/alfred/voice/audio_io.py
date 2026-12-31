@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 CAPTURE_SAMPLE_RATE = 16000
 DEFAULT_PLAYBACK_SAMPLE_RATE = 24000
 _CAPTURE_BUFFER_FRAMES = 1024
+_AV_CAPTURE_QUEUE_MAX = 64
 _SD_CAPTURE_BLOCK_FRAMES = 512
 _SD_PLAYBACK_SLICE_FRAMES = 1024
 _MAX_LOWPASS_TAPS = 255
@@ -232,6 +233,8 @@ class AVAudioEngineIO:
         self._player_lock = threading.Lock()
         self._tap_installed = False
         self._on_frame: FrameCallback | None = None
+        self._capture_queue: queue.Queue[np.ndarray | None] | None = None
+        self._capture_thread: threading.Thread | None = None
         self._pending_buffers = 0
         self._playback_generation = 0
         self.aec_active = True
@@ -259,23 +262,57 @@ class AVAudioEngineIO:
                 raise RuntimeError("No usable audio input device or microphone permission denied")
             src_rate = int(round(float(input_fmt.sampleRate())))
             resampler = StreamResampler(src_rate, CAPTURE_SAMPLE_RATE)
+            capture_queue: queue.Queue[np.ndarray | None] = queue.Queue(
+                maxsize=_AV_CAPTURE_QUEUE_MAX
+            )
+
+            def _capture_worker() -> None:
+                while True:
+                    mono = capture_queue.get()
+                    if mono is None:
+                        break
+                    cb = self._on_frame
+                    if cb is None:
+                        continue
+                    try:
+                        frame_16k = resampler.process(mono)
+                        if frame_16k.size == 0:
+                            continue
+                        rms = compute_rms(frame_16k)
+                        cb(frame_16k, rms)
+                    except Exception:
+                        logger.exception("Error inside AVAudioEngine capture worker callback")
+
+            capture_thread = threading.Thread(
+                target=_capture_worker,
+                name="alfred-av-capture",
+                daemon=True,
+            )
+            capture_thread.start()
 
             def _tap_block(pcm_buffer: Any, _when: Any) -> None:
-                cb = self._on_frame
-                if cb is None:
-                    return
+                # Never call on_frame or AVAudioPlayerNode APIs on RealtimeMessenger.mServiceQueue:
+                # barge-in invokes player.stop() which dispatch_syncs onto this same queue.
                 try:
                     mono = _extract_buffer_mono_f32(pcm_buffer, input_fmt)
                     if mono.size == 0:
                         return
-                    frame_16k = resampler.process(mono)
-                    if frame_16k.size == 0:
-                        return
-                    rms = compute_rms(frame_16k)
-                    cb(frame_16k, rms)
+                    try:
+                        capture_queue.put_nowait(mono)
+                    except queue.Full:
+                        try:
+                            capture_queue.get_nowait()
+                        except queue.Empty:
+                            pass
+                        try:
+                            capture_queue.put_nowait(mono)
+                        except queue.Full:
+                            pass
                 except Exception:
                     logger.exception("Error inside AVAudioEngine capture tap callback")
 
+            self._capture_queue = capture_queue
+            self._capture_thread = capture_thread
             self._input_node.installTapOnBus_bufferSize_format_block_(
                 0,
                 _CAPTURE_BUFFER_FRAMES,
@@ -289,6 +326,9 @@ class AVAudioEngineIO:
                 self._input_node.removeTapOnBus_(0)
                 self._tap_installed = False
                 self._on_frame = None
+                self._capture_queue = None
+                self._capture_thread = None
+                _enqueue_sentinel(capture_queue)
                 raise
 
     def stop_capture(self) -> None:
@@ -298,8 +338,17 @@ class AVAudioEngineIO:
                     self._input_node.removeTapOnBus_(0)
                     self._tap_installed = False
                 self._on_frame = None
+                capture_queue = getattr(self, "_capture_queue", None)
+                capture_thread = getattr(self, "_capture_thread", None)
+                self._capture_queue = None
+                self._capture_thread = None
                 if self._pending_buffers == 0 and self._engine.isRunning():
                     self._engine.stop()
+
+        if capture_queue is not None:
+            _enqueue_sentinel(capture_queue)
+        if capture_thread is not None and capture_thread is not threading.current_thread():
+            capture_thread.join(timeout=1.0)
 
     def play_pcm(self, pcm_f32: np.ndarray, sample_rate: int) -> None:
         mono = to_mono_f32(pcm_f32)
@@ -493,6 +542,20 @@ class SoundDeviceAudioIO:
     def is_playing(self) -> bool:
         with self._lock:
             return self._pending_buffers > 0
+
+
+def _enqueue_sentinel(capture_queue: queue.Queue[np.ndarray | None]) -> None:
+    try:
+        capture_queue.put_nowait(None)
+    except queue.Full:
+        try:
+            capture_queue.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            capture_queue.put_nowait(None)
+        except queue.Full:
+            pass
 
 
 def create_audio_io() -> AudioIO:
