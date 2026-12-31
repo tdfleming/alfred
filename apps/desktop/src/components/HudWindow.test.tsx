@@ -6,6 +6,7 @@ import type {
   ActionLogEntry,
   ChatMessage,
   ConfirmRequest,
+  MCPServerStatus,
   MemoryFact,
   SessionSummary,
   TelemetrySnapshot,
@@ -74,6 +75,35 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     },
   ];
 
+  const mcpServers: MCPServerStatus[] = [
+    {
+      name: "hyperbox",
+      command: "/Applications/Hyperbox.app/Contents/MacOS/hyperbox",
+      args_redacted: ["mcp", "--key", "[REDACTED]"],
+      env_keys: [],
+      enabled: true,
+      safety: "smart",
+      connected: true,
+      error: null,
+      tools: [
+        {
+          name: "list_emails",
+          registered_name: "mcp_hyperbox_list_emails",
+          description: "List recent emails",
+          safety_tier: "safe",
+          destructive: false,
+        },
+        {
+          name: "send_email",
+          registered_name: "mcp_hyperbox_send_email",
+          description: "Send an email",
+          safety_tier: "confirm",
+          destructive: false,
+        },
+      ],
+    },
+  ];
+
   return {
     connected: true,
     sidecarError: null,
@@ -104,6 +134,7 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     activeSessionId: "sess-latest",
     pendingConfirm: null,
     memories,
+    mcpServers,
     logs,
     sending: false,
     sendMessage: vi.fn().mockResolvedValue(undefined),
@@ -111,6 +142,11 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     selectSession: vi.fn().mockResolvedValue(undefined),
     startNewChat: vi.fn().mockResolvedValue(undefined),
     deleteSession: vi.fn().mockResolvedValue(undefined),
+    refreshMcpServers: vi.fn().mockResolvedValue(undefined),
+    addMcpServers: vi.fn().mockResolvedValue(undefined),
+    reloadMcpServer: vi.fn().mockResolvedValue(undefined),
+    updateMcpServer: vi.fn().mockResolvedValue(undefined),
+    deleteMcpServer: vi.fn().mockResolvedValue(undefined),
     resolveConfirm: vi.fn().mockResolvedValue(undefined),
     setEffort: vi.fn().mockResolvedValue(undefined),
     toggleVoice: vi.fn().mockResolvedValue(undefined),
@@ -631,5 +667,89 @@ describe("HudWindow", () => {
       await Promise.resolve();
     });
     expect(refreshSessions).toHaveBeenLastCalledWith();
+  });
+
+  it("opens MCP Integrations modal, lists redacted server/tools, adds JSON, updates/reloads/deletes, and closes on Escape without collapsing", async () => {
+    const refreshMcpServers = vi.fn().mockResolvedValue(undefined);
+    const addMcpServers = vi.fn().mockResolvedValue(undefined);
+    const reloadMcpServer = vi.fn().mockResolvedValue(undefined);
+    const updateMcpServer = vi.fn().mockResolvedValue(undefined);
+    const deleteMcpServer = vi.fn().mockResolvedValue(undefined);
+
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        refreshMcpServers,
+        addMcpServers,
+        reloadMcpServer,
+        updateMcpServer,
+        deleteMcpServer,
+      }),
+    );
+
+    render(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const mcpBtn = screen.getByRole("button", { name: /MCP Integrations/i });
+    expect(mcpBtn).toHaveTextContent("MCP (1)");
+    fireEvent.click(mcpBtn);
+
+    expect(screen.getByRole("dialog", { name: /MCP Integrations/i })).toBeInTheDocument();
+    expect(screen.getByText("hyperbox")).toBeInTheDocument();
+    expect(screen.getByText(/Connected · 2 tools/)).toBeInTheDocument();
+    expect(screen.getByText(/\[REDACTED\]/)).toBeInTheDocument();
+
+    // Expand tools list.
+    fireEvent.click(screen.getByRole("button", { name: /View tools/i }));
+    expect(screen.getByText("list_emails")).toBeInTheDocument();
+    expect(screen.getByText("send_email")).toBeInTheDocument();
+
+    // Change safety, reload, disable, delete.
+    await act(async () => {
+      fireEvent.change(screen.getByRole("combobox", { name: /Safety mode for hyperbox/i }), {
+        target: { value: "confirm" },
+      });
+      await Promise.resolve();
+    });
+    expect(updateMcpServer).toHaveBeenCalledWith("hyperbox", { safety: "confirm" });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+      await Promise.resolve();
+    });
+    expect(reloadMcpServer).toHaveBeenCalledWith("hyperbox");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Disable" }));
+      await Promise.resolve();
+    });
+    expect(updateMcpServer).toHaveBeenCalledWith("hyperbox", { enabled: false });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Remove server hyperbox/i }));
+      await Promise.resolve();
+    });
+    expect(deleteMcpServer).toHaveBeenCalledWith("hyperbox");
+
+    // Add via Paste JSON.
+    const textarea = screen.getByRole("textbox", { name: /MCP JSON snippet/i });
+    fireEvent.change(textarea, {
+      target: { value: '{"mcpServers":{"linear":{"command":"npx","args":["linear-mcp"]}}}' },
+    });
+    await act(async () => {
+      fireEvent.submit(textarea.closest("form")!);
+      await Promise.resolve();
+    });
+    expect(addMcpServers).toHaveBeenCalledWith({
+      raw_json: '{"mcpServers":{"linear":{"command":"npx","args":["linear-mcp"]}}}',
+      safety: "smart",
+    });
+
+    // Escape closes the modal and does NOT collapse to Orb.
+    invokeMock.mockClear();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: /MCP Integrations/i })).not.toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith("set_window_mode", { mode: "orb" });
   });
 });

@@ -101,6 +101,42 @@ export interface SessionMessagesResponse {
   messages: StoredMessage[];
 }
 
+export type MCPSafetyMode = "smart" | "confirm" | "safe";
+
+export interface MCPToolSummary {
+  name: string;
+  registered_name: string;
+  description: string;
+  safety_tier: "safe" | "confirm" | "blocked" | string;
+  destructive: boolean;
+}
+
+export interface MCPServerStatus {
+  name: string;
+  command: string;
+  args_redacted: string[];
+  env_keys: string[];
+  enabled: boolean;
+  safety: MCPSafetyMode;
+  connected: boolean;
+  error: string | null;
+  tools: MCPToolSummary[];
+}
+
+export interface MCPServersResponse {
+  servers: MCPServerStatus[];
+}
+
+export interface MCPServerUpsertPayload {
+  raw_json?: string;
+  name?: string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  enabled?: boolean;
+  safety?: MCPSafetyMode;
+}
+
 export interface ActionLogEntry {
   id: number | null;
   timestamp: string;

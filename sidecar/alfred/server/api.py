@@ -20,6 +20,13 @@ from alfred.brain.memory import MemoryStore
 from alfred.cli import build_tool_registry
 from alfred.config import Settings
 from alfred.server.ws import EventBus
+from alfred.tools.mcp import (
+    MCPManager,
+    MCPSafetyMode,
+    MCPServerConfig,
+    parse_mcp_json_snippet,
+    validate_server_name,
+)
 from alfred.tools.safety import ConfirmRequest, ConfirmationManager
 from alfred.tools.system import (
     PermissionStatus,
@@ -62,6 +69,25 @@ class PermissionRequestBody(BaseModel):
     """Request body for POST /api/permissions/request."""
 
     permission: Literal["microphone", "accessibility", "screen_recording"]
+
+
+class MCPServerUpsertBody(BaseModel):
+    """Request body for POST /api/mcp/servers (Paste JSON or Manual entry)."""
+
+    raw_json: str | None = None
+    name: str | None = None
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = True
+    safety: MCPSafetyMode = "smart"
+
+
+class MCPServerUpdateBody(BaseModel):
+    """Request body for POST /api/mcp/servers/{name}/update."""
+
+    enabled: bool | None = None
+    safety: MCPSafetyMode | None = None
 
 
 def _verify_token(candidate: str | None, expected: str) -> bool:
@@ -547,6 +573,7 @@ def create_app(
     voice_pipeline: Any | None = None,
     confirm_mgr: ConfirmationManager | None = None,
     event_bus: EventBus | None = None,
+    mcp_manager: MCPManager | None = None,
     audio_io: Any | None = None,
     stt: Any | None = None,
     tts: Any | None = None,
@@ -570,6 +597,9 @@ def create_app(
         client=resolved_client,  # type: ignore[arg-type]
         confirm_mgr=resolved_confirm,
         visibility_hook=bus,
+    )
+    resolved_mcp = mcp_manager or MCPManager(
+        settings.mcp_config_path, safety_guard=registry.safety_guard
     )
     resolved_agent = agent or Agent(
         client=resolved_client,
@@ -599,6 +629,11 @@ def create_app(
         loop = asyncio.get_running_loop()
         runtime.bind_loop(loop)
 
+        try:
+            await resolved_mcp.start(registry)
+        except Exception:
+            logger.exception("Failed to initialize MCP manager")
+
         if start_voice and runtime.voice_pipeline is None:
             try:
                 runtime.voice_pipeline = _build_server_voice_pipeline(
@@ -624,6 +659,10 @@ def create_app(
             yield
         finally:
             await runtime.emergency_stop(emit_event=False)
+            try:
+                await resolved_mcp.aclose()
+            except Exception:
+                logger.debug("Ignoring mcp_manager.aclose error on shutdown", exc_info=True)
             if runtime.voice_pipeline is not None:
                 try:
                     await runtime.voice_pipeline.stop()
@@ -656,6 +695,7 @@ def create_app(
     app.state.confirm_mgr = resolved_confirm
     app.state.voice_pipeline = runtime.voice_pipeline
     app.state.runtime = runtime
+    app.state.mcp_manager = resolved_mcp
 
     def require_auth(authorization: str | None = Header(default=None)) -> None:
         if not authorization:
@@ -884,6 +924,64 @@ def create_app(
             "id": session_id,
             "active_session_id": resolved_agent.session_id,
         }
+
+    @app.get("/api/mcp/servers", dependencies=[Depends(require_auth)])
+    async def get_mcp_servers() -> dict[str, Any]:
+        return {"servers": [s.model_dump() for s in resolved_mcp.list_statuses()]}
+
+    @app.post("/api/mcp/servers", dependencies=[Depends(require_auth)])
+    async def post_mcp_servers(body: MCPServerUpsertBody) -> dict[str, Any]:
+        try:
+            if body.raw_json is not None and body.raw_json.strip():
+                parsed = parse_mcp_json_snippet(body.raw_json, default_safety=body.safety)
+            else:
+                if not body.name or not body.command:
+                    raise ValueError(
+                        "Provide either raw_json or both 'name' and 'command'."
+                    )
+                server_name = validate_server_name(body.name)
+                parsed = {
+                    server_name: MCPServerConfig(
+                        command=body.command,
+                        args=body.args,
+                        env=body.env,
+                        enabled=body.enabled,
+                        safety=body.safety,
+                    )
+                }
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        statuses = await resolved_mcp.upsert_servers(parsed)
+        return {
+            "servers": [s.model_dump() for s in statuses],
+            "added": list(parsed.keys()),
+        }
+
+    @app.post("/api/mcp/servers/{name}/reload", dependencies=[Depends(require_auth)])
+    async def post_reload_mcp_server(name: str) -> dict[str, Any]:
+        try:
+            status = await resolved_mcp.reload_server(name)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found") from exc
+        return {"server": status.model_dump()}
+
+    @app.post("/api/mcp/servers/{name}/update", dependencies=[Depends(require_auth)])
+    async def post_update_mcp_server(name: str, body: MCPServerUpdateBody) -> dict[str, Any]:
+        try:
+            status = await resolved_mcp.update_server(
+                name, enabled=body.enabled, safety=body.safety
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found") from exc
+        return {"server": status.model_dump()}
+
+    @app.delete("/api/mcp/servers/{name}", dependencies=[Depends(require_auth)])
+    async def delete_mcp_server(name: str) -> dict[str, Any]:
+        removed = await resolved_mcp.remove_server(name)
+        if not removed:
+            raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found")
+        return {"deleted": True, "name": name}
 
     @app.get("/api/memory", dependencies=[Depends(require_auth)])
     async def get_memory() -> dict[str, list[dict[str, Any]]]:

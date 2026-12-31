@@ -3,6 +3,10 @@ import type {
   AlfredState,
   ChatResponse,
   EffortMode,
+  MCPSafetyMode,
+  MCPServerStatus,
+  MCPServersResponse,
+  MCPServerUpsertPayload,
   MemoryFact,
   PermissionKind,
   PermissionsStatus,
@@ -147,6 +151,41 @@ export class AlfredClient {
 
   getMemory(): Promise<{ memories: MemoryFact[] }> {
     return this.request("/api/memory");
+  }
+
+  getMcpServers(): Promise<MCPServersResponse> {
+    return this.request("/api/mcp/servers");
+  }
+
+  addMcpServers(
+    payload: MCPServerUpsertPayload,
+  ): Promise<{ servers: MCPServerStatus[]; added: string[] }> {
+    return this.request("/api/mcp/servers", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  reloadMcpServer(name: string): Promise<{ server: MCPServerStatus }> {
+    return this.request(`/api/mcp/servers/${encodeURIComponent(name)}/reload`, {
+      method: "POST",
+    });
+  }
+
+  updateMcpServer(
+    name: string,
+    patch: { enabled?: boolean; safety?: MCPSafetyMode },
+  ): Promise<{ server: MCPServerStatus }> {
+    return this.request(`/api/mcp/servers/${encodeURIComponent(name)}/update`, {
+      method: "POST",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  deleteMcpServer(name: string): Promise<{ deleted: boolean; name: string }> {
+    return this.request(`/api/mcp/servers/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    });
   }
 
   getSessions(limit = 50): Promise<SessionsResponse> {

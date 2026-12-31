@@ -9,6 +9,9 @@ export interface HudHeaderProps {
   onCollapseToOrb: () => void;
   onNewChat?: () => void | Promise<void>;
   newChatDisabled?: boolean;
+  mcpConnectedCount?: number;
+  mcpTotalCount?: number;
+  onOpenMcp?: () => void;
 }
 
 const EFFORT_OPTIONS: { value: EffortMode; label: string }[] = [
@@ -47,6 +50,9 @@ export function HudHeader({
   onCollapseToOrb,
   onNewChat,
   newChatDisabled,
+  mcpConnectedCount = 0,
+  mcpTotalCount = 0,
+  onOpenMcp,
 }: HudHeaderProps) {
   const modelName = splash?.model || "Qwen4-35B-A3B";
   const isSplashOnline = Boolean(splash?.online);
@@ -89,6 +95,24 @@ export function HudHeader({
       </div>
 
       <div className="flex items-center gap-3">
+        {onOpenMcp && (
+          <button
+            type="button"
+            aria-label="MCP Integrations"
+            title="Manage MCP servers"
+            onClick={onOpenMcp}
+            className="flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-sky-500/60 hover:bg-slate-800 hover:text-white"
+          >
+            {mcpConnectedCount > 0 && (
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+              />
+            )}
+            <span>{mcpTotalCount > 0 ? `MCP (${mcpTotalCount})` : "MCP"}</span>
+          </button>
+        )}
+
         {onNewChat && (
           <button
             type="button"

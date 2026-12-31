@@ -19,6 +19,7 @@ from alfred.config import Settings, load_settings
 from alfred.tools.eyes import EyesToolProvider, WindowVisibilityHook
 from alfred.tools.files import FilesToolProvider
 from alfred.tools.input import InputToolProvider, is_accessibility_trusted
+from alfred.tools.mcp import MCPManager
 from alfred.tools.memory_tools import MemoryToolProvider
 from alfred.tools.registry import ToolRegistry
 from alfred.tools.safety import (
@@ -688,6 +689,8 @@ async def _run_cli(args: argparse.Namespace) -> int:
     registry, confirm_mgr = build_tool_registry(
         settings, memory, client=client, confirm_mgr=confirm_mgr
     )
+    mcp_manager = MCPManager(settings.mcp_config_path, safety_guard=registry.safety_guard)
+    await mcp_manager.start(registry)
     agent = Agent(client=client, memory=memory, settings=settings, registry=registry)
     coordinator.agent = agent
 
@@ -802,6 +805,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
     finally:
         hotkey.stop()
         coordinator.emergency_stop()
+        await mcp_manager.aclose()
         pipeline = coordinator.pipeline
         if pipeline is not None:
             await pipeline.stop()

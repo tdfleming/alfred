@@ -77,6 +77,10 @@ class ToolRegistry:
             raise ValueError(f"Tool already registered: {tool.name}")
         self._tools[tool.name] = tool
 
+    def unregister_tool(self, name: str) -> bool:
+        """Remove a registered tool by name; return True if it existed."""
+        return self._tools.pop(name, None) is not None
+
     def register_provider(self, provider: ToolProvider) -> list[str]:
         """Register every tool returned by a ToolProvider and return their names."""
         registered: list[str] = []

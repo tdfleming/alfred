@@ -185,8 +185,13 @@ describe("AlfredClient", () => {
     await client.deleteSession("sess 1");
     await client.getLogs(50);
     await client.requestPermission("accessibility");
+    await client.getMcpServers();
+    await client.addMcpServers({ raw_json: "{}" });
+    await client.reloadMcpServer("hyper box");
+    await client.updateMcpServer("hyper box", { safety: "confirm" });
+    await client.deleteMcpServer("hyper box");
 
-    expect(fetchMock).toHaveBeenCalledTimes(15);
+    expect(fetchMock).toHaveBeenCalledTimes(20);
     for (const [, init] of fetchMock.mock.calls) {
       const headers = new Headers(init?.headers);
       expect(headers.get("Authorization")).toBe("Bearer bearer-xyz");
@@ -220,6 +225,21 @@ describe("AlfredClient", () => {
       "http://127.0.0.1:51000/api/permissions/request",
     );
     expect(fetchMock.mock.calls[14][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[15][0]).toBe("http://127.0.0.1:51000/api/mcp/servers");
+    expect(fetchMock.mock.calls[16][0]).toBe("http://127.0.0.1:51000/api/mcp/servers");
+    expect(fetchMock.mock.calls[16][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[17][0]).toBe(
+      "http://127.0.0.1:51000/api/mcp/servers/hyper%20box/reload",
+    );
+    expect(fetchMock.mock.calls[17][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[18][0]).toBe(
+      "http://127.0.0.1:51000/api/mcp/servers/hyper%20box/update",
+    );
+    expect(fetchMock.mock.calls[18][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[19][0]).toBe(
+      "http://127.0.0.1:51000/api/mcp/servers/hyper%20box",
+    );
+    expect(fetchMock.mock.calls[19][1]?.method).toBe("DELETE");
   });
 
   it("refuses REST and WS calls when token is empty", async () => {

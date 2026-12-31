@@ -8,6 +8,9 @@ import type {
   ChatMessage,
   ConfirmRequest,
   EffortMode,
+  MCPSafetyMode,
+  MCPServerStatus,
+  MCPServerUpsertPayload,
   MemoryFact,
   PermissionKind,
   PermissionsStatus,
@@ -62,6 +65,7 @@ export interface UseAlfredResult {
   activeSessionId: string | null;
   pendingConfirm: ConfirmRequest | null;
   memories: MemoryFact[];
+  mcpServers: MCPServerStatus[];
   logs: ActionLogEntry[];
   sending: boolean;
   sendMessage: (text: string) => Promise<void>;
@@ -72,6 +76,14 @@ export interface UseAlfredResult {
   selectSession: (sessionId: string) => Promise<void>;
   startNewChat: () => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
+  refreshMcpServers: () => Promise<void>;
+  addMcpServers: (payload: MCPServerUpsertPayload) => Promise<void>;
+  reloadMcpServer: (name: string) => Promise<void>;
+  updateMcpServer: (
+    name: string,
+    patch: { enabled?: boolean; safety?: MCPSafetyMode },
+  ) => Promise<void>;
+  deleteMcpServer: (name: string) => Promise<void>;
   resolveConfirm: (requestId: string, approved: boolean) => Promise<void>;
   setEffort: (mode: EffortMode) => Promise<void>;
   toggleVoice: (enabled?: boolean) => Promise<void>;
@@ -133,6 +145,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<ConfirmRequest | null>(null);
   const [memories, setMemories] = useState<MemoryFact[]>([]);
+  const [mcpServers, setMcpServers] = useState<MCPServerStatus[]>([]);
   const [logs, setLogs] = useState<ActionLogEntry[]>([]);
   const [sending, setSending] = useState(false);
 
@@ -736,6 +749,65 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     }
   }, []);
 
+  const refreshMcpServers = useCallback(async () => {
+    const client = clientRef.current;
+    if (!client || !client.hasValidToken) {
+      return;
+    }
+    try {
+      const res = await client.getMcpServers();
+      setMcpServers(res.servers);
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const addMcpServers = useCallback(async (payload: MCPServerUpsertPayload) => {
+    const client = clientRef.current;
+    if (!client || !client.hasValidToken) {
+      throw new Error("Sidecar is offline.");
+    }
+    const res = await client.addMcpServers(payload);
+    setMcpServers(res.servers);
+  }, []);
+
+  const reloadMcpServer = useCallback(async (name: string) => {
+    const client = clientRef.current;
+    if (!client || !client.hasValidToken) {
+      throw new Error("Sidecar is offline.");
+    }
+    const res = await client.reloadMcpServer(name);
+    setMcpServers((prev) =>
+      prev.map((item) => (item.name === name ? res.server : item)),
+    );
+  }, []);
+
+  const updateMcpServer = useCallback(
+    async (
+      name: string,
+      patch: { enabled?: boolean; safety?: MCPSafetyMode },
+    ) => {
+      const client = clientRef.current;
+      if (!client || !client.hasValidToken) {
+        throw new Error("Sidecar is offline.");
+      }
+      const res = await client.updateMcpServer(name, patch);
+      setMcpServers((prev) =>
+        prev.map((item) => (item.name === name ? res.server : item)),
+      );
+    },
+    [],
+  );
+
+  const deleteMcpServer = useCallback(async (name: string) => {
+    const client = clientRef.current;
+    if (!client || !client.hasValidToken) {
+      throw new Error("Sidecar is offline.");
+    }
+    await client.deleteMcpServer(name);
+    setMcpServers((prev) => prev.filter((item) => item.name !== name));
+  }, []);
+
   const refreshLogs = useCallback(async (limit = 100) => {
     const client = clientRef.current;
     if (!client || !client.hasValidToken) {
@@ -771,6 +843,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     activeSessionId,
     pendingConfirm,
     memories,
+    mcpServers,
     logs,
     sending,
     sendMessage,
@@ -778,6 +851,11 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     selectSession,
     startNewChat,
     deleteSession,
+    refreshMcpServers,
+    addMcpServers,
+    reloadMcpServer,
+    updateMcpServer,
+    deleteMcpServer,
     resolveConfirm,
     setEffort,
     toggleVoice,

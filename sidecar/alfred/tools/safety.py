@@ -80,6 +80,10 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
     ),
     (
+        "hyperbox_api_key",
+        re.compile(r"\bhbk_[A-Za-z0-9_-]{12,}\b"),
+    ),
+    (
         "bearer_token",
         re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}"),
     ),

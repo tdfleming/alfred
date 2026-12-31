@@ -92,6 +92,11 @@ class Settings(BaseModel):
         """Return the local Markdown notes directory path."""
         return self.resolved_data_dir / "notes"
 
+    @property
+    def mcp_config_path(self) -> Path:
+        """Return the local stdio MCP server configuration file path."""
+        return self.resolved_data_dir / "mcp.json"
+
 
 def load_settings(config_path: Path | None = None) -> Settings:
     """Load Settings from YAML and apply ALFRED_* environment variable overrides."""

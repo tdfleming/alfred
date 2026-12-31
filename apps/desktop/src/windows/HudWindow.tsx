@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatPanel } from "../components/ChatPanel";
 import { HudHeader } from "../components/HudHeader";
+import { McpModal } from "../components/McpModal";
 import { SideDrawer } from "../components/SideDrawer";
 import { TelemetryRail } from "../components/TelemetryRail";
 import { useAlfred } from "../hooks/useAlfred";
@@ -40,6 +41,7 @@ export function HudWindow() {
     activeSessionId,
     pendingConfirm,
     memories,
+    mcpServers,
     logs,
     sending,
     sendMessage,
@@ -47,6 +49,11 @@ export function HudWindow() {
     selectSession,
     startNewChat,
     deleteSession,
+    refreshMcpServers,
+    addMcpServers,
+    reloadMcpServer,
+    updateMcpServer,
+    deleteMcpServer,
     resolveConfirm,
     setEffort,
     toggleVoice,
@@ -61,6 +68,7 @@ export function HudWindow() {
   } = useAlfred({ handleCaptureVisibility: false });
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
+  const [mcpOpen, setMcpOpen] = useState(false);
   const prevConnectedRef = useRef(false);
   const prevStateRef = useRef<AlfredState>(state);
   const prevSendingRef = useRef(sending);
@@ -158,6 +166,7 @@ export function HudWindow() {
       void refreshLogs();
       void refreshMemory();
       void refreshSessions({ hydrateIfEmpty: true });
+      void refreshMcpServers();
     } else if (
       stateSettled ||
       sendingFinished ||
@@ -176,18 +185,23 @@ export function HudWindow() {
     refreshLogs,
     refreshMemory,
     refreshSessions,
+    refreshMcpServers,
   ]);
 
-  // Press Escape to collapse back to the floating Orb.
+  // Press Escape to close MCP modal first, otherwise collapse back to the floating Orb.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        collapseToOrb();
+        if (mcpOpen) {
+          setMcpOpen(false);
+        } else {
+          collapseToOrb();
+        }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [collapseToOrb]);
+  }, [collapseToOrb, mcpOpen]);
 
   // Refresh permission and server status automatically when returning from System Settings.
   useEffect(() => {
@@ -202,6 +216,7 @@ export function HudWindow() {
   }, [connected, refreshStatus]);
 
   const isBusy = sending || messages.some((m) => m.streaming);
+  const mcpConnectedCount = mcpServers.filter((s) => s.connected).length;
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
@@ -220,6 +235,12 @@ export function HudWindow() {
           onCollapseToOrb={collapseToOrb}
           onNewChat={startNewChat}
           newChatDisabled={isBusy}
+          mcpConnectedCount={mcpConnectedCount}
+          mcpTotalCount={mcpServers.length}
+          onOpenMcp={() => {
+            setMcpOpen(true);
+            void refreshMcpServers();
+          }}
         />
 
         <div className="flex min-h-0 flex-1">
@@ -264,6 +285,19 @@ export function HudWindow() {
           />
         </div>
       </div>
+
+      {mcpOpen && (
+        <McpModal
+          connected={connected}
+          servers={mcpServers}
+          onClose={() => setMcpOpen(false)}
+          onRefresh={refreshMcpServers}
+          onAdd={addMcpServers}
+          onReload={reloadMcpServer}
+          onUpdate={updateMcpServer}
+          onDelete={deleteMcpServer}
+        />
+      )}
     </div>
   );
 }

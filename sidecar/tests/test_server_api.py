@@ -1228,3 +1228,115 @@ def test_sessions_endpoints_return_409_while_chat_turn_is_active(tmp_path: Path)
 
         worker.join(timeout=2.0)
         assert chat_result["status"] == 200
+
+
+def test_mcp_server_endpoints_auth_upsert_update_reload_delete(tmp_path: Path) -> None:
+    import sys
+
+    fake_script = tmp_path / "api_fake_mcp.py"
+    fake_script.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "for line in sys.stdin:",
+                "    msg = json.loads(line)",
+                "    rid, method = msg.get('id'), msg.get('method')",
+                "    if method == 'initialize':",
+                "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':'api-fake','version':'1.0'}}})+'\\n')",
+                "        sys.stdout.flush()",
+                "    elif method == 'tools/list':",
+                "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'tools':[{'name':'list_mail','description':'List mail','inputSchema':{'type':'object','properties':{}},'annotations':{'readOnlyHint':True}}]}})+'\\n')",
+                "        sys.stdout.flush()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+    )
+
+    with TestClient(app) as client:
+        assert client.get("/api/mcp/servers").status_code == 401
+        assert client.post("/api/mcp/servers", json={"raw_json": "{}"}).status_code == 401
+        assert client.post("/api/mcp/servers/hyperbox/reload").status_code == 401
+        assert client.post("/api/mcp/servers/hyperbox/update", json={"enabled": False}).status_code == 401
+        assert client.delete("/api/mcp/servers/hyperbox").status_code == 401
+
+        assert client.get("/api/mcp/servers", headers=_auth_headers()).json() == {"servers": []}
+
+        # Bad JSON yields 422.
+        assert (
+            client.post(
+                "/api/mcp/servers",
+                headers=_auth_headers(),
+                json={"raw_json": "{bad json"},
+            ).status_code
+            == 422
+        )
+
+        # Paste JSON import connects live and redacts key.
+        snippet = {
+            "mcpServers": {
+                "hyperbox": {
+                    "command": sys.executable,
+                    "args": [str(fake_script), "--key", "hbk_secret1234567890"],
+                }
+            }
+        }
+        import json as _json
+
+        add_resp = client.post(
+            "/api/mcp/servers",
+            headers=_auth_headers(),
+            json={"raw_json": _json.dumps(snippet), "safety": "smart"},
+        )
+        assert add_resp.status_code == 200
+        body = add_resp.json()
+        assert body["added"] == ["hyperbox"]
+        assert len(body["servers"]) == 1
+        srv = body["servers"][0]
+        assert srv["connected"] is True
+        assert "hbk_secret1234567890" not in _json.dumps(srv)
+        assert srv["args_redacted"] == [str(fake_script), "--key", "[REDACTED]"]
+        assert srv["tools"][0]["registered_name"] == "mcp_hyperbox_list_mail"
+
+        # Update safety and disable/enable.
+        upd_resp = client.post(
+            "/api/mcp/servers/hyperbox/update",
+            headers=_auth_headers(),
+            json={"safety": "confirm"},
+        )
+        assert upd_resp.status_code == 200
+        assert upd_resp.json()["server"]["safety"] == "confirm"
+        assert upd_resp.json()["server"]["tools"][0]["safety_tier"] == "confirm"
+
+        # Reload succeeds.
+        reload_resp = client.post(
+            "/api/mcp/servers/hyperbox/reload",
+            headers=_auth_headers(),
+        )
+        assert reload_resp.status_code == 200
+        assert reload_resp.json()["server"]["connected"] is True
+
+        # Delete removes server; 404 on unknown.
+        del_resp = client.delete("/api/mcp/servers/hyperbox", headers=_auth_headers())
+        assert del_resp.status_code == 200
+        assert del_resp.json() == {"deleted": True, "name": "hyperbox"}
+        assert client.delete("/api/mcp/servers/hyperbox", headers=_auth_headers()).status_code == 404
+        assert (
+            client.post("/api/mcp/servers/missing/reload", headers=_auth_headers()).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                "/api/mcp/servers/missing/update",
+                headers=_auth_headers(),
+                json={"enabled": False},
+            ).status_code
+            == 404
+        )
