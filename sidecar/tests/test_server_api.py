@@ -1,0 +1,1062 @@
+"""Tests for the Alfred FastAPI server, WebSocket EventBus, bearer auth, and CLI entrypoint."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import socket
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from alfred.brain.client import SplashClient, SplashStatus, ToolCallRequest
+from alfred.brain.memory import ActionLogEntry, MemoryStore
+from alfred.config import Settings
+from alfred.main import build_uvicorn_config, validate_loopback_host
+from alfred.main import main as server_main
+from alfred.server import EventBus, create_app
+from alfred.server.api import ChatRequest, _verify_token
+from alfred.tools.safety import ConfirmationManager
+from alfred.voice.pipeline import VoicePipeline, VoiceState
+
+_TEST_TOKEN = "test-loopback-token-12345"
+
+
+def _auth_headers(token: str = _TEST_TOKEN) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _unused_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _make_settings(tmp_path: Path, splash_port: int | None = None) -> Settings:
+    settings = Settings(data_dir=str(tmp_path / "data"))
+    if splash_port is not None:
+        settings.splash.base_url = f"http://127.0.0.1:{splash_port}/v1"
+        settings.splash.timeout_seconds = 1.0
+    return settings
+
+
+class _FakeSplashClient:
+    def __init__(self, status: SplashStatus | None = None) -> None:
+        self.status = status or SplashStatus(
+            online=True,
+            model="Qwen4-35B-A3B",
+            vision=True,
+            reasoning_efforts=["low", "high", "xhigh"],
+        )
+        self.closed = False
+
+    async def check_health(self) -> SplashStatus:
+        return self.status
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class _FakeAudioIO:
+    def __init__(self, *, aec_active: bool = True) -> None:
+        self.aec_active = aec_active
+
+
+class _FakeVoicePipeline:
+    def __init__(self, *, aec_active: bool = True) -> None:
+        self.audio_io = _FakeAudioIO(aec_active=aec_active)
+        self.state = VoiceState.IDLE
+        self.enabled = True
+        self.started = False
+        self.stopped = False
+        self.interrupt_calls: list[VoiceState] = []
+        self.exit_confirm_calls = 0
+        self.trigger_listen_calls = 0
+        self.enter_confirm_calls: list[tuple[str, str, bool]] = []
+        self.enter_confirm_cancelled = threading.Event()
+        self.on_event: Any = None
+
+    async def start(self) -> None:
+        self.started = True
+        self.enabled = True
+        self.state = VoiceState.IDLE
+
+    async def stop(self) -> None:
+        self.stopped = True
+        self.enabled = False
+        self.state = VoiceState.STOPPED
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.enabled = bool(enabled)
+        self.state = VoiceState.IDLE if self.enabled else VoiceState.STOPPED
+
+    def trigger_listen(self) -> None:
+        self.trigger_listen_calls += 1
+        self.state = VoiceState.LISTENING
+
+    def interrupt(self, next_state: VoiceState = VoiceState.LISTENING) -> bool:
+        self.interrupt_calls.append(next_state)
+        self.state = next_state
+        return True
+
+    async def enter_confirmation(
+        self, request_id: str, prompt: str, *, destructive: bool = False
+    ) -> None:
+        self.enter_confirm_calls.append((request_id, prompt, destructive))
+        self.state = VoiceState.AWAITING_CONFIRMATION
+        try:
+            await asyncio.sleep(5.0)
+        except asyncio.CancelledError:
+            self.enter_confirm_cancelled.set()
+            raise
+
+    def exit_confirmation(self, next_state: VoiceState = VoiceState.IDLE) -> None:
+        self.exit_confirm_calls += 1
+        if self.state == VoiceState.AWAITING_CONFIRMATION:
+            self.state = next_state
+
+
+class _FakeAgent:
+    def __init__(self, memory: MemoryStore, *, delay_seconds: float = 0.0) -> None:
+        self.memory = memory
+        self.session_id: str | None = None
+        self.effort_mode = "auto"
+        self.cancelled = False
+        self.delay_seconds = delay_seconds
+        self.calls: list[tuple[str, str, str | None]] = []
+
+    def set_effort_mode(self, mode: str) -> str:
+        if mode not in {"auto", "low", "high", "xhigh"}:
+            raise ValueError(f"Invalid effort mode: {mode}")
+        self.effort_mode = mode
+        return mode
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    async def run_turn(
+        self,
+        user_text: str,
+        *,
+        input_source: str = "text",
+        session_id: str | None = None,
+        on_delta: Any = None,
+        on_reasoning_delta: Any = None,
+        on_tool_call: Any = None,
+    ) -> str:
+        sid = session_id or self.session_id or self.memory.create_session()
+        self.session_id = sid
+        self.calls.append((user_text, input_source, sid))
+        if self.delay_seconds > 0:
+            await asyncio.sleep(self.delay_seconds)
+        if on_tool_call is not None:
+            tc = ToolCallRequest(id="call_1", name="get_time", arguments_json="{}")
+            res = on_tool_call(tc)
+            if inspect.isawaitable(res):
+                await res
+        for chunk in ("Hello, ", "sir."):
+            if on_delta is not None:
+                res = on_delta(chunk)
+                if inspect.isawaitable(res):
+                    await res
+        return "Hello, sir."
+
+
+def test_bearer_auth_guards_rest_and_websocket(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=_FakeAgent(memory),
+        voice_pipeline=_FakeVoicePipeline(aec_active=True),
+    )
+
+    with TestClient(app) as client:
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok"}
+
+        assert client.get("/api/status").status_code == 401
+        assert client.get("/api/status", headers=_auth_headers("wrong-token")).status_code == 401
+        assert client.get("/api/status", headers={"Authorization": f"Basic {_TEST_TOKEN}"}).status_code == 401
+        assert _verify_token("non-ascii-\u00e9", _TEST_TOKEN) is False
+        assert client.post("/api/stop").status_code == 401
+        assert client.get("/api/memory").status_code == 401
+        assert client.get("/api/logs").status_code == 401
+
+        status_resp = client.get("/api/status", headers=_auth_headers())
+        assert status_resp.status_code == 200
+        body = status_resp.json()
+        assert body["splash"]["online"] is True
+        assert body["splash"]["model"] == "Qwen4-35B-A3B"
+        assert "permissions" in body
+        assert set(["microphone", "accessibility", "screen_recording"]).issubset(
+            body["permissions"].keys()
+        )
+        assert body["effort_mode"] == "auto"
+        assert body["aec_active"] is True
+        assert body["voice_enabled"] is True
+        assert body["voice_state"] == "idle"
+
+        with pytest.raises(WebSocketDisconnect) as exc_missing:
+            with client.websocket_connect("/ws"):
+                pass
+        assert exc_missing.value.code == 1008
+
+        with pytest.raises(WebSocketDisconnect) as exc_bad:
+            with client.websocket_connect("/ws?token=wrong-token"):
+                pass
+        assert exc_bad.value.code == 1008
+
+        with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
+            ws.send_text("ping")
+
+
+def test_emergency_stop_endpoint_cancels_pending_confirmations(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    agent = _FakeAgent(memory)
+    voice = _FakeVoicePipeline()
+    confirm_mgr = ConfirmationManager(timeout_seconds=10.0)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=agent,
+        voice_pipeline=voice,
+        confirm_mgr=confirm_mgr,
+    )
+
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
+            result_holder: dict[str, tuple[bool, str]] = {}
+            req_ready = threading.Event()
+
+            async def _wait_for_confirm() -> None:
+                orig_on_request = confirm_mgr.on_request
+
+                async def _wrapped(req: Any) -> None:
+                    if orig_on_request is not None:
+                        await orig_on_request(req)
+                    req_ready.set()
+
+                confirm_mgr.on_request = _wrapped
+                result_holder["outcome"] = await confirm_mgr.request(
+                    tool_name="run_shell",
+                    summary="echo hello",
+                    args_redacted={"command": "echo hello"},
+                    destructive=True,
+                    request_id="req-stop-1",
+                )
+
+            loop = asyncio.new_event_loop()
+            worker = threading.Thread(
+                target=lambda: loop.run_until_complete(_wait_for_confirm()),
+                daemon=True,
+            )
+            worker.start()
+            assert req_ready.wait(timeout=2.0)
+
+            first_event = ws.receive_json()
+            assert first_event["type"] == "confirm_request"
+            assert first_event["payload"]["request_id"] == "req-stop-1"
+
+            stop_resp = client.post("/api/stop", headers=_auth_headers())
+            assert stop_resp.status_code == 200
+            assert stop_resp.json()["state"] == "stopped"
+
+            worker.join(timeout=2.0)
+            loop.close()
+            assert result_holder["outcome"] == (False, "cancelled")
+            assert agent.cancelled is True
+            assert voice.interrupt_calls == [VoiceState.STOPPED]
+
+            seen_events = [ws.receive_json(), ws.receive_json()]
+            event_types = [e["type"] for e in seen_events]
+            assert "confirm_resolved" in event_types
+            assert "state_changed" in event_types
+            resolved = next(e for e in seen_events if e["type"] == "confirm_resolved")
+            assert resolved["payload"] == {
+                "request_id": "req-stop-1",
+                "approved": False,
+                "source": "cancelled",
+            }
+            stopped_ev = next(e for e in seen_events if e["type"] == "state_changed")
+            assert stopped_ev["payload"]["state"] == "stopped"
+
+
+def test_status_reports_splash_offline_cleanly(tmp_path: Path) -> None:
+    dead_port = _unused_loopback_port()
+    settings = _make_settings(tmp_path, splash_port=dead_port)
+    real_client = SplashClient(settings)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=real_client,
+    )
+
+    with TestClient(app) as client:
+        resp = client.get("/api/status", headers=_auth_headers())
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert payload["splash"]["online"] is False
+        assert payload["splash"]["error"]
+
+
+def test_chat_streams_ws_events_and_confirm_click_resolves_atomically(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    agent = _FakeAgent(memory)
+    confirm_mgr = ConfirmationManager(timeout_seconds=10.0)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=agent,
+        confirm_mgr=confirm_mgr,
+    )
+
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
+            chat_resp = client.post(
+                "/api/chat",
+                headers=_auth_headers(),
+                json={"message": "What time is it?"},
+            )
+            assert chat_resp.status_code == 200
+            chat_body = chat_resp.json()
+            assert chat_body["reply"] == "Hello, sir."
+            assert chat_body["cancelled"] is False
+            assert chat_body["session_id"]
+
+            events = [ws.receive_json() for _ in range(4)]
+            assert [e["type"] for e in events] == [
+                "tool_call",
+                "token_delta",
+                "token_delta",
+                "turn_complete",
+            ]
+            assert events[0]["payload"]["name"] == "get_time"
+            assert events[1]["payload"]["delta"] == "Hello, "
+            assert events[2]["payload"]["delta"] == "sir."
+            assert events[3]["payload"]["reply"] == "Hello, sir."
+            assert events[3]["payload"]["session_id"] == chat_body["session_id"]
+
+            # UI click wins atomically over any duplicate resolution.
+            outcome: dict[str, tuple[bool, str]] = {}
+            ready = threading.Event()
+
+            async def _pending() -> None:
+                orig = confirm_mgr.on_request
+
+                async def _wrapped(req: Any) -> None:
+                    if orig is not None:
+                        await orig(req)
+                    ready.set()
+
+                confirm_mgr.on_request = _wrapped
+                outcome["val"] = await confirm_mgr.request(
+                    tool_name="write_note",
+                    summary="Save meeting notes",
+                    request_id="req-click-1",
+                )
+
+            loop = asyncio.new_event_loop()
+            t = threading.Thread(target=lambda: loop.run_until_complete(_pending()), daemon=True)
+            t.start()
+            assert ready.wait(timeout=2.0)
+
+            assert ws.receive_json()["type"] == "confirm_request"
+
+            first_click = client.post(
+                "/api/confirm",
+                headers=_auth_headers(),
+                json={"request_id": "req-click-1", "approved": True},
+            )
+            assert first_click.status_code == 200
+            assert first_click.json()["resolved"] is True
+
+            second_click = client.post(
+                "/api/confirm",
+                headers=_auth_headers(),
+                json={"request_id": "req-click-1", "approved": False},
+            )
+            assert second_click.status_code == 200
+            assert second_click.json()["resolved"] is False
+
+            t.join(timeout=2.0)
+            loop.close()
+            assert outcome["val"] == (True, "ui_click")
+
+            resolved_ev = ws.receive_json()
+            assert resolved_ev["type"] == "confirm_resolved"
+            assert resolved_ev["payload"] == {
+                "request_id": "req-click-1",
+                "approved": True,
+                "source": "ui_click",
+            }
+
+
+async def test_window_capture_ack_unblocks_hide_and_times_out_headlessly() -> None:
+    bus = EventBus(capture_ack_timeout=0.1)
+
+    # No connected WS clients: returns immediately without waiting for timeout.
+    t0 = time.monotonic()
+    await bus.hide_for_capture()
+    await bus.restore_after_capture()
+    assert time.monotonic() - t0 < 0.05
+
+    # With a mock client that acks immediately on receiving hide_for_capture.
+    sent: list[dict[str, Any]] = []
+
+    class _AckingWS:
+        async def accept(self) -> None:
+            return None
+
+        async def send_json(self, data: dict[str, Any]) -> None:
+            sent.append(data)
+            if data["type"] == "hide_for_capture":
+                assert bus.ack_capture() is True
+
+    ws = _AckingWS()
+    await bus.connect(ws)  # type: ignore[arg-type]
+    t1 = time.monotonic()
+    await bus.hide_for_capture()
+    await bus.restore_after_capture()
+    assert time.monotonic() - t1 < 0.05
+    assert [m["type"] for m in sent] == ["hide_for_capture", "restore_after_capture"]
+
+    # With a client that never acks: times out cleanly instead of hanging.
+    bus.disconnect(ws)  # type: ignore[arg-type]
+
+    class _SilentWS:
+        async def accept(self) -> None:
+            return None
+
+        async def send_json(self, data: dict[str, Any]) -> None:
+            sent.append(data)
+
+    silent = _SilentWS()
+    await bus.connect(silent)  # type: ignore[arg-type]
+    t2 = time.monotonic()
+    await bus.hide_for_capture()
+    elapsed = time.monotonic() - t2
+    assert 0.08 <= elapsed < 0.5
+
+
+def test_config_effort_voice_memory_logs_and_capture_ack_routes(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    fact = memory.add_memory("Prefers dark mode")
+    memory.record_action(
+        ActionLogEntry(
+            tool_name="set_volume",
+            safety_tier="safe",
+            decision="auto",
+            status="ok",
+            duration_ms=12,
+            args_redacted={"level": 50},
+            summary="Set output volume to 50%",
+        )
+    )
+    voice = _FakeVoicePipeline()
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=_FakeAgent(memory),
+        voice_pipeline=voice,
+    )
+
+    with TestClient(app) as client:
+        assert client.post(
+            "/api/config/effort", headers=_auth_headers(), json={"mode": "high"}
+        ).json() == {"effort_mode": "high"}
+        assert client.post(
+            "/api/config/effort", headers=_auth_headers(), json={"mode": "invalid"}
+        ).status_code == 422
+
+        toggle_off = client.post(
+            "/api/voice/toggle", headers=_auth_headers(), json={"enabled": False}
+        )
+        assert toggle_off.status_code == 200
+        assert toggle_off.json()["enabled"] is False
+        assert voice.enabled is False
+
+        listen_disabled = client.post("/api/voice/listen", headers=_auth_headers())
+        assert listen_disabled.status_code == 503
+
+        toggle_on = client.post(
+            "/api/voice/toggle", headers=_auth_headers(), json={"enabled": True}
+        )
+        assert toggle_on.status_code == 200
+        assert toggle_on.json()["enabled"] is True
+
+        listen_ok = client.post("/api/voice/listen", headers=_auth_headers())
+        assert listen_ok.status_code == 200
+        assert voice.trigger_listen_calls == 1
+
+        ack_resp = client.post("/api/window/capture-ack", headers=_auth_headers())
+        assert ack_resp.status_code == 200
+        assert ack_resp.json() == {"acked": False}
+
+        mems = client.get("/api/memory", headers=_auth_headers())
+        assert mems.status_code == 200
+        assert mems.json()["memories"][0]["content"] == "Prefers dark mode"
+
+        del_ok = client.delete(f"/api/memory/{fact.id}", headers=_auth_headers())
+        assert del_ok.status_code == 200
+        assert del_ok.json() == {"deleted": True, "id": fact.id}
+        assert client.delete(f"/api/memory/{fact.id}", headers=_auth_headers()).status_code == 404
+
+        logs_resp = client.get("/api/logs?limit=10", headers=_auth_headers())
+        assert logs_resp.status_code == 200
+        assert logs_resp.json()["logs"][0]["tool_name"] == "set_volume"
+
+
+def test_main_refuses_non_loopback_host() -> None:
+    assert validate_loopback_host("127.0.0.1") == "127.0.0.1"
+    for bad in ("0.0.0.0", "::", "localhost", "192.168.1.5"):
+        with pytest.raises(ValueError):
+            validate_loopback_host(bad)
+
+    exit_code = server_main(["--host", "0.0.0.0"])
+    assert exit_code != 0
+
+
+def test_stop_cancels_inflight_chat_and_stale_voice_confirm_task(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    agent = _FakeAgent(memory, delay_seconds=5.0)
+    voice = _FakeVoicePipeline()
+    confirm_mgr = ConfirmationManager(timeout_seconds=10.0)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=agent,
+        voice_pipeline=voice,
+        confirm_mgr=confirm_mgr,
+    )
+
+    with TestClient(app) as client:
+        chat_result: dict[str, Any] = {}
+        chat_thread = threading.Thread(
+            target=lambda: chat_result.update(
+                status=client.post(
+                    "/api/chat",
+                    headers=_auth_headers(),
+                    json={"message": "Long running task"},
+                )
+            ),
+            daemon=True,
+        )
+        chat_thread.start()
+
+        # Also open a confirmation so voice enter_confirmation task is spawned.
+        req_ready = threading.Event()
+        confirm_result: dict[str, Any] = {}
+
+        async def _pending() -> None:
+            orig = confirm_mgr.on_request
+
+            async def _wrapped(req: Any) -> None:
+                if orig is not None:
+                    await orig(req)
+                req_ready.set()
+
+            confirm_mgr.on_request = _wrapped
+            confirm_result["outcome"] = await confirm_mgr.request(
+                tool_name="delete_file",
+                summary="Delete temp.txt",
+                destructive=True,
+                request_id="req-stale-1",
+            )
+
+        loop = asyncio.new_event_loop()
+        confirm_thread = threading.Thread(
+            target=lambda: loop.run_until_complete(_pending()),
+            daemon=True,
+        )
+        confirm_thread.start()
+        assert req_ready.wait(timeout=2.0)
+
+        for _ in range(40):
+            if voice.state == VoiceState.AWAITING_CONFIRMATION and len(agent.calls) == 1:
+                break
+            time.sleep(0.01)
+        assert voice.state == VoiceState.AWAITING_CONFIRMATION
+        assert len(agent.calls) == 1
+
+        stop_resp = client.post("/api/stop", headers=_auth_headers())
+        assert stop_resp.status_code == 200
+        assert stop_resp.json()["state"] == "stopped"
+
+        chat_thread.join(timeout=2.0)
+        confirm_thread.join(timeout=2.0)
+        loop.close()
+
+        assert chat_result["status"].status_code == 200
+        assert chat_result["status"].json()["cancelled"] is True
+        assert confirm_result["outcome"] == (False, "cancelled")
+        assert voice.enter_confirm_cancelled.wait(timeout=1.0)
+        assert voice.interrupt_calls == [VoiceState.STOPPED]
+
+
+async def test_voice_preamble_before_confirm_tool_does_not_self_cancel(tmp_path: Path) -> None:
+    import numpy as np
+
+    class _SimpleAudioIO:
+        aec_active = True
+
+        def start_capture(self, _on_frame: Any) -> None:
+            return None
+
+        def stop_capture(self) -> None:
+            return None
+
+        def play_pcm(self, _pcm: np.ndarray, _sample_rate: int) -> None:
+            return None
+
+        def stop_playback(self) -> None:
+            return None
+
+        def is_playing(self) -> bool:
+            return False
+
+    class _SimpleTTS:
+        def __init__(self) -> None:
+            self.synthesized: list[str] = []
+            self.preamble_started = threading.Event()
+            self.preamble_stopped = threading.Event()
+            self._cancel = threading.Event()
+
+        def synthesize(self, text: str) -> tuple[np.ndarray, int]:
+            self.synthesized.append(text)
+            if text == "Sure, I will delete that file.":
+                self._cancel.clear()
+                self.preamble_started.set()
+                if self._cancel.wait(timeout=2.0):
+                    self.preamble_stopped.set()
+                    return np.zeros(0, dtype=np.float32), 22050
+            return np.full(100, 0.1, dtype=np.float32), 22050
+
+        def stop(self) -> None:
+            self._cancel.set()
+
+    class _PreambleConfirmAgent:
+        def __init__(self, mgr: ConfirmationManager, mem: MemoryStore, tts_obj: _SimpleTTS) -> None:
+            self.mgr = mgr
+            self.memory = mem
+            self.tts_obj = tts_obj
+            self.session_id: str | None = None
+            self.effort_mode = "auto"
+            self.cancelled = False
+            self.confirm_outcome: tuple[bool, str] | None = None
+            self.confirm_started = asyncio.Event()
+
+        def set_effort_mode(self, mode: str) -> str:
+            self.effort_mode = mode
+            return mode
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        async def run_turn(
+            self,
+            _text: str,
+            *,
+            input_source: str = "text",
+            session_id: str | None = None,
+            on_delta: Any = None,
+            on_tool_call: Any = None,
+        ) -> str:
+            assert input_source == "voice"
+            self.session_id = session_id or self.memory.create_session()
+            await on_delta("Sure, I will delete that file.")
+            assert await asyncio.to_thread(self.tts_obj.preamble_started.wait, 2.0)
+            self.confirm_started.set()
+            self.confirm_outcome = await self.mgr.request(
+                tool_name="delete_file",
+                summary="Delete temp.txt",
+                destructive=True,
+                request_id="req-preamble-1",
+            )
+            if self.confirm_outcome == (True, "ui_click") and not self.cancelled:
+                await on_delta("Done, deleted temp.txt.")
+                return "Done, deleted temp.txt."
+            return "Aborted."
+
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    confirm_mgr = ConfirmationManager(timeout_seconds=10.0)
+    tts = _SimpleTTS()
+    agent = _PreambleConfirmAgent(confirm_mgr, memory, tts)
+    pipeline = VoicePipeline(settings, _SimpleAudioIO(), stt=None, tts=tts)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=agent,  # type: ignore[arg-type]
+        voice_pipeline=pipeline,
+        confirm_mgr=confirm_mgr,
+    )
+    runtime = app.state.runtime
+    runtime.bind_loop(asyncio.get_running_loop())
+    await pipeline.start()
+    try:
+        turn_task = asyncio.create_task(runtime.handle_voice_utterance("Delete temp.txt"))
+        await asyncio.wait_for(agent.confirm_started.wait(), timeout=2.0)
+
+        for _ in range(40):
+            if pipeline.state == VoiceState.AWAITING_CONFIRMATION:
+                break
+            await asyncio.sleep(0.01)
+
+        assert tts.preamble_stopped.is_set()
+        assert pipeline.state == VoiceState.AWAITING_CONFIRMATION
+        assert agent.cancelled is False
+        assert not turn_task.done()
+
+        # Approve via UI click: turn completes cleanly and speaks post-confirm reply.
+        assert confirm_mgr.resolve("req-preamble-1", True, "ui_click") is True
+        await asyncio.wait_for(turn_task, timeout=2.0)
+
+        assert agent.cancelled is False
+        assert agent.confirm_outcome == (True, "ui_click")
+        assert tts.synthesized[0] == "Sure, I will delete that file."
+        assert any("Confirm destructive action" in s for s in tts.synthesized)
+        assert tts.synthesized[-1] == "Done, deleted temp.txt."
+    finally:
+        await pipeline.stop()
+
+
+async def test_chat_endpoint_cancels_chat_task_on_client_disconnect(tmp_path: Path) -> None:
+    started = asyncio.Event()
+    turn_cancelled = asyncio.Event()
+    post_disconnect_delta = asyncio.Event()
+
+    class _BlockingAgent:
+        def __init__(self, mem: MemoryStore) -> None:
+            self.memory = mem
+            self.session_id: str | None = None
+            self.effort_mode = "auto"
+            self.cancelled = False
+
+        def set_effort_mode(self, mode: str) -> str:
+            self.effort_mode = mode
+            return mode
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        async def run_turn(
+            self,
+            _text: str,
+            *,
+            input_source: str = "text",
+            session_id: str | None = None,
+            on_delta: Any = None,
+            on_tool_call: Any = None,
+        ) -> str:
+            self.session_id = session_id or self.memory.create_session()
+            started.set()
+            try:
+                await asyncio.sleep(10.0)
+                if on_delta is not None:
+                    await on_delta("should never emit")
+                post_disconnect_delta.set()
+                return "should never return"
+            except asyncio.CancelledError:
+                turn_cancelled.set()
+                raise
+
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    agent = _BlockingAgent(memory)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=agent,  # type: ignore[arg-type]
+    )
+    runtime = app.state.runtime
+    runtime.bind_loop(asyncio.get_running_loop())
+
+    post_chat_route = next(
+        r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/chat"
+    )
+    request_task = asyncio.create_task(post_chat_route(ChatRequest(message="Hang please")))
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+
+    # Simulate HTTP client disconnect cancelling the route handler (without /api/stop).
+    request_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request_task
+
+    assert turn_cancelled.is_set()
+    assert agent.cancelled is True
+    assert not post_disconnect_delta.is_set()
+    assert not runtime._active_chat_tasks
+    assert not runtime._stopped_chat_tasks
+
+
+def test_uvicorn_config_disables_access_log_to_protect_ws_token(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    secret_token = "super-secret-ws-bearer-token-98765"
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings,
+        auth_token=secret_token,
+        start_voice=False,
+        client=_FakeSplashClient(),
+    )
+
+    config = build_uvicorn_config(app, "127.0.0.1", 8765)
+    assert config.host == "127.0.0.1"
+    assert config.port == 8765
+    assert config.access_log is False
+
+    with pytest.raises(ValueError):
+        build_uvicorn_config(app, "0.0.0.0", 8765)
+
+    # Also confirm a real WS handshake through TestClient/uvicorn logging emits no secret token.
+    with caplog.at_level("DEBUG"):
+        with TestClient(app) as client:
+            with client.websocket_connect(f"/ws?token={secret_token}") as ws:
+                ws.send_text("ping")
+    assert all(secret_token not in rec.getMessage() for rec in caplog.records)
+
+
+def test_stop_transitions_voice_pipeline_to_stopped_drops_audio_level_and_resumes(
+    tmp_path: Path,
+) -> None:
+    import numpy as np
+
+    from alfred.voice.pipeline import VoicePipeline
+
+    class _NoopAudioIO:
+        aec_active = True
+
+        def start_capture(self, _on_frame: Any) -> None:
+            return None
+
+        def stop_capture(self) -> None:
+            return None
+
+        def play_pcm(self, _pcm: np.ndarray, _sample_rate: int) -> None:
+            return None
+
+        def stop_playback(self) -> None:
+            return None
+
+        def is_playing(self) -> bool:
+            return False
+
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+    audio = _NoopAudioIO()
+    clock_val = [10.0]
+    pipeline = VoicePipeline(
+        settings,
+        audio,  # type: ignore[arg-type]
+        stt=None,
+        tts=None,
+        clock=lambda: clock_val[0],
+    )
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+        memory=memory,
+        agent=_FakeAgent(memory),  # type: ignore[arg-type]
+        voice_pipeline=pipeline,
+    )
+    runtime = app.state.runtime
+    pipeline.on_event = runtime.handle_voice_event
+    pipeline.on_interrupt = runtime.cancel_active_voice_turn
+
+    with TestClient(app) as client:
+        asyncio.run_coroutine_threadsafe(pipeline.start(), runtime._loop).result(timeout=2.0)
+
+        with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
+            # First POST /api/stop sets VoiceState.STOPPED (not IDLE).
+            stop_resp = client.post("/api/stop", headers=_auth_headers())
+            assert stop_resp.status_code == 200
+            assert stop_resp.json()["state"] == "stopped"
+            assert pipeline.state == VoiceState.STOPPED
+            assert pipeline.enabled is True
+
+            # Drain state_changed events emitted by stop.
+            first = ws.receive_json()
+            second = ws.receive_json()
+            assert first["type"] == "state_changed"
+            assert first["payload"]["state"] == "stopped"
+            assert second["type"] == "state_changed"
+            assert second["payload"]["state"] == "stopped"
+
+            # Audio frames while STOPPED emit no audio_level and never trigger wake listening.
+            clock_val[0] = 20.0
+            pipeline.handle_audio_frame(np.full(1600, 0.2, dtype=np.float32), rms=0.2)
+            assert pipeline.state == VoiceState.STOPPED
+
+            # Stale in-flight audio_level with state="idle" is dropped by handle_voice_event.
+            asyncio.run_coroutine_threadsafe(
+                runtime.handle_voice_event("audio_level", {"level": 0.4, "state": "idle"}),
+                runtime._loop,
+            ).result(timeout=2.0)
+            assert pipeline.state == VoiceState.STOPPED
+
+            # Explicit POST /api/voice/listen resumes cleanly from STOPPED -> LISTENING.
+            listen_resp = client.post("/api/voice/listen", headers=_auth_headers())
+            assert listen_resp.status_code == 200
+            assert listen_resp.json() == {"state": "listening"}
+            assert pipeline.state == VoiceState.LISTENING
+            next_ev = ws.receive_json()
+            assert next_ev == {
+                "type": "state_changed",
+                "payload": {"state": "listening", "previous": "stopped"},
+            }
+
+            # Stop again, then verify POST /api/voice/toggle {"enabled": true} resumes -> IDLE.
+            stop_resp2 = client.post("/api/stop", headers=_auth_headers())
+            assert stop_resp2.status_code == 200
+            assert pipeline.state == VoiceState.STOPPED
+
+            toggle_resp = client.post(
+                "/api/voice/toggle",
+                headers=_auth_headers(),
+                json={"enabled": True},
+            )
+            assert toggle_resp.status_code == 200
+            assert toggle_resp.json() == {"enabled": True, "voice_state": "idle"}
+            assert pipeline.state == VoiceState.IDLE
+
+
+def test_cors_preflight_allows_desktop_origins_and_rejects_foreign(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+    )
+    with TestClient(app) as client:
+        for origin in ("http://localhost:1420", "tauri://localhost"):
+            resp = client.options(
+                "/api/status",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "GET",
+                    "Access-Control-Request-Headers": "Authorization",
+                },
+            )
+            assert resp.status_code == 200
+            assert resp.headers.get("access-control-allow-origin") == origin
+            allowed_headers = (resp.headers.get("access-control-allow-headers") or "").lower()
+            assert "authorization" in allowed_headers
+
+        foreign = client.options(
+            "/api/status",
+            headers={
+                "Origin": "https://evil.example",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "Authorization",
+            },
+        )
+        assert "access-control-allow-origin" not in foreign.headers
+
+
+def test_uvicorn_token_redaction_filter_masks_ws_query_token() -> None:
+    import logging
+
+    from alfred.main import _RedactTokenFilter
+
+    filt = _RedactTokenFilter()
+    record = logging.LogRecord(
+        name="uvicorn.error",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg='%s - "WebSocket %s" [accepted]',
+        args=("127.0.0.1:62402", "/ws?token=secret123"),
+        exc_info=None,
+    )
+    assert filt.filter(record) is True
+    rendered = record.getMessage()
+    assert "secret123" not in rendered
+    assert "/ws?token=[REDACTED]" in rendered
+
+
+def test_request_permission_endpoint_validates_auth_and_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alfred.tools.system import PermissionStatus
+
+    called: list[str] = []
+
+    def _fake_request(permission: str) -> PermissionStatus:
+        called.append(permission)
+        return PermissionStatus(
+            microphone=True,
+            accessibility=(permission == "accessibility"),
+            screen_recording=False,
+        )
+
+    monkeypatch.setattr("alfred.server.api.request_macos_permission", _fake_request)
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings,
+        auth_token=_TEST_TOKEN,
+        start_voice=False,
+        client=_FakeSplashClient(),
+    )
+    with TestClient(app) as client:
+        assert (
+            client.post("/api/permissions/request", json={"permission": "accessibility"}).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/api/permissions/request",
+                headers=_auth_headers(),
+                json={"permission": "bogus"},
+            ).status_code
+            == 422
+        )
+        resp = client.post(
+            "/api/permissions/request",
+            headers=_auth_headers(),
+            json={"permission": "accessibility"},
+        )
+        assert resp.status_code == 200
+        assert called == ["accessibility"]
+        perms = resp.json()["permissions"]
+        assert perms["accessibility"] is True
+        assert perms["all_granted"] is False
+        assert isinstance(perms["instructions"], list)
+        assert any("Screen Recording" in item for item in perms["instructions"])

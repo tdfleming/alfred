@@ -1,0 +1,123 @@
+export type AlfredState =
+  | "idle"
+  | "listening"
+  | "thinking"
+  | "speaking"
+  | "awaiting_confirmation"
+  | "stopped"
+  | "offline";
+
+export type EffortMode = "auto" | "low" | "high" | "xhigh";
+
+export type PermissionKind = "microphone" | "accessibility" | "screen_recording";
+
+export interface SidecarConnection {
+  base_url: string;
+  ws_url: string;
+  token: string;
+}
+
+export interface TelemetrySnapshot {
+  cpu_percent: number;
+  ram_used_gb: number;
+  ram_total_gb: number;
+  battery_percent: number | null;
+}
+
+export interface SplashStatus {
+  online: boolean;
+  model: string;
+  vision: boolean;
+  reasoning_efforts: string[];
+  error: string | null;
+}
+
+export interface PermissionsStatus {
+  microphone: boolean;
+  accessibility: boolean;
+  screen_recording: boolean;
+  all_granted: boolean;
+  instructions: string[];
+}
+
+export interface StatusResponse {
+  splash: SplashStatus;
+  permissions: PermissionsStatus;
+  effort_mode: EffortMode;
+  voice_state: AlfredState;
+  voice_enabled: boolean;
+  aec_active: boolean;
+}
+
+export interface ConfirmRequest {
+  request_id: string;
+  tool_name: string;
+  summary: string;
+  args_redacted: Record<string, unknown>;
+  destructive: boolean;
+  expires_at: number;
+}
+
+export interface ConfirmResolvedPayload {
+  request_id: string;
+  approved: boolean;
+  source: string;
+}
+
+export interface ChatResponse {
+  reply: string;
+  session_id: string;
+  cancelled: boolean;
+}
+
+export interface MemoryFact {
+  id: number;
+  content: string;
+  created_at: string;
+}
+
+export interface ActionLogEntry {
+  id: number | null;
+  timestamp: string;
+  tool_name: string;
+  safety_tier: string;
+  decision: string;
+  status: string;
+  duration_ms: number;
+  args_redacted: Record<string, unknown>;
+  summary: string;
+}
+
+export interface ToolCallEvent {
+  id: string;
+  name: string;
+  arguments_json: string;
+  session_id: string | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  streaming?: boolean;
+  cancelled?: boolean;
+  toolCalls?: ToolCallEvent[];
+  createdAt: string;
+}
+
+export type WsEvent =
+  | { type: "state_changed"; payload: { state: AlfredState; previous?: AlfredState } }
+  | { type: "audio_level"; payload: { level: number; state: AlfredState } }
+  | { type: "transcript"; payload: { text: string; command_text?: string; source?: string } }
+  | { type: "token_delta"; payload: { delta: string; session_id: string | null } }
+  | {
+      type: "turn_complete";
+      payload: { reply: string; session_id: string | null; cancelled: boolean };
+    }
+  | { type: "tool_call"; payload: ToolCallEvent }
+  | { type: "confirm_request"; payload: ConfirmRequest }
+  | { type: "confirm_resolved"; payload: ConfirmResolvedPayload }
+  | { type: "hide_for_capture"; payload: Record<string, never> }
+  | { type: "restore_after_capture"; payload: Record<string, never> }
+  | { type: "splash_status"; payload: SplashStatus }
+  | { type: "error"; payload: { source: string; message: string } };

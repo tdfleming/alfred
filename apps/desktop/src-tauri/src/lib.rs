@@ -1,0 +1,213 @@
+pub mod hotkeys;
+pub mod sidecar;
+pub mod telemetry;
+pub mod windows;
+
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+
+use crate::sidecar::{SidecarConnection, SidecarState, SidecarSupervisor, DEFAULT_HEALTH_TIMEOUT};
+use crate::telemetry::{TelemetryCollector, TelemetrySnapshot};
+use crate::windows::{
+    hide_windows_for_capture, restore_windows_after_capture,
+    set_confirm_popover_visible as apply_confirm_popover_visible,
+    set_window_mode as apply_window_mode, toggle_orb_visibility, CaptureVisibilityState, HUD_LABEL,
+};
+
+#[tauri::command]
+fn get_sidecar_connection(sidecar: State<'_, Arc<SidecarState>>) -> SidecarConnection {
+    sidecar.connection.clone()
+}
+
+#[tauri::command]
+fn set_window_mode(app: AppHandle, mode: String) -> Result<(), String> {
+    apply_window_mode(&app, &mode)
+}
+
+#[tauri::command]
+fn set_confirm_popover_visible(app: AppHandle, visible: bool) -> Result<(), String> {
+    apply_confirm_popover_visible(&app, visible)
+}
+
+#[tauri::command]
+async fn hide_for_capture(
+    app: AppHandle,
+    capture_state: State<'_, CaptureVisibilityState>,
+) -> Result<(), String> {
+    hide_windows_for_capture(&app, &capture_state)?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    Ok(())
+}
+
+#[tauri::command]
+fn restore_after_capture(
+    app: AppHandle,
+    capture_state: State<'_, CaptureVisibilityState>,
+) -> Result<(), String> {
+    restore_windows_after_capture(&app, &capture_state)
+}
+
+#[tauri::command]
+async fn get_system_telemetry(
+    telemetry: State<'_, Arc<TelemetryCollector>>,
+) -> Result<TelemetrySnapshot, String> {
+    let collector = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || collector.snapshot())
+        .await
+        .map_err(|err| format!("Telemetry task failed: {err}"))
+}
+
+#[tauri::command]
+async fn trigger_emergency_stop(
+    app: AppHandle,
+    sidecar: State<'_, Arc<SidecarState>>,
+) -> Result<(), String> {
+    let sidecar_clone = sidecar.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || sidecar_clone.trigger_emergency_stop())
+        .await
+        .map_err(|err| format!("Emergency stop task failed: {err}"))?;
+    if let Err(ref err) = result {
+        let _ = app.emit("sidecar_error", err.clone());
+    }
+    let _ = app.emit("emergency_stop", ());
+    result
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show_hide_orb = MenuItem::with_id(app, "show_hide_orb", "Show/Hide Orb", true, None::<&str>)?;
+    let open_hud = MenuItem::with_id(app, "open_hud", "Open Full HUD", true, None::<&str>)?;
+    let toggle_voice = MenuItem::with_id(app, "toggle_voice", "Toggle Voice", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let emergency_stop = MenuItem::with_id(
+        app,
+        "emergency_stop",
+        "Emergency Stop (⌃⌥Q)",
+        true,
+        None::<&str>,
+    )?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Alfred", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show_hide_orb,
+            &open_hud,
+            &toggle_voice,
+            &sep1,
+            &emergency_stop,
+            &sep2,
+            &quit,
+        ],
+    )?;
+
+    let mut builder = TrayIconBuilder::with_id("alfred-tray")
+        .menu(&menu)
+        .tooltip("Alfred")
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show_hide_orb" => {
+                let _ = toggle_orb_visibility(app);
+            }
+            "open_hud" => {
+                let _ = apply_window_mode(app, "hud");
+            }
+            "toggle_voice" => {
+                let sidecar = app.state::<Arc<SidecarState>>().inner().clone();
+                let handle = app.clone();
+                thread::spawn(move || match sidecar.toggle_voice() {
+                    Ok(enabled) => {
+                        let _ = handle.emit("voice_toggled", enabled);
+                    }
+                    Err(err) => {
+                        eprintln!("[alfred] Tray Toggle Voice failed: {err}");
+                        let _ = handle.emit("sidecar_error", err);
+                    }
+                });
+            }
+            "emergency_stop" => {
+                let sidecar = app.state::<Arc<SidecarState>>().inner().clone();
+                let handle = app.clone();
+                thread::spawn(move || {
+                    if let Err(err) = sidecar.trigger_emergency_stop() {
+                        eprintln!("[alfred] Tray Emergency Stop failed: {err}");
+                        let _ = handle.emit("sidecar_error", err);
+                    }
+                    let _ = handle.emit("emergency_stop", ());
+                });
+            }
+            "quit" => {
+                app.exit(0);
+            }
+            _ => {}
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
+pub fn run() {
+    let sidecar_state = Arc::new(match SidecarSupervisor::spawn() {
+        Ok(sup) => SidecarState::from_supervisor(sup),
+        Err(err) => SidecarState::unavailable(&err),
+    });
+
+    let app = tauri::Builder::default()
+        .plugin(hotkeys::build_plugin())
+        .manage(sidecar_state.clone())
+        .manage(CaptureVisibilityState::default())
+        .manage(Arc::new(TelemetryCollector::new()))
+        .invoke_handler(tauri::generate_handler![
+            get_sidecar_connection,
+            set_window_mode,
+            set_confirm_popover_visible,
+            hide_for_capture,
+            restore_after_capture,
+            get_system_telemetry,
+            trigger_emergency_stop,
+        ])
+        .on_window_event(|window, event| {
+            // Closing the HUD returns to the unobtrusive floating orb instead of quitting Alfred.
+            if window.label() == HUD_LABEL {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = apply_window_mode(window.app_handle(), "orb");
+                }
+            }
+        })
+        .setup(move |app| {
+            setup_tray(app.handle())?;
+            hotkeys::register_shortcuts(app.handle());
+
+            let handle = app.handle().clone();
+            let sidecar = sidecar_state.clone();
+            thread::spawn(move || match sidecar.wait_for_health(DEFAULT_HEALTH_TIMEOUT) {
+                Ok(()) => {
+                    let _ = handle.emit("sidecar_ready", sidecar.connection.clone());
+                }
+                Err(err) => {
+                    eprintln!("[alfred] Sidecar health check failed: {err}");
+                    let _ = handle.emit("sidecar_error", err);
+                }
+            });
+
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Alfred Tauri application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            app_handle.state::<Arc<SidecarState>>().shutdown();
+        }
+    });
+}

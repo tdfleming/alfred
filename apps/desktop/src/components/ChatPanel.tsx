@@ -1,0 +1,189 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import type { AlfredState, ChatMessage, ConfirmRequest } from "../lib/types";
+import { ConfirmCard } from "./ConfirmCard";
+import { MarkdownContent } from "./MarkdownContent";
+import { OrbCanvas } from "./OrbCanvas";
+
+export interface ChatPanelProps {
+  connected: boolean;
+  state: AlfredState;
+  audioLevel: number;
+  transcript: string;
+  messages: ChatMessage[];
+  pendingConfirm: ConfirmRequest | null;
+  sending: boolean;
+  sidecarError: string | null;
+  lastError: string | null;
+  onSendMessage: (text: string) => void | Promise<void>;
+  onResolveConfirm: (requestId: string, approved: boolean) => void | Promise<void>;
+  onClearError: () => void;
+}
+
+const STATE_SUBTITLES: Record<AlfredState, string> = {
+  idle: "Ready, sir.",
+  listening: "Listening, sir...",
+  thinking: "Thinking...",
+  speaking: "Speaking...",
+  awaiting_confirmation: "Awaiting confirmation...",
+  stopped: "Emergency stop active.",
+  offline: "Sidecar offline.",
+};
+
+/** Center HUD panel containing the Orb centerpiece, streaming transcript/chat, inline confirm, and input. */
+export function ChatPanel({
+  connected,
+  state,
+  audioLevel,
+  transcript,
+  messages,
+  pendingConfirm,
+  sending,
+  sidecarError,
+  lastError,
+  onSendMessage,
+  onResolveConfirm,
+  onClearError,
+}: ChatPanelProps) {
+  const [draft, setDraft] = useState("");
+  const endOfMessagesRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    endOfMessagesRef.current?.scrollIntoView?.({ behavior: "smooth" });
+  }, [messages, pendingConfirm]);
+
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const trimmed = draft.trim();
+    if (!trimmed || !connected || sending) {
+      return;
+    }
+    setDraft("");
+    void onSendMessage(trimmed);
+  };
+
+  const subtitle =
+    state === "listening" && transcript.trim()
+      ? `"${transcript.trim()}"`
+      : STATE_SUBTITLES[state] ?? "Ready, sir.";
+
+  const activeError = sidecarError || lastError;
+
+  return (
+    <main className="flex min-w-0 flex-1 flex-col bg-slate-950/35">
+      {/* Compact Orb Centerpiece */}
+      <div className="flex shrink-0 flex-col items-center justify-center border-b border-slate-800/80 py-3">
+        <OrbCanvas state={state} audioLevel={audioLevel} size={76} />
+        <p className="mt-1 max-w-md truncate px-4 text-xs font-medium text-slate-300">
+          {subtitle}
+        </p>
+      </div>
+
+      {/* Error banner */}
+      {activeError && (
+        <div
+          role="alert"
+          className="mx-4 mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-950/50 px-3 py-1.5 text-xs text-rose-200"
+        >
+          <span className="truncate">{activeError}</span>
+          {lastError && (
+            <button
+              type="button"
+              onClick={onClearError}
+              className="shrink-0 text-[11px] font-medium text-rose-300 hover:text-white"
+            >
+              Dismiss
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Streamed Messages */}
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
+        {messages.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-center text-xs text-slate-500">
+            Ask Alfred anything, or press Opt+Space to speak.
+          </div>
+        ) : (
+          messages.map((msg) => (
+            <div
+              key={msg.id}
+              className={`flex flex-col ${
+                msg.role === "user" ? "items-end" : "items-start"
+              }`}
+            >
+              <div
+                className={`max-w-[85%] rounded-2xl border px-3.5 py-2 text-xs leading-relaxed ${
+                  msg.role === "user"
+                    ? "border-sky-500/30 bg-sky-500/15 text-sky-50"
+                    : "border-slate-800 bg-slate-900/80 text-slate-100"
+                }`}
+              >
+                <div className="mb-0.5 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  <span>{msg.role === "user" ? "You" : "Alfred"}</span>
+                  {msg.streaming && (
+                    <span className="text-sky-400">streaming…</span>
+                  )}
+                  {msg.cancelled && (
+                    <span className="text-rose-400">cancelled</span>
+                  )}
+                </div>
+
+                {msg.toolCalls && msg.toolCalls.length > 0 && (
+                  <div className="mb-1.5 flex flex-wrap gap-1">
+                    {msg.toolCalls.map((tc) => (
+                      <span
+                        key={tc.id}
+                        className="rounded border border-slate-700 bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
+                      >
+                        ⚙ {tc.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {msg.role === "assistant" ? (
+                  <div className="break-words">
+                    <MarkdownContent content={msg.content} />
+                  </div>
+                ) : (
+                  <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                )}
+              </div>
+            </div>
+          ))
+        )}
+        <div ref={endOfMessagesRef} />
+      </div>
+
+      {/* Inline Confirmation Card */}
+      {pendingConfirm && (
+        <div className="shrink-0 px-4 pb-2.5">
+          <ConfirmCard request={pendingConfirm} onResolve={onResolveConfirm} />
+        </div>
+      )}
+
+      {/* Typed Chat Input */}
+      <form
+        onSubmit={handleSubmit}
+        className="flex shrink-0 items-center gap-2 border-t border-slate-800/80 bg-slate-950/60 p-3"
+      >
+        <input
+          type="text"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder="Type a message..."
+          disabled={!connected}
+          aria-label="Message Alfred"
+          className="min-w-0 flex-1 rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 outline-none transition focus:border-sky-500 disabled:cursor-not-allowed disabled:opacity-50"
+        />
+        <button
+          type="submit"
+          disabled={!connected || sending || draft.trim().length === 0}
+          className="rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
+        >
+          {sending ? "Sending" : "Send"}
+        </button>
+      </form>
+    </main>
+  );
+}
