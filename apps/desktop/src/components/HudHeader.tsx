@@ -69,9 +69,9 @@ export function HudHeader({
   const isSplashOnline = Boolean(splash?.online);
 
   return (
-    <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-800/80 bg-slate-950/75 px-4 backdrop-blur-xl">
+    <header className="flex h-12 shrink-0 items-center justify-between gap-3 whitespace-nowrap border-b border-slate-800/80 bg-slate-950/75 px-4 backdrop-blur-xl">
       <div className="flex min-w-0 items-center gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <img src={emblemUrl} alt="" className="h-9 w-9" />
           <span
             aria-hidden="true"
@@ -83,14 +83,14 @@ export function HudHeader({
         </div>
 
         <div
-          title={splash?.error ?? undefined}
-          className="flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/80 px-2.5 py-1 text-xs"
+          title={splash?.error ?? modelName}
+          className="flex min-w-0 items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/80 px-2.5 py-1 text-xs"
         >
-          <span className="text-slate-400">Splash:</span>
-          <span className="font-mono font-medium text-slate-100">{modelName}</span>
+          <span className="hidden text-slate-400 min-[960px]:inline">Splash:</span>
+          <span className="truncate font-mono font-medium text-slate-100">{modelName}</span>
           {isSplashOnline ? (
             splash?.vision ? (
-              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300">
+              <span className="hidden rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300 min-[960px]:inline">
                 [Vision ✓]
               </span>
             ) : (
@@ -106,7 +106,7 @@ export function HudHeader({
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center gap-2 min-[960px]:gap-3">
         {updateVersion && onOpenUpdates && (
           <button
             type="button"
@@ -170,7 +170,7 @@ export function HudHeader({
         )}
 
         <label className="flex items-center gap-2 text-xs text-slate-400">
-          <span>Effort:</span>
+          <span className="hidden min-[960px]:inline">Effort:</span>
           <select
             aria-label="Reasoning Effort"
             value={effortMode}
@@ -189,12 +189,11 @@ export function HudHeader({
         {onOpenSettings && (
           <button
             type="button"
-            aria-label="Settings"
             title="Settings (⌘,)"
             onClick={onOpenSettings}
-            className="rounded-lg border border-slate-700/80 bg-slate-900/90 px-2 py-1 text-xs text-slate-200 transition hover:border-sky-500/60 hover:bg-slate-800 hover:text-white"
+            className="rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-sky-500/60 hover:bg-slate-800 hover:text-white"
           >
-            ⚙
+            Settings
           </button>
         )}
 
