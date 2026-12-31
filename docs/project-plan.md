@@ -1,7 +1,7 @@
 # Alfred — Project Plan & Roadmap
 
 **Last Updated:** 2026-12-31  
-**Status:** Living Project Plan (v1 Core + v1.1 Workflow Integrations Complete; Phases 1–4 Planned)
+**Status:** Living Project Plan (v1 Core, v1.1 Workflow Integrations, and v1.2 Safety & Reliability Complete; Phase 1 In Progress; Phases 2–4 Planned)
 
 ---
 
@@ -35,6 +35,7 @@
 
 ```text
 Alfred/
+├── .github/workflows/ci.yml          # Sidecar, Rust, and frontend CI
 ├── config/
 │   └── settings.yaml                 # Persona, Splash URL/model profiles, effort mode, voice, safety & coding config
 ├── apps/
@@ -68,7 +69,7 @@ Alfred/
 │ Tauri v2 Process (Rust Shell + WKWebView Vite/TS Windows: orb, confirm, hud) │
 │  • Generates 64-hex CSPRNG ALFRED_AUTH_TOKEN + allocates free 127.0.0.1 port │
 │  • Owns OS global shortcuts (Opt+Space, Ctrl+Opt+Q) & menu-bar tray          │
-│  • Hard fallback: SIGTERM → SIGKILL process group if /api/stop hangs         │
+│  • Hard fallback: SIGTERM → SIGKILL sidecar + job groups if /api/stop hangs  │
 └───────────────────┬──────────────────────────────────────────┬───────────────┘
                     │ Bearer HTTP + WS (127.0.0.1:<port>)      │ setpgid() child supervision
                     ▼                                          ▼
@@ -89,7 +90,7 @@ Alfred/
 ### 2.4 Persistent User Data (`~/.alfred/`)
 
 All user state lives outside git under `~/.alfred/` (overridable via `ALFRED_DATA_DIR`):
-- `alfred.db` — SQLite database (`memories`, `sessions`, `messages`, `action_logs`, `kv_state`, `coding_jobs`).
+- `alfred.db` — SQLite database (`memories`, `sessions`, `messages`, `action_logs`, `kv_state`, `coding_jobs`). `messages.tool_records` keeps a redacted, shortened record of each reply's tool calls; the column is added to older databases on startup.
 - `actions.log` — Append-only redacted JSONL audit trail of every tool execution attempt.
 - `mcp.json` — Local stdio MCP server definitions (`0600` file permissions).
 - `voice.json` — Selected TTS voice ID and playback speed persisted from the HUD.
@@ -103,7 +104,7 @@ All user state lives outside git under `~/.alfred/` (overridable via `ALFRED_DAT
 
 ### 3.1 Shipped Capabilities
 
-All 5 foundational v1 stages plus four post-v1 workflow milestones are implemented and tested on `main`:
+All 5 foundational v1 stages plus six post-v1 milestones are implemented and tested on `main`:
 
 | Milestone | Status | Key Deliverables |
 |---|---|---|
@@ -116,31 +117,34 @@ All 5 foundational v1 stages plus four post-v1 workflow milestones are implement
 | **v1.1b: Stdio MCP Integrations** | Complete | Zero-dependency async JSON-RPC 2.0 stdio client, `"smart"`/`"confirm"`/`"safe"` tier classification, API key & flag redaction, live `McpModal` manager. |
 | **v1.1c: Coding Dispatcher & Rex** | Complete | Background/inline job runner for `agy` & `claude` (`ask_coding_agent`, `run_coding_task`), `active_project` tracking, direct `rex_*` workspace tools, idle voice completion alerts, `CodingJobsModal` with one-click `Open in Rex`. |
 | **v1.1d: macOS Signing Helper** | Complete | `scripts/install-macos.sh` builds `/Applications/Alfred.app` and signs with local `"Alfred"` Keychain identity so macOS TCC permissions survive rebuilds. |
+| **v1.2a: Safety Boundary Hardening & CI** ([PR #3](https://github.com/tdfleming/alfred/pull/3)) | Complete | Confirmation for `rex_open_tab` commands (`Tool.confirm_when`), emergency stop that also ends coding jobs, credential-file denials + `read_file` redaction, at-most-once MCP tool calls, `ALFRED_AUTH_TOKEN` removed from the sidecar environment, GitHub Actions CI for all three layers. |
+| **v1.2b: Grounded Agent Replies** ([PR #4](https://github.com/tdfleming/alfred/pull/4)) | Complete | Text written before a tool call is withdrawn (`draft_discarded` event), past tool calls and results are replayed in later turns, reasoning is sent back within a turn, empty replies are retried once, and output/tool-round limits are explained. |
 
 ### 3.2 Built-In Tool Surface (36 Static Tools + Dynamic MCP Tools)
 
 - **System (`8`):** `get_time`, `set_volume`, `open_app`, `close_app` (`CONFIRM`), `open_url`, `web_search`, `check_permissions`, `set_window_mode`.
 - **Input (`4`, all `CONFIRM`):** `mouse_click`, `scroll`, `press_shortcut`, `type_text` (credential-guarded).
-- **Files & Shell (`6`):** `read_note`, `write_note` (`CONFIRM`), `read_file` (secret-path guarded), `write_file` (`CONFIRM`), `delete_file` (`CONFIRM`, destructive), `run_shell` (`CONFIRM`, destructive + blocklist).
+- **Files & Shell (`6`):** `read_note`, `write_note` (`CONFIRM`), `read_file` (secret-path guarded, secrets redacted), `write_file` (`CONFIRM`), `delete_file` (`CONFIRM`, destructive), `run_shell` (`CONFIRM`, destructive + blocklist).
 - **Memory (`3`):** `remember_fact`, `list_memories`, `forget_fact`.
 - **Eyes (`2`):** `take_screenshot`, `visual_click` (per-step `CONFIRM`, capped at 5 steps).
-- **Rex (`4`):** `rex_list_sessions`, `rex_capture_pane`, `rex_open_tab`, `rex_send_input` (`CONFIRM`, shell-guarded).
+- **Rex (`4`):** `rex_list_sessions`, `rex_capture_pane`, `rex_open_tab` (`CONFIRM` when given a command), `rex_send_input` (`CONFIRM`, shell-guarded).
 - **Coding (`9`):** `set_active_project`, `get_active_project`, `list_projects`, `ask_coding_agent`, `run_coding_task` (`CONFIRM`), `list_coding_jobs`, `get_coding_job`, `cancel_coding_job`, `open_coding_session`.
 - **MCP (`dynamic`):** Any enabled server in `~/.alfred/mcp.json` registers `mcp_<server>_<tool>` tools under `smart` / `confirm` / `safe` gating.
 
 ### 3.3 Automated Test Baseline & Technical Debt Observations
 
-- **Test Coverage (151 tests across 3 layers):**
-  - **Python Sidecar (`sidecar/tests/`):** 107 `pytest` tests across 11 suites covering config/memory, agent loop, voice engines & pipeline, safety/registry, hands, eyes, server REST/WS API, MCP, coding/Rex, and E2E acceptance.
+- **Test Coverage (169 tests across 3 layers, run by CI on pull requests and pushes to `main`):**
+  - **Python Sidecar (`sidecar/tests/`):** 124 `pytest` tests across 11 suites covering config/memory, agent loop, voice engines & pipeline, safety/registry, hands, eyes, server REST/WS API, MCP, coding/Rex, and E2E acceptance.
   - **Rust Shell (`apps/desktop/src-tauri/src/`):** 18 `cargo test` unit tests covering auth token/port allocation, `uv` path resolution, process-group reaping, hard emergency-stop fallback, confirm popover placement, multi-monitor Orb clamping, debounced persistence, and window-mode deduplication.
-  - **Vite/TS Frontend (`apps/desktop/src/`):** 26 `vitest` tests across 4 suites (`client.test.ts`, `useAlfred.test.tsx`, `OrbConfirmPopover.test.tsx`, `HudWindow.test.tsx`).
+  - **Vite/TS Frontend (`apps/desktop/src/`):** 27 `vitest` tests across 4 suites (`client.test.ts`, `useAlfred.test.tsx`, `OrbConfirmPopover.test.tsx`, `HudWindow.test.tsx`).
 - **Observed Codebase Hygiene & Growth Bottlenecks:**
-  1. **Root `.gitignore` gap:** `.pnpm-store/` is currently untracked at the repository root and should be added to `.gitignore`.
-  2. **Monolithic files approaching refactor thresholds:**
+  1. **Monolithic files approaching refactor thresholds:**
      - `sidecar/alfred/server/api.py` (~1,220 lines) concentrates runtime coordination, voice turn bridging, and 25+ REST/WS endpoints in one module.
      - `apps/desktop/src/hooks/useAlfred.ts` (~1,015 lines) manages WebSocket lifecycle, capture hooks, chat streaming, sessions, memories, logs, MCP servers, and coding jobs in a single React hook.
-  3. **Unified workspace commands:** There is no root `package.json` or `Makefile`/`justfile` yet to run full-stack verification (`pytest` + `cargo test` + `pnpm test` + `pnpm build`) in one command from the repo root.
-  4. **Sidecar resilience:** If `alfred-server` terminates unexpectedly (or is killed by the hard `Ctrl+Opt+Q` fallback when hung), `SidecarSupervisor` marks it unavailable rather than offering one-click or supervised restart from the Tauri shell.
+  2. **Unified workspace commands:** There is no root `package.json` or `Makefile`/`justfile` yet to run full-stack verification (`pytest` + `cargo test` + `pnpm test` + `pnpm build`) in one command from the repo root.
+  3. **Sidecar resilience:** If `alfred-server` terminates unexpectedly (or is killed by the hard `Ctrl+Opt+Q` fallback when hung), `SidecarSupervisor` marks it unavailable rather than offering one-click or supervised restart from the Tauri shell.
+  4. **Known safety gaps (from PR #3):** `run_shell` can still read credential files once approved, `open_url` does not ask for confirmation, and the `uv` launcher process still holds `ALFRED_AUTH_TOKEN` in its own environment.
+  5. **Voice latency trade-off (from PR #4):** Spoken replies wait until the model finishes writing, because speech cannot be withdrawn. In single runs on the development Mac, text was ready to speak after 0.26s instead of 0.12s for a short answer, and 2.6s instead of 1.3s for about 150 words.
 
 ---
 
@@ -151,15 +155,20 @@ All 5 foundational v1 stages plus four post-v1 workflow milestones are implement
 **Goal:** Keep iteration fast and reliable as daily-driver features expand, paying down structural growth from the rapid v1 → v1.1 sprint.
 
 1. **Workspace & Build Ergonomics**
-   - Add `.pnpm-store/` (and `.DS_Store` cleanup) to `.gitignore`.
+   - ✅ **Done:** `.pnpm-store/` and `.DS_Store` are ignored by git.
    - Add a root task runner (`Makefile` or root `package.json` scripts) for one-command dev, lint/typecheck, full-stack tests, and macOS `.app` install.
-   - Add local/CI verification script running `uv run pytest`, `cargo test`, `pnpm test`, and `tsc && vite build`.
+   - ✅ **Done (PR #3):** CI workflow (`.github/workflows/ci.yml`) running `pytest`, `cargo test`, `pnpm test`, and `tsc && vite build`.
+   - Add a matching local verification script (can be a target in the root task runner).
 2. **Modularize Sidecar Server & Frontend State**
    - Split `sidecar/alfred/server/api.py` into focused FastAPI `APIRouter` modules (`routes/status.py`, `routes/chat.py`, `routes/voice.py`, `routes/sessions.py`, `routes/mcp.py`, `routes/coding.py`) and extract `_ServerRuntime` into `server/runtime.py`.
    - Decompose `apps/desktop/src/hooks/useAlfred.ts` into composable hooks (`useSidecarSocket`, `useChatSessions`, `useMcpServers`, `useCodingJobs`) while preserving the `HudWindow` / `OrbWindow` public contract.
 3. **Sidecar Watchdog & HUD Recovery**
    - Add a `restart_sidecar` Tauri IPC command and menu-bar tray action (`Restart Sidecar`) in `apps/desktop/src-tauri/src/sidecar.rs` so recovering from a hard emergency-stop kill or sidecar crash never requires relaunching `Alfred.app`.
    - Surface Splash named model profiles (`settings.yaml` → `splash.profiles`) in `HudHeader` for runtime endpoint/model switching.
+4. **Safety & Agent Reliability Follow-Ups**
+   - ✅ **Done (PR #3, PR #4):** Safety boundary fixes and grounded agent replies (see Section 3.1).
+   - Address the remaining safety gaps listed in Section 3.3.
+   - Review the agent areas PR #4 left unchanged: effort routing, tool selection, argument validation, context budgeting, and keeping reasoning between turns.
 
 **Exit Criteria:** Clean `git status`, modular router/hook structure (<400 LOC per file), all existing + new restart tests green, and recovery from a forced sidecar kill without restarting the Tauri app.
 
@@ -174,7 +183,7 @@ All 5 foundational v1 stages plus four post-v1 workflow milestones are implement
    - **Rich Outbound Confirmation Cards:** Enhance `ConfirmCard` / `OrbConfirmPopover` so outbound communication tools (`send`, `reply`, `forward`, `archive`, `delete`) render structured recipient, subject, and body previews rather than raw JSON args.
    - **Inbox Briefing & Triage Skills/Prompts:** Guided voice and HUD workflows for *"Summarize unread priority emails"*, *"Draft a reply to..."* (draft-first by default), and action-item extraction into `~/.alfred/notes/`.
 2. **Conversation & Memory Upgrades**
-   - **Persisted Tool Badges:** Store structured tool-call metadata (name, redacted summary, status) alongside SQLite `messages` so historical session reloads display tool activity faithfully.
+   - **Persisted Tool Badges (storage done in PR #4):** Tool name, redacted arguments, status, and result are now saved in `messages.tool_records`. Remaining: return them from the sessions API and show them in the HUD when a past session is reloaded.
    - **Session Search & Rename:** Add FTS5 full-text search across past `Chats`, inline session title editing in `SideDrawer`, and pinned conversations.
    - **Scoped & Searchable Memory:** Add FTS5/keyword retrieval for `memories` and `~/.alfred/notes/` so prompt context stays lean even after hundreds of saved facts and notes.
 
@@ -227,13 +236,13 @@ To keep Alfred fast, secure, and maintainable, the following remain explicit **n
 ## 6. Verification & Developer Workflow Reference
 
 ```bash
-# 1. Python sidecar tests (107 tests)
+# 1. Python sidecar tests (124 tests)
 cd sidecar && uv run pytest -v
 
 # 2. Tauri Rust shell unit tests (18 tests)
 cd apps/desktop/src-tauri && cargo test
 
-# 3. Vite / TypeScript frontend tests & production build (26 tests)
+# 3. Vite / TypeScript frontend tests & production build (27 tests)
 cd apps/desktop && pnpm test && pnpm build
 
 # 4. Run desktop app in development (spawns uv sidecar automatically)
