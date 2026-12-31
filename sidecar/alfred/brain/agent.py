@@ -8,7 +8,7 @@ import json
 import re
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -34,11 +34,30 @@ _DEEP_PROMPT_RE = re.compile(
 
 DeltaCallback = Callable[[str], Awaitable[None] | None]
 ToolCallCallback = Callable[[ToolCallRequest], Awaitable[None] | None]
+DraftDiscardedCallback = Callable[[], Awaitable[None] | None]
 
 OFFLINE_REPLY = (
     "I'm unable to reach the local Splash server right now (offline or unreachable). "
     "Please verify Splash is running and try again."
 )
+
+INTERRUPTED_NOTICE = "[Splash connection interrupted.]"
+CUT_OFF_NOTICE = "[Reply cut off: the model reached its output limit.]"
+EMPTY_REPLY = "I didn't manage to come up with an answer. Please try asking again."
+OUTPUT_LIMIT_REPLY = (
+    "I ran out of output space before finishing, so I stopped there. "
+    "Please try a smaller request."
+)
+ROUND_LIMIT_REPLY = (
+    "I've used all the tool steps I'm allowed in one turn and haven't finished. "
+    "Ask me to continue and I'll pick up from here."
+)
+STOPPED_NOTE = "(Stopped before replying.)"
+
+# Limits for tool activity remembered between turns.
+_RECORD_RESULT_CHARS = 500
+_RECORD_ARG_CHARS = 200
+_SHORTENED = "… [shortened]"
 
 _LEADING_WINDOW_FILLER_RE = re.compile(
     r"^(?:(?:hey|hi|ok|okay)\s+)?(?:alfred[\s,]+)?(?:(?:please|can\s+you|could\s+you|would\s+you|just)\s+)+",
@@ -118,6 +137,88 @@ class _TurnState:
     active_tool_task: asyncio.Task[str] | None = None
 
 
+@dataclass
+class _Round:
+    """Everything one model completion produced."""
+
+    text: str = ""
+    reasoning: str = ""
+    tool_calls: list[ToolCallRequest] = field(default_factory=list)
+    finish_reason: str | None = None
+    failed: bool = False
+
+
+@dataclass
+class _TurnIO:
+    """Per-turn callbacks and whether draft text must be held back from the caller."""
+
+    hold_drafts: bool
+    on_delta: DeltaCallback | None = None
+    on_reasoning_delta: DeltaCallback | None = None
+    on_tool_call: ToolCallCallback | None = None
+    on_draft_discarded: DraftDiscardedCallback | None = None
+
+
+def _shorten(value: Any, limit: int) -> Any:
+    """Recursively trim long strings so a stored value stays small but well-formed."""
+    if isinstance(value, str):
+        return value if len(value) <= limit else value[:limit] + _SHORTENED
+    if isinstance(value, dict):
+        return {key: _shorten(item, limit) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_shorten(item, limit) for item in value]
+    return value
+
+
+def _tool_status(output: str) -> str:
+    """Classify a raw tool result as 'ok' or a failure status."""
+    try:
+        parsed = json.loads(output)
+    except json.JSONDecodeError:
+        return "ok"
+    if not isinstance(parsed, dict):
+        return "ok"
+    if parsed.get("error") or parsed.get("ok") is False:
+        return str(parsed.get("status") or "error")
+    return "error" if parsed.get("exit_code") else "ok"
+
+
+def _replay_history(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expand stored messages into chat messages, restoring each turn's tool calls."""
+    messages: list[dict[str, Any]] = []
+    for msg in history:
+        for idx, record in enumerate(msg.get("tool_records") or []):
+            call_id = f"past_{msg['id']}_{idx}"
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": record["name"],
+                                "arguments": json.dumps(record["arguments"], ensure_ascii=False),
+                            },
+                        }
+                    ],
+                }
+            )
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": json.dumps(
+                        {"status": record["status"], "result": record["result"]},
+                        ensure_ascii=False,
+                    ),
+                }
+            )
+        messages.append({"role": msg["role"], "content": msg["content"]})
+    return messages
+
+
 class Agent:
     """Orchestrates memory-injected, effort-routed turns against SplashClient."""
 
@@ -188,8 +289,15 @@ class Agent:
         on_delta: DeltaCallback | None = None,
         on_reasoning_delta: DeltaCallback | None = None,
         on_tool_call: ToolCallCallback | None = None,
+        on_draft_discarded: DraftDiscardedCallback | None = None,
     ) -> str:
-        """Run one user turn with streaming output and persistent history."""
+        """Run one user turn with streaming output and persistent history.
+
+        Text the model writes before calling a tool is a draft, not an answer: it may claim an
+        action that then fails. Drafts are left out of the reply and history. Text streams live
+        only if on_draft_discarded is given, which is called when streamed text must be
+        withdrawn; otherwise (e.g. speech) each completion is held until it is known to be final.
+        """
         turn_id = uuid.uuid4().hex
         cancel_event = asyncio.Event()
         turn = _TurnState(cancel_event=cancel_event)
@@ -205,7 +313,7 @@ class Agent:
                     sid = self.memory.create_session()
                 self.session_id = sid
 
-                history = self.memory.get_messages(sid, limit=30)
+                history = self.memory.get_messages(sid, limit=30, include_tool_records=True)
                 self.memory.append_message(sid, "user", user_text)
 
                 direct_mode = match_direct_window_mode(user_text)
@@ -239,104 +347,214 @@ class Agent:
                         )
                         reply = f"Couldn't switch view: {err}"
                     await _emit(on_delta, reply)
-                    self.memory.append_message(sid, "assistant", reply)
+                    self.memory.append_message(
+                        sid, "assistant", reply, tool_records=[self._record_tool(tc, raw_output)]
+                    )
                     return reply
 
                 messages: list[dict[str, Any]] = [
                     {"role": "system", "content": self.build_system_prompt()},
-                    *[{"role": msg["role"], "content": msg["content"]} for msg in history],
+                    *_replay_history(history),
                     {"role": "user", "content": user_text},
                 ]
 
                 effort = resolve_effort(self.effort_mode, user_text, input_source=input_source)
                 tools = self.registry.openai_schemas() if self.registry is not None else None
 
-                assistant_parts: list[str] = []
-
+                io = _TurnIO(
+                    hold_drafts=on_draft_discarded is None,
+                    on_delta=on_delta,
+                    on_reasoning_delta=on_reasoning_delta,
+                    on_tool_call=on_tool_call,
+                    on_draft_discarded=on_draft_discarded,
+                )
+                records: list[dict[str, Any]] = []
+                reply = ""
                 try:
-                    for _ in range(self.MAX_TOOL_ROUNDS):
-                        if cancel_event.is_set():
-                            break
-
-                        round_text: list[str] = []
-                        round_tool_calls: list[ToolCallRequest] = []
-
-                        async for chunk in self.client.stream_chat(
-                            messages,
-                            effort=effort,
-                            tools=tools,
-                            cancel_event=cancel_event,
-                        ):
-                            if cancel_event.is_set():
-                                break
-                            if chunk.reasoning_delta:
-                                await _emit(on_reasoning_delta, chunk.reasoning_delta)
-                            if chunk.delta_text:
-                                round_text.append(chunk.delta_text)
-                                assistant_parts.append(chunk.delta_text)
-                                await _emit(on_delta, chunk.delta_text)
-                            if chunk.tool_calls:
-                                round_tool_calls.extend(chunk.tool_calls)
-
-                        if not round_tool_calls or self.registry is None or cancel_event.is_set():
-                            break
-
-                        messages.append(
-                            {
-                                "role": "assistant",
-                                "content": "".join(round_text) or None,
-                                "tool_calls": [
-                                    {
-                                        "id": tc.id,
-                                        "type": "function",
-                                        "function": {
-                                            "name": tc.name,
-                                            "arguments": tc.arguments_json,
-                                        },
-                                    }
-                                    for tc in round_tool_calls
-                                ],
-                            }
+                    reply = await self._run_rounds(messages, effort, tools, turn, io, records)
+                finally:
+                    # Also on cancellation: tools that ran must be remembered.
+                    if reply or records:
+                        self.memory.append_message(
+                            sid, "assistant", reply or STOPPED_NOTE, tool_records=records
                         )
-
-                        for tc in round_tool_calls:
-                            if cancel_event.is_set():
-                                break
-                            await _emit(on_tool_call, tc)
-                            tool_task = asyncio.create_task(self._execute_tool_call(tc))
-                            turn.active_tool_task = tool_task
-                            try:
-                                tool_output = await tool_task
-                            except asyncio.CancelledError:
-                                if cancel_event.is_set():
-                                    break
-                                raise
-                            finally:
-                                if turn.active_tool_task is tool_task:
-                                    turn.active_tool_task = None
-                            messages.append(
-                                {
-                                    "role": "tool",
-                                    "tool_call_id": tc.id,
-                                    "content": tool_output,
-                                }
-                            )
-                except (OpenAIError, httpx.HTTPError, OSError):
-                    if not assistant_parts:
-                        await _emit(on_delta, OFFLINE_REPLY)
-                        self.memory.append_message(sid, "assistant", OFFLINE_REPLY)
-                        return OFFLINE_REPLY
-                    notice = "\n[Splash connection interrupted.]"
-                    assistant_parts.append(notice)
-                    await _emit(on_delta, notice)
-
-                reply = "".join(assistant_parts).strip()
-                if reply:
-                    self.memory.append_message(sid, "assistant", reply)
                 return reply
         finally:
             turn.active_tool_task = None
             self._active_turns.pop(turn_id, None)
+
+    async def _run_rounds(
+        self,
+        messages: list[dict[str, Any]],
+        effort: str,
+        tools: list[dict[str, Any]] | None,
+        turn: _TurnState,
+        io: _TurnIO,
+        records: list[dict[str, Any]],
+    ) -> str:
+        """Alternate completions and tool calls until there is a final reply ("" if cancelled)."""
+        retried_empty = False
+        tool_rounds = 0
+
+        while tool_rounds < self.MAX_TOOL_ROUNDS:
+            if turn.cancel_event.is_set():
+                return ""
+            rnd = await self._stream_round(messages, effort, tools, turn, io)
+            text = rnd.text.strip()
+
+            if turn.cancel_event.is_set():
+                # Held text was never delivered, so it is not part of the conversation.
+                return "" if io.hold_drafts else text
+
+            if rnd.failed:
+                if not text and not records:
+                    return await self._say(io, OFFLINE_REPLY)
+                await self._release(io, rnd)
+                notice = await self._say(io, f"\n{INTERRUPTED_NOTICE}" if text else INTERRUPTED_NOTICE)
+                return f"{text}{notice}"
+
+            if rnd.tool_calls and self.registry is not None:
+                if text and not io.hold_drafts:
+                    await self._discard_draft(io)
+                if rnd.finish_reason == "length":
+                    # The last call may be missing arguments, so running it is unsafe.
+                    return await self._say(io, OUTPUT_LIMIT_REPLY)
+                tool_rounds += 1
+                await self._run_tools(messages, rnd, turn, io, records)
+                continue
+
+            if text:
+                await self._release(io, rnd)
+                if rnd.finish_reason == "length":
+                    text += await self._say(io, f"\n{CUT_OFF_NOTICE}")
+                return text
+
+            if rnd.finish_reason == "length":
+                return await self._say(io, OUTPUT_LIMIT_REPLY)
+            if retried_empty:
+                return await self._say(io, EMPTY_REPLY)
+            # Qwen4 sometimes ends a turn while still thinking; sampling again usually recovers.
+            retried_empty = True
+
+        return await self._say(io, ROUND_LIMIT_REPLY)
+
+    async def _stream_round(
+        self,
+        messages: list[dict[str, Any]],
+        effort: str,
+        tools: list[dict[str, Any]] | None,
+        turn: _TurnState,
+        io: _TurnIO,
+    ) -> _Round:
+        """Stream one completion, forwarding text live unless drafts are held."""
+        rnd = _Round()
+        try:
+            async for chunk in self.client.stream_chat(
+                messages, effort=effort, tools=tools, cancel_event=turn.cancel_event
+            ):
+                if turn.cancel_event.is_set():
+                    break
+                if chunk.reasoning_delta:
+                    rnd.reasoning += chunk.reasoning_delta
+                    await _emit(io.on_reasoning_delta, chunk.reasoning_delta)
+                if chunk.delta_text:
+                    rnd.text += chunk.delta_text
+                    if not io.hold_drafts:
+                        await _emit(io.on_delta, chunk.delta_text)
+                rnd.tool_calls.extend(chunk.tool_calls)
+                rnd.finish_reason = chunk.finish_reason or rnd.finish_reason
+        except (OpenAIError, httpx.HTTPError, OSError):
+            rnd.failed = True
+        return rnd
+
+    @staticmethod
+    async def _discard_draft(io: _TurnIO) -> None:
+        """Tell the caller to withdraw text it has already shown."""
+        if io.on_draft_discarded is not None:
+            result = io.on_draft_discarded()
+            if inspect.isawaitable(result):
+                await result
+
+    @staticmethod
+    async def _say(io: _TurnIO, text: str) -> str:
+        """Deliver text written by Alfred itself rather than the model."""
+        await _emit(io.on_delta, text)
+        return text
+
+    @staticmethod
+    async def _release(io: _TurnIO, rnd: _Round) -> None:
+        """Deliver a completion's text now that it is known to be final, if it was held."""
+        if io.hold_drafts and rnd.text:
+            await _emit(io.on_delta, rnd.text)
+
+    async def _run_tools(
+        self,
+        messages: list[dict[str, Any]],
+        rnd: _Round,
+        turn: _TurnState,
+        io: _TurnIO,
+        records: list[dict[str, Any]],
+    ) -> None:
+        """Execute a completion's tool calls, extending messages and records."""
+        assistant: dict[str, Any] = {
+            "role": "assistant",
+            "content": rnd.text or None,
+            "tool_calls": [
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {"name": tc.name, "arguments": tc.arguments_json},
+                }
+                for tc in rnd.tool_calls
+            ],
+        }
+        if rnd.reasoning:
+            # Without its earlier reasoning, Qwen4 often stops reasoning and loses its plan.
+            assistant["reasoning_content"] = rnd.reasoning
+        messages.append(assistant)
+
+        for tc in rnd.tool_calls:
+            if turn.cancel_event.is_set():
+                return
+            await _emit(io.on_tool_call, tc)
+            tool_task = asyncio.create_task(self._execute_tool_call(tc))
+            turn.active_tool_task = tool_task
+            try:
+                output = await tool_task
+            except asyncio.CancelledError:
+                records.append(
+                    self._record_tool(tc, "Stopped; it may have partly taken effect.", "cancelled")
+                )
+                if turn.cancel_event.is_set():
+                    return
+                raise
+            finally:
+                if turn.active_tool_task is tool_task:
+                    turn.active_tool_task = None
+            records.append(self._record_tool(tc, output))
+            messages.append({"role": "tool", "tool_call_id": tc.id, "content": output})
+
+    def _record_tool(
+        self, tc: ToolCallRequest, output: str, status: str | None = None
+    ) -> dict[str, Any]:
+        """Build the short, redacted record of a tool call that later turns will see."""
+        try:
+            args = json.loads(tc.arguments_json or "{}")
+        except json.JSONDecodeError:
+            args = {}
+        if not isinstance(args, dict):
+            args = {}
+        result = output
+        guard = getattr(self.registry, "safety_guard", None)
+        if guard is not None:
+            args = guard.redact_args(args)
+            result = guard.redact_text(result)
+        return {
+            "name": tc.name,
+            "arguments": _shorten(args, _RECORD_ARG_CHARS),
+            "status": status or _tool_status(output),
+            "result": _shorten(result, _RECORD_RESULT_CHARS),
+        }
 
     async def _execute_tool_call(self, tc: ToolCallRequest) -> str:
         """Execute a tool call through the attached registry if available."""

@@ -746,6 +746,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
                     input_source="text",
                     on_delta=lambda d: print(d, end="", flush=True),
                     on_tool_call=_on_tool_call,
+                    on_draft_discarded=lambda: print(" [draft withdrawn]", end="", flush=True),
                 )
             finally:
                 coordinator.set_repl_busy(False)
@@ -827,6 +828,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
                     input_source="text",
                     on_delta=lambda d: print(d, end="", flush=True),
                     on_tool_call=_on_tool_call,
+                    on_draft_discarded=lambda: print(" [draft withdrawn]", end="", flush=True),
                 )
             finally:
                 coordinator.set_repl_busy(False)

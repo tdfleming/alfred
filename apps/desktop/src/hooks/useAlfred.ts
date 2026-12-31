@@ -276,6 +276,12 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
         });
         break;
       }
+      case "draft_discarded":
+        // Text streamed before a tool call is not an answer; the tool result may contradict it.
+        setMessages((prev) =>
+          prev.map((m) => (m.id === streamingMsgIdRef.current ? { ...m, content: "" } : m)),
+        );
+        break;
       case "tool_call":
         setMessages((prev) => {
           const activeId = streamingMsgIdRef.current;

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -105,6 +107,7 @@ async def test_agent_injects_memories_streams_and_persists_turn(tmp_path: Path) 
         input_source="text",
         on_delta=deltas.append,
         on_reasoning_delta=reasoning_deltas.append,
+        on_draft_discarded=lambda: None,
     )
 
     assert reply == "Hello sir."
@@ -445,3 +448,214 @@ async def test_match_direct_window_mode_and_agent_fast_path(tmp_path: Path) -> N
     registry.ok = False
     reply_fail = await agent.run_turn("Go to orb")
     assert "Couldn't switch view:" in reply_fail
+
+
+class _ScriptedClient:
+    """Fake SplashClient that plays back one scripted list of chunks per completion."""
+
+    def __init__(self, *rounds: list[ChatChunk] | Exception) -> None:
+        self._rounds = list(rounds)
+        self.requests: list[list[dict[str, Any]]] = []
+
+    async def stream_chat(self, messages: list[dict[str, Any]], **_kwargs: Any):
+        self.requests.append(json.loads(json.dumps(messages)))
+        item = self._rounds.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        for chunk in item:
+            yield chunk
+
+
+class _ScriptedRegistry:
+    def __init__(self, *outputs: Any) -> None:
+        self._outputs = list(outputs)
+        self.calls: list[str] = []
+
+    def openai_schemas(self) -> list[dict[str, Any]]:
+        return []
+
+    async def execute(self, name: str, _args: dict[str, Any]) -> str:
+        self.calls.append(name)
+        return json.dumps(self._outputs.pop(0))
+
+
+def _call(arguments: str = "{}", name: str = "send_email", **kwargs: Any) -> ChatChunk:
+    return ChatChunk(
+        tool_calls=[ToolCallRequest(id="c1", name=name, arguments_json=arguments)], **kwargs
+    )
+
+
+def _scripted_agent(tmp_path: Path, client: _ScriptedClient, registry: Any) -> Agent:
+    settings = Settings(data_dir=str(tmp_path))
+    return Agent(
+        client=client,  # type: ignore[arg-type]
+        memory=MemoryStore(settings.db_path),
+        settings=settings,
+        registry=registry,
+    )
+
+
+@pytest.mark.parametrize("can_withdraw", [True, False])
+async def test_claims_made_before_a_tool_call_are_not_part_of_the_answer(
+    tmp_path: Path, can_withdraw: bool
+) -> None:
+    client = _ScriptedClient(
+        [ChatChunk(delta_text="Done, email sent."), _call()],
+        [ChatChunk(delta_text="Sorry, "), ChatChunk(delta_text="it failed.")],
+    )
+    agent = _scripted_agent(tmp_path, client, _ScriptedRegistry({"error": "offline"}))
+    events: list[str] = []
+
+    reply = await agent.run_turn(
+        "Email Sam",
+        on_delta=events.append,
+        on_tool_call=lambda tc: events.append(f"<{tc.name}>"),
+        on_draft_discarded=(lambda: events.append("<withdrawn>")) if can_withdraw else None,
+    )
+
+    assert reply == "Sorry, it failed."
+    if can_withdraw:
+        assert events == [
+            "Done, email sent.", "<withdrawn>", "<send_email>", "Sorry, ", "it failed.",
+        ]
+    else:  # speech: the claim must never be delivered at all
+        assert events == ["<send_email>", "Sorry, it failed."]
+    assert agent.session_id is not None
+    assert agent.memory.get_messages(agent.session_id)[-1]["content"] == "Sorry, it failed."
+
+
+async def test_reasoning_is_returned_within_the_turn(tmp_path: Path) -> None:
+    client = _ScriptedClient(
+        [ChatChunk(reasoning_delta="First look "), ChatChunk(reasoning_delta="it up."), _call()],
+        [ChatChunk(delta_text="Found it.")],
+    )
+    agent = _scripted_agent(tmp_path, client, _ScriptedRegistry({"ok": True}))
+    await agent.run_turn("Find it")
+    assistant = client.requests[1][-2]
+    assert assistant["tool_calls"][0]["id"] == "c1"
+    assert assistant["reasoning_content"] == "First look it up."
+
+
+async def test_later_turns_see_what_tools_actually_did(tmp_path: Path) -> None:
+    from alfred.tools.safety import SafetyGuard
+
+    client = _ScriptedClient(
+        [_call(json.dumps({"to": "sam", "body": "x" * 900, "api_key": "hunter2"}))],
+        [_call(name="read_file")],
+        [ChatChunk(delta_text="All set.")],
+        [ChatChunk(delta_text="It failed.")],
+    )
+    registry = _ScriptedRegistry(
+        {"error": "offline", "status": "denied"},
+        {"content": "API_KEY=sk-proj-1234567890abcdefghij " + "y" * 900},
+    )
+    registry.safety_guard = SafetyGuard(Settings())  # type: ignore[attr-defined]
+    agent = _scripted_agent(tmp_path, client, registry)
+    await agent.run_turn("Email Sam")
+    await agent.run_turn("Did it send?")
+
+    replayed = client.requests[-1][1:]
+    assert [m["role"] for m in replayed] == [
+        "user", "assistant", "tool", "assistant", "tool", "assistant", "user",
+    ]
+    call = replayed[1]["tool_calls"][0]
+    args = json.loads(call["function"]["arguments"])
+    assert call["function"]["name"] == "send_email"
+    assert args["to"] == "sam" and args["api_key"] == "[REDACTED]" and len(args["body"]) < 250
+    assert replayed[2]["tool_call_id"] == call["id"] != replayed[4]["tool_call_id"]
+    assert json.loads(replayed[2]["content"])["status"] == "denied"
+    assert json.loads(replayed[4]["content"])["status"] == "ok"
+    assert "sk-proj-" not in replayed[4]["content"] and len(replayed[4]["content"]) < 700
+    assert replayed[5]["content"] == "All set."
+    # The chat history API is unchanged.
+    assert "tool_records" not in agent.memory.get_messages(agent.session_id or "")[-1]
+
+
+async def test_cancelled_tool_is_remembered(tmp_path: Path) -> None:
+    started = asyncio.Event()
+
+    class _HangingRegistry(_ScriptedRegistry):
+        async def execute(self, name: str, args: dict[str, Any]) -> str:
+            started.set()
+            await asyncio.sleep(10)
+            return "{}"
+
+    client = _ScriptedClient([_call()], [ChatChunk(delta_text="It was stopped.")])
+    agent = _scripted_agent(tmp_path, client, _HangingRegistry())
+    turn = asyncio.create_task(agent.run_turn("Email Sam"))
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    agent.cancel()
+    turn.cancel()  # the server's emergency stop does both
+    await asyncio.wait({turn}, timeout=2.0)
+
+    await agent.run_turn("Did it send?")
+    tool_msg = next(m for m in client.requests[-1] if m["role"] == "tool")
+    assert json.loads(tool_msg["content"])["status"] == "cancelled"
+
+
+async def test_empty_completion_is_retried_once_then_explained(tmp_path: Path) -> None:
+    from alfred.brain.agent import EMPTY_REPLY
+
+    thinking_only = [ChatChunk(reasoning_delta="Hmm"), ChatChunk(finish_reason="stop")]
+    recovered = _ScriptedClient([_call()], thinking_only, [ChatChunk(delta_text="Here you go.")])
+    registry = _ScriptedRegistry({"ok": True})
+    agent = _scripted_agent(tmp_path / "a", recovered, registry)
+    assert await agent.run_turn("Go") == "Here you go."
+    assert registry.calls == ["send_email"]  # the retry must not repeat the tool
+
+    stuck = _ScriptedClient(thinking_only, thinking_only)
+    deltas: list[str] = []
+    agent = _scripted_agent(tmp_path / "b", stuck, _ScriptedRegistry())
+    assert await agent.run_turn("Go", on_delta=deltas.append) == EMPTY_REPLY
+    assert deltas == [EMPTY_REPLY]
+
+
+async def test_output_and_round_limits_are_explained(tmp_path: Path) -> None:
+    from alfred.brain.agent import CUT_OFF_NOTICE, OUTPUT_LIMIT_REPLY, ROUND_LIMIT_REPLY
+
+    # A call cut off by the output limit may lack arguments, so it must not run.
+    registry = _ScriptedRegistry()
+    client = _ScriptedClient([_call(finish_reason="length")])
+    agent = _scripted_agent(tmp_path / "a", client, registry)
+    assert await agent.run_turn("Go") == OUTPUT_LIMIT_REPLY
+    assert registry.calls == []
+
+    client = _ScriptedClient([ChatChunk(delta_text="Once upon"), ChatChunk(finish_reason="length")])
+    agent = _scripted_agent(tmp_path / "b", client, _ScriptedRegistry())
+    assert await agent.run_turn("Go") == f"Once upon\n{CUT_OFF_NOTICE}"
+
+    rounds = Agent.MAX_TOOL_ROUNDS
+    client = _ScriptedClient(*[[_call()] for _ in range(rounds)])
+    agent = _scripted_agent(tmp_path / "c", client, _ScriptedRegistry(*[{"ok": True}] * rounds))
+    assert await agent.run_turn("Go") == ROUND_LIMIT_REPLY
+
+
+async def test_connection_loss_after_tools_ran_is_not_reported_as_offline(tmp_path: Path) -> None:
+    from alfred.brain.agent import INTERRUPTED_NOTICE
+
+    client = _ScriptedClient([_call()], OSError("gone"))
+    agent = _scripted_agent(tmp_path, client, _ScriptedRegistry({"ok": True}))
+    assert await agent.run_turn("Email Sam") == INTERRUPTED_NOTICE
+
+
+def test_memory_store_adds_tool_records_to_existing_database(tmp_path: Path) -> None:
+    db = tmp_path / "alfred.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+                role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            INSERT INTO messages (session_id, role, content, created_at)
+            VALUES ('s1', 'user', 'old', '2026-12-30T00:00:00Z');
+            """
+        )
+    MemoryStore(db)
+    store = MemoryStore(db)  # upgrading twice is harmless
+    store.append_message("s1", "assistant", "new", tool_records=[{"name": "t"}])
+    messages = store.get_messages("s1", include_tool_records=True)
+    assert [(m["content"], m["tool_records"]) for m in messages] == [
+        ("old", []),
+        ("new", [{"name": "t"}]),
+    ]
