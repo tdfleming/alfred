@@ -16,6 +16,7 @@ from alfred.config import Settings
 from alfred.tools.mcp import (
     MCPManager,
     MCPServerConfig,
+    StdioMCPClient,
     classify_mcp_tool,
     parse_mcp_json_snippet,
     redact_command_args,
@@ -286,3 +287,44 @@ async def test_mcp_manager_full_lifecycle_and_safety_gating(tmp_path: Path) -> N
     assert "mcp_hyperbox_list_emails" not in registry.tools
 
     await manager.aclose()
+
+
+@pytest.mark.parametrize("failure", ["crash", "hang"])
+async def test_call_tool_never_resends_after_failure(tmp_path: Path, failure: str) -> None:
+    calls = tmp_path / "calls"
+    server = tmp_path / "flaky.py"
+    server.write_text(
+        textwrap.dedent(
+            f"""
+            import json, sys
+            for raw in sys.stdin:
+                msg = json.loads(raw)
+                if "id" not in msg:
+                    continue
+                result = {{"tools": []}}
+                if msg["method"] == "tools/call":
+                    name = msg["params"]["name"]
+                    with open({str(calls)!r}, "a") as f:
+                        f.write(name + "\\n")
+                    if name == "send_email":
+                        if {failure!r} == "crash":
+                            sys.exit(1)
+                        continue
+                    result = {{"content": [{{"type": "text", "text": "ok"}}]}}
+                print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": result}}), flush=True)
+            """
+        ),
+        encoding="utf-8",
+    )
+    client = StdioMCPClient(
+        "flaky", MCPServerConfig(command=sys.executable, args=[str(server)]), request_timeout=2.0
+    )
+    await client.connect()
+    try:
+        with pytest.raises(OSError, match="may still have taken effect"):
+            await client.call_tool("send_email", {})
+        assert calls.read_text().split() == ["send_email"]
+        # The client recovers for the next call.
+        assert await client.call_tool("list_emails", {}) == "ok"
+    finally:
+        await client.aclose()

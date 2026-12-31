@@ -26,7 +26,7 @@ Install sidecar dependencies and launch the text or voice CLI:
 cd sidecar
 uv sync --dev
 uv run alfred-cli          # text chat + slash commands (/effort, /memories, /permissions, /stop)
-uv run alfred-cli --voice  # adds hands-free wake word ("Alfred"), 8s follow-up, and AEC barge-in
+uv run alfred-cli --voice  # adds hands-free wake word ("Alfred"), 5s follow-up, and AEC barge-in
 ```
 
 ### 2. Full Desktop App (Stage 5: Tauri v2 Floating Orb & HUD)
@@ -44,7 +44,7 @@ pnpm tauri dev
 | Shortcut | Action |
 |---|---|
 | `Option+Space` | Tap-to-listen (immediately starts listening, or interrupts TTS and listens) |
-| `Ctrl+Opt+Q` | Global Emergency Stop (halts LLM generation, TTS playback, and pending confirmations) |
+| `Ctrl+Opt+Q` | Global Emergency Stop (halts LLM generation, TTS playback, pending confirmations, and running coding jobs) |
 
 Tray menu items (`Show/Hide Orb`, `Open Full HUD`, `Toggle Voice`, `Emergency Stop (⌃⌥Q)`, `Quit Alfred`) are always available in the macOS menu bar.
 

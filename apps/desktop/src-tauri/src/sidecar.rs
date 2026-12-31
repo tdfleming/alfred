@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
 use std::net::TcpListener;
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
+use sysinfo::{ProcessesToUpdate, System};
 
 const LOOPBACK_HOST: &str = "127.0.0.1";
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(150);
@@ -192,6 +194,36 @@ pub fn terminate_process_group(pgid: u32, child: &mut Option<Child>, grace: Dura
     }
 }
 
+/// Process groups led by descendants of `root` other than `root`'s own group. Coding jobs and
+/// shell commands run in their own groups, so signalling only the sidecar's group misses them.
+fn descendant_process_groups(root: u32) -> Vec<u32> {
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::All, true);
+
+    let mut descendants = HashSet::from([root]);
+    loop {
+        let before = descendants.len();
+        for (pid, process) in system.processes() {
+            if process
+                .parent()
+                .is_some_and(|parent| descendants.contains(&parent.as_u32()))
+            {
+                descendants.insert(pid.as_u32());
+            }
+        }
+        if descendants.len() == before {
+            break;
+        }
+    }
+
+    descendants
+        .into_iter()
+        .filter(|&pid| {
+            pid != root && unsafe { libc::getpgid(pid as libc::pid_t) } == pid as libc::pid_t
+        })
+        .collect()
+}
+
 #[derive(Default)]
 struct ProcessState {
     child: Option<Child>,
@@ -369,7 +401,15 @@ impl SidecarSupervisor {
         };
         self.ready.store(false, Ordering::Release);
         if let Some(pgid) = pgid {
+            // Collect these first: they are reparented once the sidecar dies.
+            let job_groups = descendant_process_groups(pgid);
+            for &group in &job_groups {
+                signal_process_group(group, libc::SIGTERM);
+            }
             terminate_process_group(pgid, &mut child, grace);
+            for &group in &job_groups {
+                signal_process_group(group, libc::SIGKILL);
+            }
             true
         } else {
             false
@@ -633,10 +673,14 @@ mod tests {
         });
 
         let mut cmd = Command::new("sh");
-        cmd.args(["-c", "sleep 30 & wait"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        // The perl child stands in for a coding job: own session, ignores SIGTERM.
+        cmd.args([
+            "-c",
+            "perl -MPOSIX -e '$SIG{TERM}=\"IGNORE\"; POSIX::setsid(); sleep 30' & wait",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setpgid(0, 0) != 0 {
@@ -648,6 +692,13 @@ mod tests {
         let child = cmd.spawn().expect("spawn dummy sidecar group");
         let pgid = child.id();
         assert!(process_group_alive(pgid));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut job_groups = descendant_process_groups(pgid);
+        while job_groups.is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+            job_groups = descendant_process_groups(pgid);
+        }
+        assert_eq!(job_groups.len(), 1);
 
         let http = Client::builder().no_proxy().build().unwrap();
         let sup = SidecarSupervisor {
@@ -672,6 +723,11 @@ mod tests {
         assert!(err.contains("hard fallback terminated sidecar process group"));
         assert!(!sup.is_ready());
         assert!(!process_group_alive(pgid));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while process_group_alive(job_groups[0]) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!process_group_alive(job_groups[0]));
     }
 
     #[test]

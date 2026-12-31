@@ -534,6 +534,7 @@ class _CLIRuntimeCoordinator:
         self.agent = agent
         self.pipeline: Any | None = None
         self.confirm_mgr: ConfirmationManager | None = None
+        self.coding_manager: CodingJobManager | None = None
         self._lock = threading.Lock()
         self._active_id: str | None = None
         self._stop_event: threading.Event | None = None
@@ -677,6 +678,12 @@ class _CLIRuntimeCoordinator:
                 pipeline.interrupt(VoiceState.IDLE)
             except Exception:
                 pass
+        if self.coding_manager is not None:
+            self._track_bg(asyncio.create_task(self._cancel_coding_jobs(self.coding_manager)))
+
+    @staticmethod
+    async def _cancel_coding_jobs(manager: CodingJobManager) -> None:
+        await manager.cancel_all()
 
 
 async def _run_cli(args: argparse.Namespace) -> int:
@@ -701,6 +708,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
     guard = SafetyGuard(settings)
     rex_client = RexClient(settings, guard)
     coding_manager = CodingJobManager(settings, memory, guard, rex_client)
+    coordinator.coding_manager = coding_manager
     registry, confirm_mgr = build_tool_registry(
         settings,
         memory,

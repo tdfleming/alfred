@@ -203,8 +203,10 @@ class _ServerRuntime:
         agent: Agent,
         confirm_mgr: ConfirmationManager,
         voice_pipeline: Any | None = None,
+        coding_manager: CodingJobManager | None = None,
     ) -> None:
         self.event_bus = event_bus
+        self.coding_manager = coding_manager
         self.agent = agent
         self.confirm_mgr = confirm_mgr
         self.voice_pipeline = voice_pipeline
@@ -566,6 +568,12 @@ class _ServerRuntime:
 
         if emit_event:
             await self.event_bus.broadcast("state_changed", {"state": "stopped"})
+
+        if self.coding_manager is not None:
+            try:
+                await self.coding_manager.cancel_all()
+            except Exception:
+                logger.exception("Failed to cancel coding jobs during emergency stop")
         return cancelled_confirms
 
 
@@ -673,6 +681,7 @@ def create_app(
         agent=resolved_agent,  # type: ignore[arg-type]
         confirm_mgr=resolved_confirm,
         voice_pipeline=voice_pipeline,
+        coding_manager=resolved_coding,
     )
 
     if resolved_confirm.on_request is None:

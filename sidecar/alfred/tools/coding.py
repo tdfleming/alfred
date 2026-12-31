@@ -10,6 +10,7 @@ import os
 import shutil
 import signal
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -23,6 +24,9 @@ from alfred.tools.safety import SafetyGuard, SafetyTier
 logger = logging.getLogger(__name__)
 
 _SUBPROCESS_STREAM_LIMIT = 8 * 1024 * 1024
+# Together these must stay under the desktop shell's 2s /api/stop timeout.
+_EMERGENCY_GRACE_SECONDS = 0.5
+_EMERGENCY_SETTLE_SECONDS = 0.75
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "timed_out"})
 _ACTIVE_PROJECT_KEY = "active_project"
 _VALID_AGENTS = frozenset({"agy", "claude"})
@@ -283,6 +287,18 @@ async def _terminate_process_group(proc: asyncio.subprocess.Process) -> None:
         pass
 
 
+async def _kill_process_group_fast(proc: asyncio.subprocess.Process) -> None:
+    """SIGTERM a job's process group, then SIGKILL whatever is left after a short grace."""
+    # Jobs are spawned with start_new_session=True, so the group ID is the leader's PID.
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    with suppress(asyncio.TimeoutError):
+        await asyncio.wait_for(proc.wait(), timeout=_EMERGENCY_GRACE_SECONDS)
+    # Unconditional: children can outlive a leader that exited on SIGTERM.
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+
+
 class CodingJobManager:
     """Runs, tracks, cancels, and hands off agy/claude coding jobs."""
 
@@ -530,6 +546,22 @@ class CodingJobManager:
         if updated is not None:
             await self._emit_update(updated, announce=False)
         return updated
+
+    async def cancel_all(self) -> int:
+        """Emergency-stop every running job quickly and without voice announcements."""
+        running = {jid: task for jid, task in self._tasks.items() if not task.done()}
+        if not running:
+            return 0
+        for job_id in running:
+            self._cancelled_ids.add(job_id)
+            self._background_ids.discard(job_id)
+        procs = [self._procs[jid] for jid in running if jid in self._procs]
+        await asyncio.gather(
+            *(_kill_process_group_fast(proc) for proc in procs), return_exceptions=True
+        )
+        # Let _run_job persist the cancelled status; it finishes in the background if slower.
+        await asyncio.wait(running.values(), timeout=_EMERGENCY_SETTLE_SECONDS)
+        return len(running)
 
     async def open_in_rex(
         self,

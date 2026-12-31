@@ -126,7 +126,11 @@ class FilesToolProvider:
             ),
             Tool(
                 name="read_file",
-                description="Read a UTF-8 text file subject to the SafetyGuard path denylist.",
+                description=(
+                    "Read a UTF-8 text file subject to the SafetyGuard path denylist. Detected "
+                    "secrets are replaced with [REDACTED]; if 'redacted' is true, do not write "
+                    "the returned content back over the original file."
+                ),
                 parameters={
                     "type": "object",
                     "properties": {
@@ -276,10 +280,13 @@ class FilesToolProvider:
         truncated = len(data) > MAX_READ_BYTES
         if truncated:
             data = data[:MAX_READ_BYTES]
+        text = data.decode("utf-8", errors="replace")
+        content = self.safety_guard.redact_text(text)
         return {
             "path": str(target),
-            "content": data.decode("utf-8", errors="replace"),
+            "content": content,
             "truncated": truncated,
+            "redacted": content != text,
         }
 
     def _write_file(self, args: dict[str, Any]) -> dict[str, Any]:

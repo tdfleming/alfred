@@ -97,6 +97,18 @@ def _tail_lines(text: str, limit: int) -> str:
     return "\n".join(lines[-limit:])
 
 
+def _open_tab_summary(args: dict[str, Any]) -> str:
+    """Describe a rex_open_tab call, spelling out any command so it can be approved knowingly."""
+    label = args.get("label") or "Alfred"
+    command = args.get("command")
+    if not command:
+        return f"Open Rex tab '{label}'"
+    rendered = (
+        shlex.join(str(part) for part in command) if isinstance(command, list) else str(command)
+    )
+    return f"Run in Rex tab '{label}': {rendered[:120]}"
+
+
 class RexClient:
     """Async subprocess client wrapping the Rex CLI helper binary."""
 
@@ -397,7 +409,7 @@ class RexToolProvider:
                 name="rex_open_tab",
                 description=(
                     "Create a new Rex session, tab (window), or split pane, optionally running a "
-                    "command in a working directory."
+                    "command in a working directory. Running a command requires user confirmation."
                 ),
                 parameters={
                     "type": "object",
@@ -437,7 +449,10 @@ class RexToolProvider:
                 safety_tier=SafetyTier.SAFE,
                 handler=self._open_tab,
                 pre_check=self._pre_check_open_tab,
-                summary_builder=lambda args: f"Open Rex tab '{args.get('label', 'Alfred')}'",
+                # A command is arbitrary code execution, so gate it like run_shell.
+                confirm_when=lambda args: bool(args.get("command")),
+                destructive=True,
+                summary_builder=_open_tab_summary,
             ),
             Tool(
                 name="rex_send_input",
