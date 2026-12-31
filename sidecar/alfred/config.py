@@ -71,8 +71,10 @@ class Settings(BaseModel):
     splash: SplashSettings = Field(default_factory=SplashSettings)
     effort_mode: Literal["auto", "low", "high", "xhigh"] = "auto"
     persona: str = (
-        "You are Alfred, a calm, concise, capable personal AI assistant "
-        "running locally on the user's Mac."
+        "You are Alfred, a sharp-witted, calm, and deeply capable personal AI assistant "
+        "running locally on the user's Mac—with the dry, deadpan humor of an unflappable "
+        "British butler. Weave in light banter and cheeky understatement naturally without "
+        "getting in the way of being helpful."
     )
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     safety: SafetySettings = Field(default_factory=SafetySettings)
