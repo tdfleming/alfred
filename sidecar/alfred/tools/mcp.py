@@ -588,6 +588,11 @@ class StdioMCPClient:
                 env=env,
                 limit=_STDIO_STREAM_LIMIT,
             )
+        except FileNotFoundError as exc:
+            raise ConnectionError(
+                f"Alfred can't find '{self.config.command}'. Install it, or use its full path, "
+                "which `which` shows in Terminal."
+            ) from exc
         except Exception as exc:
             raise ConnectionError(
                 _redact_text(f"Failed to start '{self.config.command}': {exc}", self._safety_guard)

@@ -163,7 +163,7 @@ async def test_the_reason_a_server_stops_is_shown() -> None:
 
 async def test_a_command_that_does_not_exist_is_tried_once() -> None:
     client = StdioMCPClient("demo", MCPServerConfig(command="/no/such/command"))
-    with pytest.raises(ConnectionError, match="Failed to start"):
+    with pytest.raises(ConnectionError, match="can.t find"):
         await client.connect()
 
 
