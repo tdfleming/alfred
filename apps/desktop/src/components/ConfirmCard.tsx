@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { computeRemainingSeconds, formatArgsPreview, type ResolveConfirm } from "../lib/confirm";
 import type { ConfirmOption, ConfirmRequest } from "../lib/types";
+import { MessageCard } from "./MessageCard";
 
 export interface ConfirmCardProps {
   request: ConfirmRequest;
@@ -18,6 +19,14 @@ const OPTION_BUTTONS: Record<string, string> = {
 
 /** Inline confirmation card displayed inside the HUD chat panel for CONFIRM-tier tools. */
 export function ConfirmCard({ request, onResolve }: ConfirmCardProps) {
+  return request.message ? (
+    <MessageCard request={request} message={request.message} onResolve={onResolve} />
+  ) : (
+    <ActionCard request={request} onResolve={onResolve} />
+  );
+}
+
+function ActionCard({ request, onResolve }: ConfirmCardProps) {
   const [remainingSeconds, setRemainingSeconds] = useState<number>(() =>
     computeRemainingSeconds(request.expires_at),
   );

@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from alfred.brain.memory import ActionLogEntry, MemoryStore
 from alfred.config import Settings
+from alfred.tools.outgoing import REVIEW_SECONDS, InvalidEdit, OutgoingMessage
 from alfred.tools.deletes import outside_user_folders, parse_rm
 
 logger = logging.getLogger(__name__)
@@ -260,6 +261,18 @@ class ConfirmRequest(BaseModel):
     note: str = ""
     # The details must be read in full, so a small popover should not offer approval.
     needs_review: bool = False
+    # What a tool is about to send, shown in full instead of `args_redacted`.
+    message: OutgoingMessage | None = None
+
+
+def confirmation_speech(req: ConfirmRequest) -> str:
+    """Return what Alfred says aloud when something needs approval."""
+    if req.needs_review:
+        return f"{req.summary}. Please check it on the screen first. You can say no to cancel."
+    note = f"{req.note} " if req.note else ""
+    if req.destructive:
+        return f"Confirm destructive action: {req.summary}. {note}Say yes confirm or no cancel."
+    return f"Confirm {req.summary}. {note}Say allow or deny."
 
 
 class SafetyGuard:
@@ -460,6 +473,8 @@ class ConfirmDecision(NamedTuple):
     source: str
     # Which of the request's options was chosen; None allows only this one call.
     option_id: str | None = None
+    # The arguments to use instead, if the user changed them.
+    args: dict[str, Any] | None = None
 
 
 class UnknownConfirmOption(ValueError):
@@ -471,6 +486,8 @@ class _PendingEntry:
     future: asyncio.Future[ConfirmDecision]
     request: ConfirmRequest
     decision: ConfirmDecision | None = None
+    # Turns the user's changes into arguments, raising InvalidEdit if they can't be used.
+    edit: Callable[[dict[str, str]], dict[str, Any]] | None = None
 
 
 class ConfirmationManager:
@@ -625,10 +642,15 @@ class ConfirmationManager:
         options: tuple[ConfirmOption, ...] = (),
         note: str = "",
         needs_review: bool = False,
+        message: OutgoingMessage | None = None,
+        edit: Callable[[dict[str, str]], dict[str, Any]] | None = None,
     ) -> ConfirmDecision:
         """Register a pending confirmation, notify listeners, and wait for decision/timeout."""
         loop = asyncio.get_running_loop()
         req_id = request_id or uuid.uuid4().hex
+        timeout = self.timeout_seconds
+        if message is not None:
+            timeout = max(timeout, REVIEW_SECONDS)
         future: asyncio.Future[ConfirmDecision] = loop.create_future()
         req = ConfirmRequest(
             request_id=req_id,
@@ -636,12 +658,13 @@ class ConfirmationManager:
             summary=summary,
             args_redacted=dict(args_redacted or {}),
             destructive=bool(destructive),
-            expires_at=time.time() + self.timeout_seconds,
+            expires_at=time.time() + timeout,
             options=options,
             note=note,
-            needs_review=needs_review,
+            needs_review=needs_review or message is not None,
+            message=message,
         )
-        entry = _PendingEntry(future=future, request=req)
+        entry = _PendingEntry(future=future, request=req, edit=edit)
 
         with self._lock:
             if req_id in self._pending:
@@ -673,7 +696,7 @@ class ConfirmationManager:
             # Shield entry.future so wait_for timeout/cancellation never completes it
             # out from under self._lock; only the single winning claim resolves state.
             return await asyncio.wait_for(
-                asyncio.shield(entry.future), timeout=self.timeout_seconds
+                asyncio.shield(entry.future), timeout=timeout
             )
         except asyncio.TimeoutError:
             won, final_decision = self._claim_or_read(entry, False, "timeout")
@@ -696,10 +719,12 @@ class ConfirmationManager:
         approved: bool,
         source: str = "ui_click",
         option_id: str | None = None,
+        edits: dict[str, str] | None = None,
     ) -> bool:
         """Atomically resolve a pending confirmation; return True only for the first writer.
 
-        Raises UnknownConfirmOption, leaving the request pending, if option_id was not offered.
+        Raises UnknownConfirmOption or InvalidEdit, leaving the request pending, if option_id was
+        not offered or the edits can't be used. Voice can't approve what has to be read.
         """
         with self._lock:
             entry = self._pending.get(request_id)
@@ -708,7 +733,14 @@ class ConfirmationManager:
             offered = {option.id for option in entry.request.options}
             if option_id is not None and (not approved or option_id not in offered):
                 raise UnknownConfirmOption(f"Option not offered for this request: {option_id}")
-            decision = ConfirmDecision(bool(approved), source, option_id)
+            if approved and source == "voice" and entry.request.needs_review:
+                return False
+            args = None
+            if approved and edits:
+                if entry.edit is None:
+                    raise InvalidEdit("This request can't be changed.")
+                args = entry.edit(edits)
+            decision = ConfirmDecision(bool(approved), source, option_id, args)
             entry.decision = decision
             self._pending.pop(request_id, None)
 

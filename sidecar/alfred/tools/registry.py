@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -23,9 +24,22 @@ from alfred.tools.approvals import (
     ApprovalVerdict,
 )
 from alfred.tools.arguments import check_arguments
+from alfred.tools.outgoing import (
+    InvalidEdit,
+    OutgoingMessage,
+    addresses,
+    apply_edits,
+    describe_message,
+    reports_error,
+    with_changes,
+)
 from alfred.tools.safety import AuditLogger, ConfirmationManager, SafetyGuard, SafetyTier
 
 logger = logging.getLogger(__name__)
+
+# Addresses that messages were sent to, newest last.
+_RECIPIENTS_KEY = "message_recipients"
+_MAX_RECIPIENTS = 2_000
 
 
 @dataclass(frozen=True)
@@ -79,6 +93,8 @@ class Tool:
     sends_out: Callable[[dict[str, Any], str], bool] | None = None
     # Given the same, whether this call must ask in a chat that has read outside content.
     asks_after_outside: Callable[[dict[str, Any], str], bool] | None = None
+    # Whether this sends something to other people, which must be shown in full first.
+    sends_message: bool = False
 
     def to_openai_schema(self) -> dict[str, Any]:
         """Serialize this tool into OpenAI function-calling schema format."""
@@ -260,6 +276,48 @@ class ToolRegistry:
             # The user approved this call, so it still runs. The next one asks again.
             logger.exception("Could not save the approval for %s", tool.name)
 
+    def _known_recipients(self) -> list[str]:
+        try:
+            saved = json.loads(self.audit_logger.memory.get_kv(_RECIPIENTS_KEY) or "[]")
+        except ValueError:
+            saved = []
+        return [item for item in saved if isinstance(item, str)] if isinstance(saved, list) else []
+
+    def _remember_recipients(self, args: dict[str, Any]) -> None:
+        """Note who was sent something, so that a new address stands out next time."""
+        try:
+            known = self._known_recipients()
+            if new := [address for address in addresses(args) if address not in known]:
+                kept = [*known, *new][-_MAX_RECIPIENTS:]
+                self.audit_logger.memory.set_kv(_RECIPIENTS_KEY, json.dumps(kept))
+        except Exception:
+            # It has been sent, so this must not look like a failure.
+            logger.exception("Could not remember who was written to")
+
+    def _describe_message(self, tool: Tool, args: dict[str, Any]) -> OutgoingMessage | None:
+        if not tool.sends_message:
+            return None
+        return describe_message(
+            args,
+            known=set(self._known_recipients()),
+            has_secret=lambda text: self.safety_guard.redact_text(text) != text,
+        )
+
+    def _edited_args(
+        self, tool: Tool, args: dict[str, Any], message: OutgoingMessage, edits: dict[str, str]
+    ) -> dict[str, Any]:
+        """Apply the user's changes, with the same checks the call passed before."""
+        changed, problems = check_arguments(
+            tool.parameters,
+            apply_edits(args, message, edits),
+            allow_unknown=tool.allow_unknown_args,
+        )
+        if not problems and tool.pre_check is not None and (reason := tool.pre_check(changed)):
+            problems = [str(reason)]
+        if problems:
+            raise InvalidEdit("; ".join(problems))
+        return changed
+
     @staticmethod
     def _elapsed_ms(start: float) -> int:
         return int((time.monotonic() - start) * 1000)
@@ -362,18 +420,29 @@ class ToolRegistry:
                 {"error": "The user's saved rules do not allow this action.", "status": "denied"}
             )
 
+        edited_from: dict[str, Any] | None = None
         if verdict.action == "ask":
             redacted_args = self.safety_guard.redact_args(call_args)
             redacted_summary = self.safety_guard.redact_text(summary)
-            approved, source, option_id = await self.confirm_mgr.request_decision(
+            message = self._describe_message(tool, call_args)
+            approved, source, option_id, edited = await self.confirm_mgr.request_decision(
                 tool_name=tool.name,
-                summary=redacted_summary,
+                summary=message.headline if message is not None else redacted_summary,
                 args_redacted=redacted_args if isinstance(redacted_args, dict) else {},
                 destructive=tool.destructive,
                 options=verdict.options,
                 note=verdict.note or tool.approval_note,
                 needs_review=verdict.needs_review,
+                message=message,
+                edit=(
+                    partial(self._edited_args, tool, call_args, message)
+                    if message is not None
+                    else None
+                ),
             )
+            original_args = call_args
+            if edited is not None:
+                call_args = edited
             if approved and self._scope_changed(tool, call_args, scope):
                 approved, source = False, "target_changed"
             if not approved:
@@ -392,6 +461,9 @@ class ToolRegistry:
             if option_id is not None:
                 self._remember_choice(tool, option_id, verdict.scope, session_id)
                 decision += f":{option_id}"
+            if call_args != original_args:
+                decision += ":edited"
+                edited_from = original_args
 
         try:
             if session_id is not None and tool.data_labels:
@@ -408,6 +480,10 @@ class ToolRegistry:
                 serialized = raw_result
             else:
                 serialized = json.dumps(raw_result, ensure_ascii=False, default=str)
+            if tool.sends_message and not reports_error(serialized):
+                self._remember_recipients(call_args)
+            if edited_from is not None:
+                serialized = with_changes(serialized, edited_from, call_args)
         except asyncio.CancelledError:
             self.audit_logger.record(
                 tool_name=tool.name,

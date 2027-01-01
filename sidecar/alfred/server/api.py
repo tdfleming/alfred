@@ -29,6 +29,7 @@ from alfred.server.settings_routes import SettingsService, register_settings_rou
 from alfred.server.skill_routes import register_skill_routes
 from alfred.server.voice_routes import VOICE_ENABLED_KEY, register_voice_routes
 from alfred.server.ws import EventBus
+from alfred.tools.outgoing import InvalidEdit
 from alfred.tools.coding import CodingJobManager
 from alfred.tools.memory_tools import MAX_MEMORY_CHARS
 from alfred.tools.skills import SkillStore
@@ -57,6 +58,8 @@ class ConfirmBody(BaseModel):
     request_id: str = Field(..., min_length=1)
     approved: bool
     option_id: str | None = None
+    # Changes to a message, by field.
+    edits: dict[str, Annotated[str, Field(max_length=1_000_000)]] | None = None
 
 
 class EffortBody(BaseModel):
@@ -446,9 +449,9 @@ def create_app(
     async def post_confirm(body: ConfirmBody) -> dict[str, Any]:
         try:
             resolved = resolved_confirm.resolve(
-                body.request_id, body.approved, "ui_click", body.option_id
+                body.request_id, body.approved, "ui_click", body.option_id, body.edits
             )
-        except UnknownConfirmOption as exc:
+        except (UnknownConfirmOption, InvalidEdit) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {
             "request_id": body.request_id,

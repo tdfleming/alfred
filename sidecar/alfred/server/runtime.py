@@ -13,7 +13,7 @@ from alfred.brain.client import ToolCallRequest
 from alfred.config import Settings
 from alfred.server.ws import EventBus
 from alfred.tools.coding import CodingJobManager
-from alfred.tools.safety import ConfirmRequest, ConfirmationManager
+from alfred.tools.safety import ConfirmRequest, ConfirmationManager, confirmation_speech
 from alfred.voice.pipeline import VoicePipeline, VoiceState
 
 logger = logging.getLogger(__name__)
@@ -164,7 +164,9 @@ class ServerRuntime:
         if queue is not None and loop is not None:
             _signal_queue_end(queue, loop)
 
-    async def _enter_voice_confirm(self, request_id: str, speech: str, destructive: bool) -> None:
+    async def _enter_voice_confirm(
+        self, request_id: str, speech: str, destructive: bool, needs_review: bool = False
+    ) -> None:
         current = asyncio.current_task()
         try:
             with self._lock:
@@ -173,7 +175,10 @@ class ServerRuntime:
                 pipeline = self.voice_pipeline
             if pipeline is None or not pipeline.enabled:
                 return
-            await pipeline.enter_confirmation(request_id, speech, destructive=destructive)
+            review = {"can_approve": False} if needs_review else {}
+            await pipeline.enter_confirmation(
+                request_id, speech, destructive=destructive, **review
+            )
         except asyncio.CancelledError:
             return
         except Exception:
@@ -210,16 +215,13 @@ class ServerRuntime:
         if pipeline is None or not pipeline.enabled:
             return
 
-        note = f"{req.note} " if req.note else ""
-        speech = (
-            f"Confirm destructive action: {req.summary}. {note}Say yes confirm or no cancel."
-            if req.destructive
-            else f"Confirm {req.summary}. {note}Say allow or deny."
-        )
+        speech = confirmation_speech(req)
 
         def _spawn() -> None:
             task = asyncio.create_task(
-                self._enter_voice_confirm(req.request_id, speech, req.destructive)
+                self._enter_voice_confirm(
+                    req.request_id, speech, req.destructive, req.needs_review
+                )
             )
             should_cancel = False
             with self._lock:

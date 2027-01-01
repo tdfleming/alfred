@@ -1,0 +1,80 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ConfirmRequest } from "../lib/types";
+import { ConfirmCard } from "./ConfirmCard";
+import { OrbConfirmPopover } from "./OrbConfirmPopover";
+
+const BODY = "Hi Dana,\n\n  Thursday works.\n\nSam";
+const request: ConfirmRequest = {
+  request_id: "r1",
+  tool_name: "mcp_mail_send_email",
+  summary: "Send to dana@example.com: Thursday",
+  args_redacted: {},
+  destructive: false,
+  expires_at: Date.now() / 1000 + 600,
+  needs_review: true,
+  message: {
+    headline: "Send to dana@example.com: Thursday",
+    warnings: ["First time sending to dana@example.com through Alfred."],
+    fields: [
+      { key: "to", label: "To", kind: "recipients", value: "dana@example.com", editable: true },
+      { key: "subject", label: "Subject", kind: "line", value: "Thursday", editable: true },
+      { key: "body", label: "Message", kind: "text", value: BODY, editable: true },
+      { key: "track_opens", label: "track_opens", kind: "other", value: "true", editable: false },
+    ],
+  },
+};
+const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+afterEach(cleanup);
+
+describe("MessageCard", () => {
+  it("shows everything that will be sent, and sends it unchanged", () => {
+    const onResolve = vi.fn();
+    render(<ConfirmCard request={request} onResolve={onResolve} />);
+    expect(screen.getByLabelText("To")).toHaveValue("dana@example.com");
+    expect(screen.getByLabelText("Subject")).toHaveValue("Thursday");
+    expect(screen.getByLabelText("Message")).toHaveValue(BODY);
+    expect(screen.getByText("track_opens")).toBeInTheDocument();
+    expect(screen.getByText(/first time sending/i)).toBeInTheDocument();
+    expect(screen.getByText(/10 minutes/)).toBeInTheDocument();
+    click("Send");
+    expect(onResolve.mock.calls).toEqual([["r1", true]]);
+  });
+
+  it("sends only the fields that were changed", () => {
+    const onResolve = vi.fn();
+    render(<ConfirmCard request={request} onResolve={onResolve} />);
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Friday instead." } });
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Friday" } });
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Thursday" } });
+    click("Send with changes");
+    expect(onResolve.mock.calls).toEqual([["r1", true, undefined, { body: "Friday instead." }]]);
+  });
+
+  it("keeps the changes if they are refused", async () => {
+    render(<ConfirmCard request={request} onResolve={vi.fn().mockResolvedValue(undefined)} />);
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "" } });
+    click("Send with changes");
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send with changes" })).toBeEnabled(),
+    );
+    expect(screen.getByLabelText("To")).toHaveValue("");
+  });
+
+  it("does not send when refused", () => {
+    const onResolve = vi.fn();
+    render(<ConfirmCard request={request} onResolve={onResolve} />);
+    click("Don't send");
+    expect(onResolve.mock.calls).toEqual([["r1", false]]);
+  });
+
+  it("can't be approved from the Orb", () => {
+    const onMore = vi.fn();
+    render(<OrbConfirmPopover request={request} onResolve={vi.fn()} onMore={onMore} />);
+    expect(screen.queryByRole("button", { name: /allow|send/i })).not.toBeInTheDocument();
+    click("Review…");
+    expect(onMore).toHaveBeenCalled();
+  });
+});
