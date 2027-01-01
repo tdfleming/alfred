@@ -189,7 +189,7 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 3. ✅ **Search** across chats, notes and memories (FTS5), plus chat renaming and pinning.
 4. ✅ **Memory:** sources, editing, private memories, and approval before outside content changes one. Once there are too many to load, pinned and newest ones are, and the rest are searched.
 5. ✅ **Folder search and PDF reading** with citations, for folders the user chooses. Spotlight finds the files, so there is no second index.
-6. **MCP protocol update** to 2026-07-28, falling back for older servers.
+6. ✅ **MCP protocol update** to 2026-07-28. The older handshake is tried first, because asking anything else first breaks some older servers.
 
 **Exit Criteria:** A new workflow can be added with one `SKILL.md`; research answers cite pages Alfred read; servers using the old and new MCP protocols both connect.
 
