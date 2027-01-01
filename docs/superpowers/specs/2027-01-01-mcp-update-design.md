@@ -1,6 +1,6 @@
 # Phase B, step 8: MCP Protocol Update
 
-**Status:** proposed.
+**Status:** built in 0.17.0.
 
 ## Goal
 
@@ -32,7 +32,7 @@ So the suggested order would break some older servers, or need a long wait and a
 
 **Use the old handshake first instead.** All ten accept it straight away.
 
-1. Send the old handshake, asking for its last version, 2025-11-25. Servers reply with the version they will use, and Alfred accepts any of the four old ones.
+1. Send the old handshake, asking for its last version, 2025-11-25. Servers reply with the version they will use. Alfred doesn't reject an unexpected one, because it works today.
 2. If the server answers with an error, send `server/discover`. If it speaks 2026-07-28, use the new protocol.
 3. If the server stops instead of answering, start it once more and go straight to `server/discover`.
 4. If that fails too, show the first error, as now.

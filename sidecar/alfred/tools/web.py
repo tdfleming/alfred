@@ -374,7 +374,8 @@ async def read_page(url: str, find: str = "", *, run_scripts: bool = False) -> d
                 note = (
                     "Only scraps such as menus were found, so the page's real content is probably "
                     "missing. Unless the answer is plainly here, tell the user that the page could "
-                    "not be read properly without a browser. Do not fill the gaps from memory."
+                    "not be read properly without a browser. Do not fill the gaps from memory, or open "
+                    "the page in their browser unless they say so."
                 )
             blocks = re.split(r"\n\s*\n", text)
     if not any(block.strip() for block in blocks):

@@ -3,6 +3,11 @@
 Automated tests cover the logic behind these, but nobody has tried them in the installed app yet.
 Tick each one off, or note what went wrong. Update Alfred first, in **Settings → About**.
 
+## MCP update (0.17.0)
+
+- [ ] Open the MCP window. Every server is connected, with as many tools as before.
+- [ ] Ask for something that uses each server, such as listing recent emails.
+
 ## Pages that need a browser (0.16.0)
 
 - [ ] Ask what people are posting about on a Reddit page. Alfred answers, and nothing opens on screen,

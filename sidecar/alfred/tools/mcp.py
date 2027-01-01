@@ -24,7 +24,18 @@ logger = logging.getLogger(__name__)
 
 MCPSafetyMode = Literal["smart", "confirm", "safe"]
 
-_PROTOCOL_VERSION = "2024-11-05"
+# The last version with an opening handshake. Older servers answer with the version they use.
+_HANDSHAKE_VERSION = "2025-11-25"
+# The version without one, where every request says what the client speaks.
+_MODERN_VERSION = "2026-07-28"
+_CLIENT_INFO = {"name": "alfred", "version": "0.1.0"}
+_MODERN_META = {
+    "io.modelcontextprotocol/protocolVersion": _MODERN_VERSION,
+    "io.modelcontextprotocol/clientInfo": _CLIENT_INFO,
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
+_METHOD_NOT_FOUND = -32601
+_UNSUPPORTED_VERSION = -32022
 _STDIO_STREAM_LIMIT = 8 * 1024 * 1024  # 8 MiB for large email/document payloads
 _SERVER_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
 _TOOL_SAFE_CHARS_RE = re.compile(r"[^a-zA-Z0-9_-]+")
@@ -356,6 +367,15 @@ def _build_args_preview(args: dict[str, Any], safety_guard: SafetyGuard | None) 
     return ", ".join(pieces)
 
 
+class MCPError(RuntimeError):
+    """An error a server answered with."""
+
+    def __init__(self, message: str, code: int | None = None, data: Any = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.data = data
+
+
 class StdioMCPClient:
     """Async newline-delimited JSON-RPC 2.0 client over a local stdio subprocess."""
 
@@ -374,6 +394,9 @@ class StdioMCPClient:
         self._proc: asyncio.subprocess.Process | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._stderr_lines: deque[str] = deque(maxlen=20)
+        self._reader_task: asyncio.Task[None] | None = None
+        self._waiting: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        self._modern = False
         self._next_id = 0
         self._io_lock: asyncio.Lock | None = None
         self._io_lock_loop: asyncio.AbstractEventLoop | None = None
@@ -388,7 +411,12 @@ class StdioMCPClient:
 
     @property
     def is_running(self) -> bool:
-        return self._proc is not None and self._proc.returncode is None
+        return (
+            self._proc is not None
+            and self._proc.returncode is None
+            and self._reader_task is not None
+            and not self._reader_task.done()
+        )
 
     @property
     def tools(self) -> list[dict[str, Any]]:
@@ -421,44 +449,61 @@ class StdioMCPClient:
         proc.stdin.write(encoded)
         await proc.stdin.drain()
 
-    async def _read_response(self, expected_id: int) -> dict[str, Any]:
-        proc = self._proc
-        if proc is None or proc.stdout is None:
-            raise ConnectionError(f"MCP server '{self.name}' stdout is unavailable.")
+    async def _read_messages(self, proc: asyncio.subprocess.Process) -> None:
+        """Hand each answer to the request waiting for it, until the server stops."""
+        assert proc.stdout is not None
+        problem = "closed stdout"
+        try:
+            while raw := await proc.stdout.readline():
+                try:
+                    msg = json.loads(raw.decode("utf-8", errors="replace"))
+                except json.JSONDecodeError:
+                    if raw.strip():
+                        logger.debug("Ignoring non-JSON output from MCP server '%s'", self.name)
+                    continue
+                if isinstance(msg, dict):
+                    await self._handle_message(msg)
+        except ValueError:
+            problem = "sent a message that is too large"
+        except OSError:
+            pass
+        # Its last words are usually the reason.
+        with suppress(TimeoutError):
+            await asyncio.wait_for(proc.wait(), timeout=0.5)
+        if self._stderr_task is not None:
+            await asyncio.wait({self._stderr_task}, timeout=0.2)
+        detail = f" (exit={proc.returncode})" if proc.returncode is not None else ""
+        if tail := self._stderr_tail():
+            detail += f": {tail}"
+        for waiting in self._waiting.values():
+            if not waiting.done():
+                waiting.set_exception(
+                    ConnectionError(f"MCP server '{self.name}' {problem}{detail}")
+                )
 
-        while True:
-            raw = await proc.stdout.readline()
-            if not raw:
-                tail = self._stderr_tail()
-                code = proc.returncode
-                detail = f" (exit={code})" if code is not None else ""
-                if tail:
-                    detail += f": {tail}"
-                raise ConnectionError(f"MCP server '{self.name}' closed stdout{detail}")
-
-            line = raw.decode("utf-8", errors="replace").strip()
-            if not line:
-                continue
-            try:
-                msg = json.loads(line)
-            except json.JSONDecodeError:
-                logger.debug("Ignoring non-JSON stdout line from MCP server '%s'", self.name)
-                continue
-
-            if not isinstance(msg, dict):
-                continue
-            if msg.get("id") != expected_id:
-                # Notification or unrelated frame.
-                continue
-            if "error" in msg and msg["error"] is not None:
-                err = msg["error"]
-                if isinstance(err, dict):
-                    err_text = str(err.get("message") or err)
+    async def _handle_message(self, msg: dict[str, Any]) -> None:
+        if "method" in msg:
+            # The server's own request or notification. It numbers these itself, so the number
+            # can match one of ours.
+            if msg.get("id") is not None:
+                reply: dict[str, Any] = {"jsonrpc": "2.0", "id": msg["id"]}
+                if msg["method"] == "ping":
+                    reply["result"] = {}
                 else:
-                    err_text = str(err)
-                raise RuntimeError(_redact_text(err_text, self._safety_guard))
+                    reply["error"] = {"code": _METHOD_NOT_FOUND, "message": "Not supported"}
+                await self._send_json(reply)
+            return
+        msg_id = msg.get("id")
+        waiting = self._waiting.get(msg_id) if isinstance(msg_id, int) else None
+        if waiting is None or waiting.done():
+            return
+        if (error := msg.get("error")) is not None:
+            details = error if isinstance(error, dict) else {"message": error}
+            text = _redact_text(str(details.get("message") or error), self._safety_guard)
+            waiting.set_exception(MCPError(text, details.get("code"), details.get("data")))
+        else:
             result = msg.get("result")
-            return result if isinstance(result, dict) else {"value": result}
+            waiting.set_result(result if isinstance(result, dict) else {"value": result})
 
     async def _request(
         self,
@@ -475,13 +520,19 @@ class StdioMCPClient:
                 "id": req_id,
                 "method": method,
             }
+            if self._modern:
+                params = {**(params or {}), "_meta": _MODERN_META}
             if params is not None:
                 payload["params"] = params
-            await self._send_json(payload)
-            return await asyncio.wait_for(
-                self._read_response(req_id),
-                timeout=timeout if timeout is not None else self._request_timeout,
-            )
+            waiting: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+            self._waiting[req_id] = waiting
+            try:
+                await self._send_json(payload)
+                return await asyncio.wait_for(
+                    waiting, timeout=timeout if timeout is not None else self._request_timeout
+                )
+            finally:
+                del self._waiting[req_id]
 
     async def _notify(self, method: str, params: dict[str, Any] | None = None) -> None:
         async with self._get_io_lock():
@@ -491,7 +542,33 @@ class StdioMCPClient:
             await self._send_json(payload)
 
     async def connect(self) -> list[dict[str, Any]]:
-        """Spawn the stdio subprocess, perform MCP initialize, and fetch all tools."""
+        """Start the server, agree how to talk to it, and fetch all tools.
+
+        The old handshake comes first, because some older servers stop working if they are asked
+        anything else before it. Servers that speak both versions accept it too.
+        """
+        try:
+            await self._start()
+            try:
+                await self._shake_hands()
+            except (MCPError, ConnectionError) as refused:
+                try:
+                    if not self.is_running:
+                        await self._start()
+                    await self._discover()
+                except Exception as exc:
+                    logger.debug("MCP server '%s' is not a newer one: %s", self.name, exc)
+                    raise refused from None
+            self._tools = await self._list_all_tools()
+            return self._tools
+        except TimeoutError as exc:
+            await self.aclose()
+            raise ConnectionError(f"MCP server '{self.name}' did not answer in time.") from exc
+        except BaseException:
+            await self.aclose()
+            raise
+
+    async def _start(self) -> None:
         await self.aclose()
         self._stderr_lines.clear()
 
@@ -516,23 +593,32 @@ class StdioMCPClient:
         self._proc = proc
         if proc.stderr is not None:
             self._stderr_task = asyncio.create_task(self._drain_stderr(proc.stderr))
+        self._reader_task = asyncio.create_task(self._read_messages(proc))
 
+    async def _shake_hands(self) -> None:
+        """Open the connection as servers before 2026-07-28 expect."""
+        self._modern = False
+        await self._request(
+            "initialize",
+            {
+                "protocolVersion": _HANDSHAKE_VERSION,
+                "capabilities": {},
+                "clientInfo": _CLIENT_INFO,
+            },
+        )
+        await self._notify("notifications/initialized")
+
+    async def _discover(self) -> None:
+        """Check that a server speaks the version without a handshake."""
+        self._modern = True
         try:
-            await self._request(
-                "initialize",
-                {
-                    "protocolVersion": _PROTOCOL_VERSION,
-                    "capabilities": {},
-                    "clientInfo": {"name": "alfred", "version": "0.1.0"},
-                },
-            )
-            await self._notify("notifications/initialized")
-            tools = await self._list_all_tools()
-            self._tools = tools
-            return tools
-        except Exception:
-            await self.aclose()
-            raise
+            found = (await self._request("server/discover")).get("supportedVersions")
+        except MCPError as exc:
+            if exc.code != _UNSUPPORTED_VERSION or not isinstance(exc.data, dict):
+                raise
+            found = exc.data.get("supported")
+        if not isinstance(found, list) or _MODERN_VERSION not in found:
+            raise MCPError(f"The server only supports these protocol versions: {found}")
 
     async def _list_all_tools(self) -> list[dict[str, Any]]:
         tools: list[dict[str, Any]] = []
@@ -574,14 +660,23 @@ class StdioMCPClient:
                 f"Lost connection to MCP server '{self.name}' during '{tool_name}' ({exc}); "
                 "it may still have taken effect. Check before trying again."
             ) from exc
+        if res.get("resultType") == "input_required":
+            return json.dumps(
+                {
+                    "error": "The server needs more information, which Alfred can't give it. The "
+                    "request was not completed. Tell the user, and do not repeat it.",
+                    "is_error": True,
+                }
+            )
         return format_mcp_call_result(res)
 
     async def aclose(self) -> None:
         """Gracefully terminate the stdio subprocess and stderr reader."""
         proc = self._proc
-        stderr_task = self._stderr_task
+        helpers = [task for task in (self._stderr_task, self._reader_task) if task is not None]
         self._proc = None
         self._stderr_task = None
+        self._reader_task = None
 
         if proc is not None:
             if proc.stdin is not None:
@@ -601,10 +696,10 @@ class StdioMCPClient:
                 with suppress(Exception):
                     await asyncio.wait_for(proc.wait(), timeout=1.0)
 
-        if stderr_task is not None:
-            stderr_task.cancel()
+        for task in helpers:
+            task.cancel()
             with suppress(asyncio.CancelledError, Exception):
-                await stderr_task
+                await task
 
 
 class MCPManager:
