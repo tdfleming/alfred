@@ -90,6 +90,27 @@ def search_notes(paths: Iterable[Path], query: str, limit: int, *, words: int = 
     return [Match(id=row[0], title=row[1], date=row[2], snippet=row[3]) for row in rows]
 
 
+def rank_passages(passages: list[tuple[str, str]], text: str) -> list[int]:
+    """Return the positions of passages, given as (file name, text), from best match to worst.
+
+    Passages with every word come first, then those with any.
+    """
+    order: list[int] = []
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute(f"CREATE VIRTUAL TABLE p USING fts5(name, content, tokenize='{_TOKENIZER}')")
+        conn.executemany(
+            "INSERT INTO p(rowid, name, content) VALUES (?, ?, ?)",
+            ((number, name, content) for number, (name, content) in enumerate(passages)),
+        )
+        for any_word in (False, True):
+            if query := build_query(text, any_word=any_word):
+                rows = conn.execute(
+                    "SELECT rowid FROM p WHERE p MATCH ? ORDER BY bm25(p, 2.0, 1.0), rowid", (query,)
+                )
+                order += [row[0] for row in rows]
+    return list(dict.fromkeys(order))
+
+
 def iso_date(timestamp: float) -> str:
     """Format a file time like the dates in the database."""
     return datetime.fromtimestamp(timestamp, timezone.utc).isoformat().replace("+00:00", "Z")

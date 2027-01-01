@@ -16,6 +16,7 @@ import type {
   PermissionKind,
   PermissionsStatus,
   SearchResults,
+  SearchFolder,
   SkillInfo,
   SkillReview,
   SessionMessagesResponse,
@@ -39,14 +40,15 @@ export class SidecarRequestError extends Error {
   readonly fieldErrors: Record<string, string> | null;
 
   constructor(message: string, body: string) {
-    super(message);
-    this.name = "SidecarRequestError";
     let detail: unknown = null;
     try {
       detail = (JSON.parse(body) as { detail?: unknown }).detail;
     } catch {
       detail = null;
     }
+    // The sidecar's own explanation is written for people, so show it alone.
+    super(typeof detail === "string" && detail ? detail : message);
+    this.name = "SidecarRequestError";
     this.fieldErrors =
       detail !== null && typeof detail === "object" && !Array.isArray(detail)
         ? (detail as Record<string, string>)
@@ -365,6 +367,22 @@ export class AlfredClient {
 
   revealSkill(id: string): Promise<{ opened: boolean }> {
     return this.request("/api/skills/reveal", { method: "POST", body: JSON.stringify({ id }) });
+  }
+
+  getFolders(): Promise<{ folders: SearchFolder[] }> {
+    return this.request("/api/folders");
+  }
+
+  addFolder(): Promise<{ folders: SearchFolder[] }> {
+    return this.request("/api/folders/add", { method: "POST" });
+  }
+
+  removeFolder(path: string): Promise<{ folders: SearchFolder[] }> {
+    return this.request("/api/folders/remove", { method: "POST", body: JSON.stringify({ path }) });
+  }
+
+  openFile(path: string): Promise<{ opened: boolean }> {
+    return this.request("/api/files/open", { method: "POST", body: JSON.stringify({ path }) });
   }
 
   newSession(): Promise<{ session_id: null }> {

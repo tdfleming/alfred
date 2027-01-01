@@ -71,6 +71,22 @@ def _api_key(value: str) -> str:
     return cleaned
 
 
+def _search_folder(value: str) -> str:
+    """Accept a folder of documents, but nothing as broad as the disk or home folder."""
+    folder = Path(_not_blank(value)).expanduser()
+    if not folder.is_absolute():
+        raise ValueError("must be a full path")
+    folder = folder.resolve(strict=False)
+    home = Path.home().resolve()
+    if home.is_relative_to(folder):
+        raise ValueError("is too broad. Choose a folder inside your home folder")
+    if folder.is_relative_to(home):
+        parts = folder.relative_to(home).parts
+        if parts[0].casefold() == "library" or any(part.startswith(".") for part in parts):
+            raise ValueError("holds settings and app data, so it can't be searched")
+    return str(folder)
+
+
 def _regex(value: str) -> str:
     if not value.strip():
         raise ValueError("must not be blank")
@@ -141,6 +157,14 @@ SETTING_SPECS: dict[str, SettingSpec] = {
             Annotated[str, Field(max_length=500), AfterValidator(_api_key)],
             "next_use",
             secret=True,
+        ),
+        SettingSpec(
+            "files.search_folders",
+            Annotated[
+                list[Annotated[str, Field(max_length=1024), AfterValidator(_search_folder)]],
+                Field(max_length=20),
+            ],
+            "now",
         ),
         SettingSpec("voice.tts_voice", _Text, "now"),
         SettingSpec("voice.tts_speed", _number(0.75, 1.4), "now"),

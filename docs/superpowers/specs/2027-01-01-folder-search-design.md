@@ -1,6 +1,6 @@
 # Phase B, step 6: Folder Search
 
-**Status:** proposed.
+**Status:** built in 0.15.0.
 
 ## Goal
 

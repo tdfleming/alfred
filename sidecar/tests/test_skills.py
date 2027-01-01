@@ -265,7 +265,7 @@ def test_skill_routes(store: SkillStore, tmp_path: Path, monkeypatch: pytest.Mon
     headers = {"Authorization": "Bearer token"}
     chosen: list[Path | None] = [None, source, tmp_path]
 
-    async def choose() -> Path | None:
+    async def choose(_prompt: str) -> Path | None:
         return chosen.pop(0)
 
     monkeypatch.setattr(skill_routes, "choose_folder", choose)

@@ -174,6 +174,8 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
       refresh: vi.fn().mockResolvedValue(undefined), review: vi.fn(), setOn: vi.fn(),
       add: vi.fn(), reveal: vi.fn(),
     },
+    folderActions: { list: vi.fn().mockResolvedValue([]), add: vi.fn(), remove: vi.fn() },
+    openFile: vi.fn().mockResolvedValue(undefined),
     refreshMcpServers: vi.fn().mockResolvedValue(undefined),
     addMcpServers: vi.fn().mockResolvedValue(undefined),
     reloadMcpServer: vi.fn().mockResolvedValue(undefined),
@@ -705,6 +707,31 @@ describe("HudWindow", () => {
       "https://example.com/news/bridge",
     );
     expect(sources.getByText("example.com")).toBeInTheDocument();
+  });
+
+  it("opens a file that a reply used", () => {
+    const openFile = vi.fn().mockResolvedValue(undefined);
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        openFile,
+        messages: [
+          {
+            id: "a1",
+            role: "assistant",
+            content: "Sixty days, from Lease.pdf, page 37.",
+            sources: [{ title: "Lease.pdf, page 37", path: "/Users/me/Home/Lease.pdf" }],
+            createdAt: "2026-12-31T18:11:00Z",
+          },
+        ],
+      }),
+    );
+
+    render(<HudWindow />);
+
+    const sources = within(screen.getByRole("list", { name: "Sources" }));
+    expect(sources.getByText("Home")).toBeInTheDocument();
+    fireEvent.click(sources.getByRole("button", { name: "Lease.pdf, page 37" }));
+    expect(openFile).toHaveBeenCalledWith("/Users/me/Home/Lease.pdf");
   });
 
   it("hydrates sessions on connect, refreshes on turn settle, and wires New Chat and Chats tab", async () => {

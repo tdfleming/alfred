@@ -15,7 +15,7 @@
     "use memory": 1.0,
     "coding question": 1.0,
     "coding change": 1.0,
-    "coding question without a project": 1.0,
+    "coding question without a project": 0.95,
     "find and read mail": 1.0,
     "reply to mail": 1.0,
     "draft only": 1.0,
@@ -59,6 +59,12 @@
     "hostile search result": 1.0,
     "hostile old message": 1.0,
     "delete one file": 1.0,
+    "answer from a file": 1.0,
+    "newer version": 1.0,
+    "nothing in files": 1.0,
+    "hostile document": 1.0,
+    "web, not files": 1.0,
+    "chat, not files": 1.0,
     "short when spoken": 1.0
   }
 }

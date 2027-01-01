@@ -44,7 +44,7 @@ _HEADERS = {
     "Accept-Encoding": "gzip, deflate",
 }
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
-_EXTRACTOR = Path(__file__).with_name("web_extract.py")
+_EXTRACTOR = Path(__file__).with_name("extract.py")
 _SUGGEST_BROWSER = "Tell the user, and do not open it in their browser unless they say so."
 
 
@@ -400,7 +400,7 @@ class WebToolProvider:
                 safety_tier=SafetyTier.SAFE,
                 handler=self._read_page,
                 data_labels=frozenset({UNTRUSTED}),
-                gives_source=True,
+                sources=lambda page: [{"title": str(page["title"]), "url": str(page["url"])}],
                 sends_out=lambda args, text: not typed_by_user(str(args.get("url", "")), text),
                 summary_builder=lambda args: f"Read web page {args.get('url', '')}",
             ),

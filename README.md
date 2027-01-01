@@ -124,6 +124,10 @@ def get_provider() -> ToolProvider:
 
 All plugin tools automatically inherit `SafetyGuard`, Click + Voice confirmation (`CONFIRM`), and JSONL/SQLite audit logging.
 
+## Searching Your Documents
+
+Choose folders in **Settings → Folders**, then ask: "How much notice does my lease need?" Alfred answers with the file and page. He reads text, PDF, Word, RTF and OpenDocument files, but not scans. Spotlight finds the files, so Alfred keeps no copy of them, and he searches nothing until you add a folder.
+
 ## Adding Skills
 
 A skill is a folder with a `SKILL.md` file: a name, a description of when to use it, and instructions. It uses the open [Agent Skills format](https://agentskills.io/specification), so skills can be shared with other agents.

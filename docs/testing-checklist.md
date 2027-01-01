@@ -3,6 +3,14 @@
 Automated tests cover the logic behind these, but nobody has tried them in the installed app yet.
 Tick each one off, or note what went wrong. Update Alfred first, in **Settings → About**.
 
+## Folder search (0.15.0)
+
+- [ ] **Settings → Folders → Add folder…** opens a folder chooser, in front of Alfred. macOS may ask
+      for access to the folder.
+- [ ] Ask about something in one of your PDFs. The answer names the file and page, and both are right.
+- [ ] Choose the file under **Sources**. It opens.
+- [ ] Remove the folder. Alfred no longer searches it.
+
 ## Approvals (0.4.0)
 
 - [ ] From the Orb, ask for a note. **More…** opens the HUD with the approval card showing.
