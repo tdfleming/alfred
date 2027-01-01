@@ -19,6 +19,7 @@ from alfred.tools.approvals import (
     display_path,
     folder_scope,
 )
+from alfred.tools.deletes import deletes_files
 from alfred.tools.registry import Tool
 from alfred.tools.safety import SafetyGuard, SafetyTier
 
@@ -64,6 +65,11 @@ def _resolve_note_path(
         return None, reason_resolved
 
     return resolved, ""
+
+
+def _shell_folder(args: dict[str, Any]) -> str:
+    """Return the folder a shell command runs in."""
+    return str(Path(str(args.get("cwd") or Path.cwd())).expanduser().resolve(strict=False))
 
 
 def _kill_process_group(pid: int, sig: int) -> None:
@@ -233,12 +239,12 @@ class FilesToolProvider:
         command = str(args["command"])
         if len(command) > _MAX_SAVED_COMMAND_CHARS or not command.isprintable():
             return None
-        if self.safety_guard.redact_text(command) != command:
+        if self.safety_guard.redact_text(command) != command or deletes_files(command):
             return None
-        cwd = Path(str(args.get("cwd") or Path.cwd())).expanduser().resolve(strict=False)
+        cwd = _shell_folder(args)
         return ApprovalScope(
             "command",
-            json.dumps([command, str(cwd)]),
+            json.dumps([command, cwd]),
             f"run exactly `{command}` in {display_path(cwd)}",
         )
 
@@ -259,9 +265,6 @@ class FilesToolProvider:
         raw_cmd = args.get("command")
         if not isinstance(raw_cmd, str) or not raw_cmd.strip():
             return "command must be a non-empty string."
-        allowed, reason = self.safety_guard.check_shell_command(raw_cmd)
-        if not allowed:
-            return reason
         raw_cwd = args.get("cwd")
         if raw_cwd is not None:
             if not isinstance(raw_cwd, str):
@@ -269,7 +272,8 @@ class FilesToolProvider:
             cwd_allowed, cwd_reason = self.safety_guard.check_path_access(raw_cwd)
             if not cwd_allowed:
                 return cwd_reason
-        return None
+        allowed, reason = self.safety_guard.check_shell_command(raw_cmd, _shell_folder(args))
+        return None if allowed else reason
 
     def _read_note(self, args: dict[str, Any]) -> dict[str, Any]:
         note_path, reason = _resolve_note_path(
@@ -361,15 +365,11 @@ class FilesToolProvider:
         else:
             timeout = min(max(float(raw_timeout), 0.05), DEFAULT_SHELL_TIMEOUT_SECONDS)
 
-        cwd: str | None = None
-        if args.get("cwd") is not None:
-            cwd = str(Path(str(args["cwd"])).expanduser().resolve(strict=False))
-
         proc = await asyncio.create_subprocess_shell(
             command,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=cwd,
+            cwd=_shell_folder(args),
             start_new_session=True,
         )
         comm_task = asyncio.create_task(proc.communicate())
