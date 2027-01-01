@@ -25,10 +25,12 @@ from alfred.server.mcp_routes import register_mcp_routes
 from alfred.server.runtime import ServerRuntime, build_server_voice_pipeline
 from alfred.server.session_routes import register_session_routes
 from alfred.server.settings_routes import SettingsService, register_settings_routes
+from alfred.server.skill_routes import register_skill_routes
 from alfred.server.voice_routes import VOICE_ENABLED_KEY, register_voice_routes
 from alfred.server.ws import EventBus
 from alfred.tools.coding import CodingJobManager
 from alfred.tools.memory_tools import MAX_MEMORY_CHARS
+from alfred.tools.skills import SkillStore
 from alfred.tools.mcp import MCPManager
 from alfred.tools.rex import RexClient
 from alfred.tools.safety import ConfirmationManager, SafetyGuard, UnknownConfirmOption
@@ -465,6 +467,7 @@ def create_app(
 
     register_settings_routes(app, settings_service, require_auth)
     register_approval_routes(app, registry, require_auth)
+    register_skill_routes(app, SkillStore(settings, resolved_memory), require_auth)
     register_voice_routes(app, runtime, settings_service, resolved_memory, require_auth)
     register_session_routes(app, runtime, resolved_memory, registry.safety_guard, require_auth)
     register_mcp_routes(app, resolved_mcp, require_auth)

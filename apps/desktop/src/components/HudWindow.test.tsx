@@ -160,6 +160,20 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     startNewChat: vi.fn().mockResolvedValue(undefined),
     deleteSession: vi.fn().mockResolvedValue(undefined),
     history: { search: vi.fn(), updateChat: vi.fn(), openNote: vi.fn(), updateMemory: vi.fn() },
+    skills: [
+      {
+        id: "built-in/research", name: "research", description: "Compare pages",
+        source: "built-in", on: true, problem: "", changed: [], hidden: false,
+      },
+      {
+        id: "claude/rex", name: "rex", description: "Off", source: "claude",
+        on: false, problem: "", changed: [], hidden: false,
+      },
+    ],
+    skillActions: {
+      refresh: vi.fn().mockResolvedValue(undefined), review: vi.fn(), setOn: vi.fn(),
+      add: vi.fn(), reveal: vi.fn(),
+    },
     refreshMcpServers: vi.fn().mockResolvedValue(undefined),
     addMcpServers: vi.fn().mockResolvedValue(undefined),
     reloadMcpServer: vi.fn().mockResolvedValue(undefined),
@@ -645,6 +659,26 @@ describe("HudWindow", () => {
     expect(safeLink).toHaveAttribute("href", "https://example.com/");
     expect(screen.queryByRole("link", { name: "Bad link" })).not.toBeInTheDocument();
     expect(screen.getByText("Bad link").tagName).toBe("SPAN");
+  });
+
+  it("offers the skills that are on after a slash, without sending a half-typed name", () => {
+    const sendMessage = vi.fn();
+    useAlfredMock.mockReturnValue(makeAlfredState({ sendMessage, sending: false, messages: [] }));
+    render(<HudWindow />);
+    const input = screen.getByLabelText("Message Alfred");
+    const type = (value: string) => fireEvent.change(input, { target: { value } });
+
+    type("/r");
+    const menu = within(screen.getByRole("list", { name: "Skills" }));
+    expect(menu.getAllByRole("button")).toHaveLength(1);
+    fireEvent.submit(input.closest("form")!);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(input).toHaveValue("/research ");
+    expect(screen.queryByRole("list", { name: "Skills" })).not.toBeInTheDocument();
+
+    type("/research heat pumps");
+    fireEvent.submit(input.closest("form")!);
+    expect(sendMessage).toHaveBeenCalledWith("/research heat pumps");
   });
 
   it("lists only the pages that were really opened as sources", () => {

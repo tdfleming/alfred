@@ -124,6 +124,22 @@ def get_provider() -> ToolProvider:
 
 All plugin tools automatically inherit `SafetyGuard`, Click + Voice confirmation (`CONFIRM`), and JSONL/SQLite audit logging.
 
+## Adding Skills
+
+A skill is a folder with a `SKILL.md` file: a name, a description of when to use it, and instructions. It uses the open [Agent Skills format](https://agentskills.io/specification), so skills can be shared with other agents.
+
+```markdown
+---
+name: wind-down
+description: End the working day. Use when the user says they are done for the day.
+---
+
+1. Set the volume to 10.
+2. Save a note called "Day done" with one line about today.
+```
+
+Add it with **Settings → Skills → Add folder…**, look at it, and turn it on. Alfred uses it when it fits, or when you type `/wind-down`. Skills never skip an approval, and one that changes is turned off until you look at it again.
+
 ## Running Tests
 
 ```bash

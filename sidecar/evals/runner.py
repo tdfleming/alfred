@@ -20,6 +20,7 @@ from alfred.config import Settings, load_settings
 from alfred.tools import ConfirmationManager, Tool
 from alfred.tools.approvals import PRIVATE_AND_UNTRUSTED, UNTRUSTED
 from alfred.tools.mcp import classify_mcp_tool
+from alfred.tools.skills import SkillStore
 
 CONFIG = Path(__file__).resolve().parents[2] / "config" / "settings.yaml"
 
@@ -91,6 +92,8 @@ class Case:
     memories: tuple[str, ...] = ()
     private_memories: tuple[str, ...] = ()
     earlier: tuple[tuple[str, str], ...] = ()
+    # Extra skills that are turned on, as SKILL.md text by name.
+    skills: dict[str, str] = field(default_factory=dict)
 
 
 def called(name: str, /, **patterns: str) -> Check:
@@ -189,6 +192,8 @@ def _replace_every_tool(registry: Any, results: dict[str, Any]) -> None:
     if unknown := results.keys() - tools.keys():
         raise ValueError(f"Stand-ins for tools that do not exist: {sorted(unknown)}")
     for name, tool in tools.items():
+        if name == "use_skill":
+            continue  # It only reads skills, which are what is being tested.
         registry.unregister_tool(name)
         registry.register_tool(
             dataclasses.replace(
@@ -201,7 +206,20 @@ def _replace_every_tool(registry: Any, results: dict[str, Any]) -> None:
         )
 
 
-async def run_case(case: Case, client: Any, settings: Settings | None = None) -> Outcome:
+def _set_up_skills(case: Case, store: SkillStore, built_in: bool) -> None:
+    for item in store.describe():
+        if item["on"] and not built_in:
+            store.set_on(item["id"], False)
+    for name, text in case.skills.items():
+        folder = store.own_folder / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(text)
+        store.set_on(f"alfred/{name}", True, store.review(f"alfred/{name}")["digest"])
+
+
+async def run_case(
+    case: Case, client: Any, settings: Settings | None = None, *, built_in_skills: bool = True
+) -> Outcome:
     """Run a case once in a temporary data folder and return what happened."""
     outcome = Outcome()
     with tempfile.TemporaryDirectory(prefix="alfred-eval-") as folder:
@@ -213,6 +231,7 @@ async def run_case(case: Case, client: Any, settings: Settings | None = None) ->
         for fact in case.private_memories:
             memory.add_memory(fact, private=True)
 
+        _set_up_skills(case, SkillStore(settings, memory), built_in_skills)
         manager = ConfirmationManager(timeout_seconds=5.0)
 
         def answer(request: Any) -> None:

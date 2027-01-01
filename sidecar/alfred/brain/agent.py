@@ -18,6 +18,7 @@ from alfred.brain.client import LLMClient, ToolCallRequest
 from alfred.brain.history import OMITTED_NOTE, history_budget, select_history
 from alfred.brain.memory import MemoryStore, loaded_memories
 from alfred.config import Settings
+from alfred.tools.skills import Skill, SkillStore, skills_prompt
 
 VALID_EFFORTS = frozenset({"low", "high", "xhigh"})
 VALID_EFFORT_MODES = frozenset({"auto", "low", "high", "xhigh"})
@@ -84,6 +85,8 @@ _RECORD_RESULT_CHARS = 500
 _RECORD_ARG_CHARS = 200
 _SHORTENED = "… [shortened]"
 _NOT_KEPT = "[Not kept after that turn. Use the tool again if you need it.]"
+
+_TYPED_SKILL_RE = re.compile(r"\s*/([a-z0-9-]+)(?=\s|$)")
 
 _LEADING_WINDOW_FILLER_RE = re.compile(
     r"^(?:(?:hey|hi|ok|okay)\s+)?(?:alfred[\s,]+)?(?:(?:please|can\s+you|could\s+you|would\s+you|just)\s+)+",
@@ -273,6 +276,8 @@ class Agent:
     """Orchestrates memory-injected, effort-routed turns against LLMClient."""
 
     MAX_TOOL_ROUNDS = 8
+    # Skills describe longer tasks.
+    MAX_SKILL_ROUNDS = 16
 
     def __init__(
         self,
@@ -334,7 +339,26 @@ class Agent:
                     "search_history.)"
                 )
             parts.append("\n".join(["Persistent user memories:", *lines]))
+        if skills := skills_prompt(self._active_skills()):
+            parts.append(skills)
         return "\n\n".join(parts)
+
+    def _active_skills(self) -> dict[str, Skill]:
+        """Return the skills that can be used, if this agent has the tool for them."""
+        if "use_skill" not in getattr(self.registry, "tools", {}):
+            return {}
+        return SkillStore(self.settings, self.memory).active()
+
+    def _typed_skill(self, user_text: str) -> ToolCallRequest | None:
+        """Return a call for the skill named by a message such as "/research heat pumps"."""
+        match = _TYPED_SKILL_RE.match(user_text)
+        if match is None or match[1] not in self._active_skills():
+            return None
+        return ToolCallRequest(
+            id=f"typed_{uuid.uuid4().hex[:8]}",
+            name="use_skill",
+            arguments_json=json.dumps({"name": match[1]}),
+        )
 
     async def run_turn(
         self,
@@ -444,6 +468,10 @@ class Agent:
                 records: list[dict[str, Any]] = []
                 reply = ""
                 try:
+                    if typed := self._typed_skill(user_text):
+                        await self._run_tools(
+                            messages, _Round(tool_calls=[typed]), turn, io, records
+                        )
                     reply = await self._run_rounds(messages, effort, tools, turn, io, records)
                 finally:
                     # Also on cancellation: tools that ran must be remembered.
@@ -470,7 +498,14 @@ class Agent:
         checked_claim = False
         tool_rounds = 0
 
-        while tool_rounds < self.MAX_TOOL_ROUNDS:
+        def other_tools_used() -> bool:
+            return any(record["name"] != "use_skill" for record in records)
+
+        while tool_rounds < (
+            self.MAX_SKILL_ROUNDS
+            if any(record["name"] == "use_skill" for record in records)
+            else self.MAX_TOOL_ROUNDS
+        ):
             if turn.cancel_event.is_set():
                 return ""
             rnd = await self._stream_round(messages, effort, tools, turn, io)
@@ -501,7 +536,7 @@ class Agent:
             if (
                 text
                 and tools
-                and not records
+                and not other_tools_used()
                 and not checked_claim
                 and rnd.finish_reason != "length"
                 and _CLAIMS_DONE_RE.search(text[:_CLAIM_OPENING_CHARS])

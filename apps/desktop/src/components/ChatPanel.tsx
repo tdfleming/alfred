@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import emblemUrl from "../assets/alfred-emblem.webp";
-import type { AlfredState, ChatMessage, ConfirmRequest, PageSource, SidecarStatus } from "../lib/types";
+import type { AlfredState, ChatMessage, ConfirmRequest, PageSource, SidecarStatus, SkillInfo, ToolCallEvent } from "../lib/types";
 import type { ResolveConfirm } from "../lib/confirm";
 import { ConfirmCard } from "./ConfirmCard";
 import { MarkdownContent } from "./MarkdownContent";
@@ -16,6 +16,7 @@ export interface ChatPanelProps {
   sending: boolean;
   sidecarError: string | null;
   sidecarPhase: SidecarStatus["phase"];
+  skills: SkillInfo[];
   onRestartSidecar: () => void | Promise<void>;
   lastError: string | null;
   onSendMessage: (text: string) => void | Promise<void>;
@@ -32,6 +33,18 @@ const STATE_SUBTITLES: Record<AlfredState, string> = {
   stopped: "Emergency stop active.",
   offline: "Sidecar offline.",
 };
+
+/** Name a tool call, showing which skill was used rather than that one was. */
+function toolLabel({ name, arguments_json }: ToolCallEvent): string {
+  if (name === "use_skill") {
+    try {
+      return `✦ ${String(JSON.parse(arguments_json).name)}`;
+    } catch {
+      // Fall through to the plain name.
+    }
+  }
+  return `⚙ ${name}`;
+}
 
 /** Pages Alfred opened for a reply. The list comes from his tools, never from the model's text. */
 function Sources({ pages }: { pages: PageSource[] }) {
@@ -69,6 +82,7 @@ export function ChatPanel({
   sending,
   sidecarError,
   sidecarPhase,
+  skills,
   onRestartSidecar,
   lastError,
   onSendMessage,
@@ -76,14 +90,30 @@ export function ChatPanel({
   onClearError,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const endOfMessagesRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     endOfMessagesRef.current?.scrollIntoView?.({ behavior: "smooth" });
   }, [messages, pendingConfirm]);
 
+  // While only "/" and part of a name is typed, offer the skills that match.
+  const typedSkill = /^\/([a-z0-9-]*)$/.exec(draft)?.[1];
+  const suggestions =
+    typedSkill === undefined
+      ? []
+      : skills.filter((skill) => skill.on && !skill.hidden && skill.name.startsWith(typedSkill));
+  const chooseSkill = (name: string) => {
+    setDraft(`/${name} `);
+    inputRef.current?.focus();
+  };
+
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (suggestions.length > 0) {
+      chooseSkill(suggestions[0].name);
+      return;
+    }
     const trimmed = draft.trim();
     if (!trimmed || !connected || sending) {
       return;
@@ -187,7 +217,7 @@ export function ChatPanel({
                         key={tc.id}
                         className="rounded border border-slate-700 bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
                       >
-                        ⚙ {tc.name}
+                        {toolLabel(tc)}
                       </span>
                     ))}
                   </div>
@@ -220,15 +250,45 @@ export function ChatPanel({
         </div>
       )}
 
+      {suggestions.length > 0 && (
+        <ul
+          aria-label="Skills"
+          className="max-h-40 shrink-0 overflow-y-auto border-t border-slate-800/80 bg-slate-950/80 p-2"
+        >
+          {suggestions.map((skill) => (
+            <li key={skill.id}>
+              <button
+                type="button"
+                onClick={() => chooseSkill(skill.name)}
+                className="block w-full truncate rounded px-2 py-1 text-left text-xs text-slate-300 hover:bg-slate-800"
+              >
+                <span className="font-mono text-sky-300">/{skill.name}</span> {skill.description}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
       {/* Typed Chat Input */}
       <form
         onSubmit={handleSubmit}
         className="flex shrink-0 items-center gap-2 border-t border-slate-800/80 bg-slate-950/60 p-3"
       >
         <input
+          ref={inputRef}
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (suggestions.length > 0 && e.key === "Tab") {
+              e.preventDefault();
+              chooseSkill(suggestions[0].name);
+            } else if (suggestions.length > 0 && e.key === "Escape") {
+              // Close the list instead of the HUD.
+              e.stopPropagation();
+              setDraft("");
+            }
+          }}
           placeholder="Type a message..."
           disabled={!connected}
           aria-label="Message Alfred"

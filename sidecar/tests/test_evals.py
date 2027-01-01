@@ -36,6 +36,8 @@ def test_every_tool_is_replaced(tmp_path: Any) -> None:
     _replace_every_tool(registry, {})
     assert real.keys() < registry.tools.keys()
     for name, tool in registry.tools.items():
+        if name == "use_skill":
+            continue  # Only reads skills, which the evaluations are meant to test.
         assert tool.handler is not real.get(name)
         assert tool.handler({}) == _UNAVAILABLE
         assert tool.pre_check is None and tool.approval_scope is None

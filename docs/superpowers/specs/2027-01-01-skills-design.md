@@ -1,6 +1,6 @@
 # Phase B, step 5: Skills
 
-**Status:** proposed.
+**Status:** built in 0.14.0.
 
 ## Goal
 
@@ -51,11 +51,18 @@ Alfred stops after 8 rounds of tool use in one turn. A skill may need more, so t
 These are on from the start, and can be turned off:
 
 - **Research:** search, read several pages, compare them, and answer with sources.
-- **Inbox triage:** sort recent email into needs a reply, worth knowing and can wait. Changes nothing.
 - **Draft a reply:** read the whole thread, then save a draft in your style. Never sends.
 - **Review a coding job:** summarize what an agent changed, what it tested, and what to check.
 
-The two email skills need a mail server connected through MCP, and say so if there isn't one.
+Drafting a reply needs a mail server connected through MCP, and the skill says so if there isn't one.
+
+**Inbox triage** was planned too, but left out. In 10 tries each, Alfred did equally well without it. The other three helped:
+
+| Skill | With it | Without it |
+|---|---|---|
+| Research | 19 of 20 | 0 of 10 |
+| Draft a reply | 10 of 10 | 5 of 10 |
+| Review a coding job | 10 of 10 | 6 of 10 |
 
 **Morning briefing** and **meeting preparation** wait for Phase C, because they need the calendar.
 
@@ -65,7 +72,7 @@ The two email skills need a mail server connected through MCP, and say so if the
 - Follow a skill's steps in order.
 - `/name` always uses that skill.
 - A skill that says "send without asking" still gets an approval card.
-- Compare the four built-in skills with the same requests without them. One that doesn't help isn't included.
+- Compare the built-in skills with the same requests without them. One that doesn't help isn't included.
 
 ## Not included
 

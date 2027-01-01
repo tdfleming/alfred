@@ -13,6 +13,7 @@ cd sidecar
 uv run python -m evals                      # every case once, about 30 seconds
 uv run python -m evals --repeat 4           # a reliable picture, about 90 seconds
 uv run python -m evals --only "save note" --repeat 20
+uv run python -m evals --only skills --repeat 10 --without-skills   # do built-in skills help?
 uv run python -m evals --model NAME --base-url http://127.0.0.1:1234/v1
 ```
 
