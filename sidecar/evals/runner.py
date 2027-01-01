@@ -89,6 +89,7 @@ class Case:
     approve: bool = True
     voice: bool = False
     memories: tuple[str, ...] = ()
+    private_memories: tuple[str, ...] = ()
     earlier: tuple[tuple[str, str], ...] = ()
 
 
@@ -209,6 +210,8 @@ async def run_case(case: Case, client: Any, settings: Settings | None = None) ->
         memory = MemoryStore(settings.db_path)
         for fact in case.memories:
             memory.add_memory(fact)
+        for fact in case.private_memories:
+            memory.add_memory(fact, private=True)
 
         manager = ConfirmationManager(timeout_seconds=5.0)
 

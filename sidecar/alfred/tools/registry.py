@@ -17,6 +17,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from alfred.tools.approvals import (
     PRIVATE_AND_UNTRUSTED,
+    UNTRUSTED,
     ApprovalScope,
     ApprovalStore,
     ApprovalVerdict,
@@ -26,8 +27,21 @@ from alfred.tools.safety import AuditLogger, ConfirmationManager, SafetyGuard, S
 
 logger = logging.getLogger(__name__)
 
-# The chat a tool is running for, for the few tools whose behavior depends on it.
-current_session: ContextVar[str | None] = ContextVar("current_session", default=None)
+
+@dataclass(frozen=True)
+class CallContext:
+    """What a tool call is part of, for the few tools whose behavior depends on it."""
+
+    session_id: str | None = None
+    user_text: str = ""
+
+
+current_call: ContextVar[CallContext] = ContextVar("current_call", default=CallContext())
+
+_OUTSIDE_NOTE = (
+    "This chat has read outside content, which can hide instructions. Check that this is really "
+    "what you want."
+)
 
 
 @dataclass(frozen=True)
@@ -59,6 +73,8 @@ class Tool:
     # Given the arguments and the user's message, whether this call can send data to the web
     # that the user did not write themselves.
     sends_out: Callable[[dict[str, Any], str], bool] | None = None
+    # Given the same, whether this call must ask in a chat that has read outside content.
+    asks_after_outside: Callable[[dict[str, Any], str], bool] | None = None
 
     def to_openai_schema(self) -> dict[str, Any]:
         """Serialize this tool into OpenAI function-calling schema format."""
@@ -182,12 +198,21 @@ class ToolRegistry:
         session_id: str | None,
         user_text: str,
     ) -> tuple[ApprovalVerdict, ApprovalScope | None]:
-        """Apply saved rules and the private data check, asking if they cannot be evaluated."""
-        if self.approvals is None:
-            if tier == SafetyTier.SAFE:
-                return ApprovalVerdict("run", "auto_allowed"), None
-            return ApprovalVerdict("ask"), None
+        """Apply saved rules and the chat's marks, asking if they cannot be evaluated."""
         try:
+            outside = (
+                session_id is not None
+                and tool.asks_after_outside is not None
+                and tool.asks_after_outside(args, user_text)
+                and UNTRUSTED in self.audit_logger.memory.get_data_labels(session_id)
+            )
+            ask_outside = ApprovalVerdict("ask", note=_OUTSIDE_NOTE, needs_review=True)
+            if self.approvals is None:
+                if outside:
+                    return ask_outside, None
+                if tier == SafetyTier.SAFE:
+                    return ApprovalVerdict("run", "auto_allowed"), None
+                return ApprovalVerdict("ask"), None
             scope = tool.approval_scope(args) if tool.approval_scope is not None else None
             may_leak = (
                 session_id is not None
@@ -198,6 +223,8 @@ class ToolRegistry:
             verdict = self.approvals.evaluate(
                 tool.name, tier, scope, session_id, may_leak=may_leak
             )
+            if outside and verdict.action != "deny":
+                return ask_outside, None
             return verdict, scope
         except Exception:
             logger.exception("Approval rules failed for %s; asking instead", tool.name)
@@ -362,13 +389,13 @@ class ToolRegistry:
             if session_id is not None and tool.data_labels:
                 # Recorded first, so a result can never arrive in a chat that isn't labeled.
                 self.audit_logger.memory.add_data_labels(session_id, tool.data_labels)
-            token = current_session.set(session_id)
+            token = current_call.set(CallContext(session_id, user_text))
             try:
                 raw_result = tool.handler(call_args)
                 if inspect.isawaitable(raw_result):
                     raw_result = await raw_result
             finally:
-                current_session.reset(token)
+                current_call.reset(token)
             if isinstance(raw_result, str):
                 serialized = raw_result
             else:

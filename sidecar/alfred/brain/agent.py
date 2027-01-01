@@ -16,7 +16,7 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAIEr
 
 from alfred.brain.client import LLMClient, ToolCallRequest
 from alfred.brain.history import OMITTED_NOTE, history_budget, select_history
-from alfred.brain.memory import MemoryStore
+from alfred.brain.memory import MemoryStore, loaded_memories
 from alfred.config import Settings
 
 VALID_EFFORTS = frozenset({"low", "high", "xhigh"})
@@ -325,9 +325,15 @@ class Agent:
         if active_project:
             parts.append(f"Active coding project: {active_project}")
         memories = self.memory.list_memories()
+        loaded = loaded_memories(memories)
         if memories:
-            facts_block = "\n".join(f"- [{fact.id}] {fact.content}" for fact in memories)
-            parts.append(f"Persistent user memories:\n{facts_block}")
+            lines = [f"- [{fact.id}] {fact.content}" for fact in loaded]
+            if hidden := len(memories) - len(loaded):
+                lines.append(
+                    f"({hidden} more not shown here. If one may matter, look it up with "
+                    "search_history.)"
+                )
+            parts.append("\n".join(["Persistent user memories:", *lines]))
         return "\n\n".join(parts)
 
     async def run_turn(

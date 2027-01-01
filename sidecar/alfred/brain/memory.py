@@ -48,6 +48,13 @@ class MemoryFact(BaseModel):
     id: int
     content: str
     created_at: str
+    # The chat it was saved in, and that chat's name if it still exists.
+    session_id: str | None = None
+    session_title: str | None = None
+    # Never in the prompt. Found only by searching, which marks the chat as private.
+    private: bool = False
+    # First in line for the prompt when there are too many memories for all to fit.
+    pinned: bool = False
 
 
 class ActionLogEntry(BaseModel):
@@ -99,6 +106,28 @@ _CODING_JOB_UPDATABLE_FIELDS = frozenset(
 )
 
 
+# Memories in every prompt may take up this much. About 1,000 tokens.
+MAX_LOADED_MEMORY_CHARS = 4_000
+
+
+def loaded_memories(facts: list[MemoryFact]) -> list[MemoryFact]:
+    """Return the memories to put in every prompt: pinned ones, then the newest that fit.
+
+    The choice depends only on the memories, so the prompt stays the same between changes.
+    """
+    chosen: set[int] = set()
+    space = MAX_LOADED_MEMORY_CHARS
+    for fact in sorted(facts, key=lambda fact: (fact.pinned, fact.id), reverse=True):
+        if not fact.private and len(fact.content) <= space:
+            space -= len(fact.content)
+            chosen.add(fact.id)
+    return [fact for fact in facts if fact.id in chosen]
+
+
+_MEMORY_FACT = """
+SELECT m.id, m.content, m.created_at, m.session_id, m.private, m.pinned, s.title AS session_title
+FROM memories m LEFT JOIN sessions s ON s.id = m.session_id
+"""
 _SESSION_SUMMARY = """
 SELECT
     s.id,
@@ -228,32 +257,70 @@ class MemoryStore:
                     WHERE id IN (SELECT session_id FROM messages WHERE tool_records IS NOT NULL)
                     """
                 )
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(memories)")}
+            if "session_id" not in columns:
+                conn.execute("ALTER TABLE memories ADD COLUMN session_id TEXT")
+                conn.execute("ALTER TABLE memories ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
+                conn.execute("ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             create_indexes(conn)
 
-    def add_memory(self, content: str) -> MemoryFact:
-        """Persist a new memory fact and return it."""
+    def add_memory(
+        self, content: str, *, session_id: str | None = None, private: bool = False
+    ) -> MemoryFact:
+        """Persist a new memory fact, with the chat it came from, and return it."""
         cleaned = content.strip()
         if not cleaned:
             raise ValueError("Memory content cannot be empty")
-        now = _utc_now_iso()
         with self._lock, closing(self._connect()) as conn, conn:
             cursor = conn.execute(
-                "INSERT INTO memories (content, created_at) VALUES (?, ?)",
-                (cleaned, now),
+                "INSERT INTO memories (content, created_at, session_id, private) "
+                "VALUES (?, ?, ?, ?)",
+                (cleaned, _utc_now_iso(), session_id, private),
             )
             fact_id = int(cursor.lastrowid)
-        return MemoryFact(id=fact_id, content=cleaned, created_at=now)
+        fact = self.get_memory(fact_id)
+        assert fact is not None
+        return fact
 
     def list_memories(self) -> list[MemoryFact]:
         """Return all stored memory facts ordered by creation order."""
         with self._lock, closing(self._connect()) as conn:
-            rows = conn.execute(
-                "SELECT id, content, created_at FROM memories ORDER BY id ASC"
-            ).fetchall()
-        return [
-            MemoryFact(id=int(row["id"]), content=row["content"], created_at=row["created_at"])
-            for row in rows
-        ]
+            rows = conn.execute(f"{_MEMORY_FACT} ORDER BY m.id").fetchall()
+        return [MemoryFact.model_validate(dict(row)) for row in rows]
+
+    def get_memory(self, fact_id: int) -> MemoryFact | None:
+        """Return one memory fact, or None if it does not exist."""
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(f"{_MEMORY_FACT} WHERE m.id = ?", (fact_id,)).fetchone()
+        return MemoryFact.model_validate(dict(row)) if row is not None else None
+
+    def update_memory(
+        self,
+        fact_id: int,
+        *,
+        content: str | None = None,
+        session_id: str | None = None,
+        private: bool | None = None,
+        pinned: bool | None = None,
+    ) -> MemoryFact | None:
+        """Change what is given and keep the rest. New content is dated now."""
+        cleaned = content.strip() if content is not None else None
+        if cleaned == "":
+            raise ValueError("Memory content cannot be empty")
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                """
+                UPDATE memories SET
+                    content = COALESCE(?1, content),
+                    created_at = CASE WHEN ?1 IS NULL THEN created_at ELSE ?2 END,
+                    session_id = COALESCE(?3, session_id),
+                    private = COALESCE(?4, private),
+                    pinned = COALESCE(?5, pinned)
+                WHERE id = ?6
+                """,
+                (cleaned, _utc_now_iso(), session_id, private, pinned, fact_id),
+            )
+        return self.get_memory(fact_id)
 
     def delete_memory(self, fact_id: int) -> bool:
         """Delete a memory fact by ID; return True if a row was deleted."""

@@ -146,7 +146,7 @@ All 5 foundational v1 stages plus six post-v1 milestones are implemented and tes
      - `apps/desktop/src/hooks/useAlfred.ts` (~1,015 lines) manages WebSocket lifecycle, capture hooks, chat streaming, sessions, memories, logs, MCP servers, and coding jobs in a single React hook.
   2. **Unified workspace commands:** There is no root `package.json` or `Makefile`/`justfile` yet to run full-stack verification (`pytest` + `cargo test` + `pnpm test` + `pnpm build`) in one command from the repo root.
   3. **Sidecar resilience:** The shell restarts a sidecar that stops, up to three times in ten minutes, then offers a **Restart** button. It does not detect one that is running but stuck; use **Restart Backend** in the menu bar.
-  4. **Known safety gaps (from PR #3 and the capability analysis):** `run_shell` can still read credential files once approved. The private data check does not cover saved memories, coding agents already allowed for a project, MCP servers not marked as public web, or plugin tools, which have no data labels unless they declare them.
+  4. **Known safety gaps (from PR #3 and the capability analysis):** `run_shell` can still read credential files once approved. The private data check does not cover saved memories unless they are marked private, coding agents already allowed for a project, MCP servers not marked as public web, or plugin tools, which have no data labels unless they declare them.
   5. **Voice latency trade-off (from PR #4):** Spoken replies wait until the model finishes writing, because speech cannot be withdrawn. In single runs on the development Mac, text was ready to speak after 0.26s instead of 0.12s for a short answer, and 2.6s instead of 1.3s for about 150 words.
 
 ---
@@ -187,7 +187,7 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
    - **Trial first:** run agent-browser (Chrome for Testing) and Obscura on the same 10 or so tasks with the local model, comparing success, speed and memory. Run Obscura sandboxed and record what it connects to: it is young and runs code from untrusted pages. If it is not clearly better at reading pages, ship only agent-browser.
    - Bundle a pinned version. Ask before downloading a separate browser. Use a separate profile that is not signed in to anything.
 3. ✅ **Search** across chats, notes and memories (FTS5), plus chat renaming and pinning.
-4. **Memory:** a small profile that is always loaded, with the rest searched when needed.
+4. ✅ **Memory:** sources, editing, private memories, and approval before outside content changes one. Once there are too many to load, pinned and newest ones are, and the rest are searched.
 5. **Folder search and PDF reading** with citations, for folders the user chooses.
 6. **MCP protocol update** to 2026-07-28, falling back for older servers.
 
