@@ -1,6 +1,6 @@
 # Phase B: Research and Knowledge
 
-**Status:** proposed. Steps 1 and 2 are designed in full. Later steps are outlined and get their own design before they are built.
+**Status:** approved. Step 1 is built. Steps 1 and 2 are designed in full. Later steps are outlined and get their own design before they are built.
 
 ## Goal
 

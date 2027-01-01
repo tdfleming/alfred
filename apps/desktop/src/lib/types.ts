@@ -139,11 +139,18 @@ export interface SessionSummary {
   message_count: number;
 }
 
+/** A web page Alfred really opened while working on a reply. */
+export interface PageSource {
+  title: string;
+  url: string;
+}
+
 export interface StoredMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   created_at: string;
+  sources?: PageSource[];
 }
 
 export interface SessionsResponse {
@@ -264,6 +271,7 @@ export interface ChatMessage {
   streaming?: boolean;
   cancelled?: boolean;
   toolCalls?: ToolCallEvent[];
+  sources?: PageSource[];
   createdAt: string;
 }
 
@@ -275,7 +283,7 @@ export type WsEvent =
   | { type: "draft_discarded"; payload: { session_id: string | null } }
   | {
       type: "turn_complete";
-      payload: { reply: string; session_id: string | null; cancelled: boolean };
+      payload: { reply: string; session_id: string | null; cancelled: boolean; sources?: PageSource[] };
     }
   | { type: "tool_call"; payload: ToolCallEvent }
   | { type: "confirm_request"; payload: ConfirmRequest }

@@ -418,7 +418,12 @@ def create_app(
 
         await bus.broadcast(
             "turn_complete",
-            {"reply": reply, "session_id": session_id, "cancelled": cancelled},
+            {
+                "reply": reply,
+                "session_id": session_id,
+                "cancelled": cancelled,
+                "sources": resolved_agent.memory.get_last_sources(session_id),
+            },
         )
         return {"reply": reply, "session_id": session_id, "cancelled": cancelled}
 

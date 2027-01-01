@@ -40,6 +40,15 @@ Tick each one off, or note what went wrong. Update Alfred first, in **Settings �
 - [ ] Ask Alfred to save a note or remember something, then check that it was really saved.
 - [ ] Note anything Alfred gets wrong, so it can become a new evaluation case.
 
+## Reading web pages (0.10.0)
+
+- [ ] Ask "What does <address> say about …?" Alfred answers without opening the browser, and the
+      HUD lists the page under **Sources**. Clicking it opens the page.
+- [ ] Reopen that chat later. Its sources are still listed.
+- [ ] Ask about a PDF on the web, and for the page number.
+- [ ] Ask about a page that refuses, such as a New York Times article. Alfred says so and offers
+      to open it.
+
 ## Other model servers (0.9.0 to 0.9.2)
 
 - [ ] **Settings → Model → Test connection** still works with your usual server.

@@ -274,7 +274,10 @@ class SystemToolProvider:
             ),
             Tool(
                 name="open_url",
-                description="Open an http:// or https:// URL in the default browser.",
+                description=(
+                    "Open an http:// or https:// URL in the default browser, to show it to the "
+                    "user. This does not return the page's content."
+                ),
                 parameters={
                     "type": "object",
                     "properties": {

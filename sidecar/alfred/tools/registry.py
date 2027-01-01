@@ -48,6 +48,8 @@ class Tool:
     approval_note: str = ""
     # Kinds of data this tool's results bring into the chat.
     data_labels: frozenset[str] = frozenset()
+    # Whether a successful result is a page to list as a source, by its `title` and `url`.
+    gives_source: bool = False
     # Given the arguments and the user's message, whether this call can send data to the web
     # that the user did not write themselves.
     sends_out: Callable[[dict[str, Any], str], bool] | None = None

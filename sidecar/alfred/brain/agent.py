@@ -632,12 +632,18 @@ class Agent:
         if guard is not None:
             args = guard.redact_args(args)
             result = guard.redact_text(result)
-        return {
+        record = {
             "name": tc.name,
             "arguments": _shorten(args, _RECORD_ARG_CHARS),
             "status": status or _tool_status(output),
             "result": _shorten(result, _RECORD_RESULT_CHARS),
         }
+        tool = getattr(self.registry, "tools", {}).get(tc.name)
+        if record["status"] == "ok" and getattr(tool, "gives_source", False):
+            page = json.loads(output)
+            source = {"title": str(page["title"]), "url": str(page["url"])}
+            record["source"] = guard.redact_args(source) if guard is not None else source
+        return record
 
     async def _execute_tool_call(self, tc: ToolCallRequest, turn: _TurnState) -> str:
         """Execute a tool call through the attached registry if available."""

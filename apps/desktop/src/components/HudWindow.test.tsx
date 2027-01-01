@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UseAlfredResult } from "../hooks/useAlfred";
 import type {
@@ -644,6 +644,32 @@ describe("HudWindow", () => {
     expect(safeLink).toHaveAttribute("href", "https://example.com/");
     expect(screen.queryByRole("link", { name: "Bad link" })).not.toBeInTheDocument();
     expect(screen.getByText("Bad link").tagName).toBe("SPAN");
+  });
+
+  it("lists only the pages that were really opened as sources", () => {
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        messages: [
+          {
+            id: "a1",
+            role: "assistant",
+            content: "It opened in May. See also [another page](https://example.org/unread).",
+            sources: [{ title: "Bridge opens", url: "https://example.com/news/bridge" }],
+            createdAt: "2026-12-31T18:11:00Z",
+          },
+        ],
+      }),
+    );
+
+    render(<HudWindow />);
+
+    const sources = within(screen.getByRole("list", { name: "Sources" }));
+    expect(sources.getAllByRole("link")).toHaveLength(1);
+    expect(sources.getByRole("link", { name: "Bridge opens" })).toHaveAttribute(
+      "href",
+      "https://example.com/news/bridge",
+    );
+    expect(sources.getByText("example.com")).toBeInTheDocument();
   });
 
   it("hydrates sessions on connect, refreshes on turn settle, and wires New Chat and Chats tab", async () => {

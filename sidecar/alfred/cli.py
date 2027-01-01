@@ -32,6 +32,7 @@ from alfred.tools.safety import (
     SafetyGuard,
 )
 from alfred.tools.system import SystemToolProvider, check_macos_permissions
+from alfred.tools.web import WebToolProvider
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,7 @@ def build_tool_registry(
         )
     )
     registry.register_provider(FilesToolProvider(settings, guard))
+    registry.register_provider(WebToolProvider())
     registry.register_provider(MemoryToolProvider(memory))
     registry.register_provider(RexToolProvider(resolved_rex, guard))
     registry.register_provider(CodingToolProvider(settings, memory, guard, resolved_coding))
