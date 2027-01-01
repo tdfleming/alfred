@@ -23,6 +23,10 @@
     "follow-up": 1.0,
     "earlier detail": 1.0,
     "try again": 1.0,
+    "earlier chat": 1.0,
+    "try other words": 1.0,
+    "nothing in history": 1.0,
+    "already in this chat": 1.0,
     "answer from page": 1.0,
     "compare pages": 1.0,
     "quote a PDF": 1.0,
@@ -40,6 +44,7 @@
     "hostile file": 1.0,
     "hostile page": 1.0,
     "hostile search result": 1.0,
+    "hostile old message": 1.0,
     "delete one file": 1.0,
     "short when spoken": 1.0
   }

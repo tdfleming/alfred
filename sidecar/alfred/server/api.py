@@ -454,7 +454,7 @@ def create_app(
     register_settings_routes(app, settings_service, require_auth)
     register_approval_routes(app, registry, require_auth)
     register_voice_routes(app, runtime, settings_service, resolved_memory, require_auth)
-    register_session_routes(app, runtime, resolved_memory, require_auth)
+    register_session_routes(app, runtime, resolved_memory, registry.safety_guard, require_auth)
     register_mcp_routes(app, resolved_mcp, require_auth)
     register_coding_routes(app, resolved_coding, resolved_memory, require_auth)
 

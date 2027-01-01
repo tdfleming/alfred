@@ -56,6 +56,7 @@ export function HudWindow() {
     selectSession,
     startNewChat,
     deleteSession,
+    history,
     refreshMcpServers,
     addMcpServers,
     reloadMcpServer,
@@ -321,6 +322,7 @@ export function HudWindow() {
             onRefreshSessions={() => refreshSessions()}
             onSelectSession={selectSession}
             onDeleteSession={deleteSession}
+            history={history}
           />
         </div>
       </div>

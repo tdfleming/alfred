@@ -20,6 +20,7 @@ from alfred.tools.approvals import ApprovalStore
 from alfred.tools.coding import CodingJobManager, CodingToolProvider
 from alfred.tools.eyes import EyesToolProvider, WindowVisibilityHook
 from alfred.tools.files import FilesToolProvider
+from alfred.tools.history import HistoryToolProvider
 from alfred.tools.input import InputToolProvider, is_accessibility_trusted
 from alfred.tools.mcp import MCPManager
 from alfred.tools.memory_tools import MemoryToolProvider
@@ -76,6 +77,7 @@ def build_tool_registry(
     registry.register_provider(WebToolProvider())
     registry.register_provider(SearchToolProvider(settings))
     registry.register_provider(MemoryToolProvider(memory))
+    registry.register_provider(HistoryToolProvider(settings, memory, guard))
     registry.register_provider(RexToolProvider(resolved_rex, guard))
     registry.register_provider(CodingToolProvider(settings, memory, guard, resolved_coding))
 
