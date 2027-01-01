@@ -1,6 +1,6 @@
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -169,13 +169,12 @@ pub fn resolve_binary(name: &str) -> PathBuf {
     resolve_binary_from(name, path_env.as_deref(), &fallbacks)
 }
 
-pub fn build_uv_command(sidecar_dir: &Path, port: u16, token: &str) -> Command {
+pub fn build_uv_command(sidecar_dir: &Path, port: u16) -> Command {
     let mut cmd = Command::new(resolve_binary("uv"));
     cmd.args(["run", "--project"])
         .arg(sidecar_dir)
         .args(["alfred-server", "--port"])
-        .arg(port.to_string())
-        .env("ALFRED_AUTH_TOKEN", token);
+        .arg(port.to_string());
     cmd
 }
 
@@ -185,13 +184,13 @@ const PYTHON_ENTRY: &str = "import sys; sys.path.insert(0, sys.argv.pop(1)); \
 from alfred.main import main; sys.exit(main())";
 
 /// Prepares the Python environment, then becomes the server. The lock file is recorded last, so
-/// an interrupted setup runs again. uv never sees the auth token.
+/// an interrupted setup runs again. uv must not read standard input, which holds the auth token.
 const SETUP_SCRIPT: &str = r#"set -e
 uv=$1 sidecar=$2 venv=$3
 shift 3
 rm -f "$venv/alfred-uv.lock"
-env -u ALFRED_AUTH_TOKEN UV_PROJECT_ENVIRONMENT="$venv" \
-  "$uv" sync --project "$sidecar" --locked --no-dev --no-install-project
+UV_PROJECT_ENVIRONMENT="$venv" \
+  "$uv" sync --project "$sidecar" --locked --no-dev --no-install-project </dev/null
 cp "$sidecar/uv.lock" "$venv/alfred-uv.lock"
 exec "$venv/bin/python" "$@"
 "#;
@@ -217,7 +216,6 @@ fn build_bundled_command(
     venv: &Path,
     needs_setup: bool,
     port: u16,
-    token: &str,
 ) -> Command {
     let mut cmd = if needs_setup {
         let mut cmd = Command::new("/bin/sh");
@@ -233,8 +231,7 @@ fn build_bundled_command(
     cmd.args(["-B", "-c", PYTHON_ENTRY])
         .arg(sidecar_dir)
         .arg("--port")
-        .arg(port.to_string())
-        .env("ALFRED_AUTH_TOKEN", token);
+        .arg(port.to_string());
     cmd
 }
 
@@ -366,20 +363,22 @@ impl SidecarSupervisor {
 
         let mut health_timeout = DEFAULT_HEALTH_TIMEOUT;
         let mut cmd = match &source {
-            SidecarSource::Project(dir) => build_uv_command(dir, port, &token),
+            SidecarSource::Project(dir) => build_uv_command(dir, port),
             SidecarSource::Bundled(dir) => {
                 let venv = bundled_venv_dir()?;
                 let needs_setup = venv_needs_setup(dir, &venv);
                 if needs_setup {
                     health_timeout = SETUP_HEALTH_TIMEOUT;
                 }
-                build_bundled_command(dir, &venv, needs_setup, port, &token)
+                build_bundled_command(dir, &venv, needs_setup, port)
             }
         };
         if resume {
             cmd.arg("--resume");
         }
-        cmd.stdin(Stdio::null())
+        // Other programs can read a process's environment and arguments, but not this pipe.
+        cmd.arg("--token-stdin")
+            .stdin(Stdio::piped())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
 
@@ -394,9 +393,13 @@ impl SidecarSupervisor {
             });
         }
 
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|err| format!("Failed to start the sidecar: {err}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // If this fails, the sidecar exits, which the health check reports.
+            let _ = writeln!(stdin, "{token}");
+        }
         let pgid = child.id();
 
         Ok(Self {
@@ -887,9 +890,9 @@ mod tests {
     }
 
     #[test]
-    fn test_build_uv_command_passes_port_and_token() {
+    fn test_build_uv_command_passes_port() {
         let sidecar_dir = PathBuf::from("/tmp/example-repo/sidecar");
-        let cmd = build_uv_command(&sidecar_dir, 43210, "deadbeef");
+        let cmd = build_uv_command(&sidecar_dir, 43210);
         assert_eq!(Path::new(cmd.get_program()).file_name(), Some(OsStr::new("uv")));
         let args: Vec<String> = cmd
             .get_args()
@@ -906,12 +909,6 @@ mod tests {
                 "43210",
             ]
         );
-        let token_env = cmd
-            .get_envs()
-            .find(|(k, _)| *k == "ALFRED_AUTH_TOKEN")
-            .and_then(|(_, v)| v)
-            .map(|v| v.to_string_lossy().into_owned());
-        assert_eq!(token_env.as_deref(), Some("deadbeef"));
     }
 
     #[test]
@@ -1016,13 +1013,16 @@ mod tests {
         };
         let uv = base.join("uv");
         let run = || {
-            Command::new("/bin/sh")
+            let mut child = Command::new("/bin/sh")
                 .args(["-c", SETUP_SCRIPT, "alfred-setup"])
                 .args([&uv, &sidecar, &venv])
                 .args(["-B", "two words"])
-                .env("ALFRED_AUTH_TOKEN", "secret")
-                .output()
-                .unwrap()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let _ = child.stdin.take().unwrap().write_all(b"secret\n");
+            child.wait_with_output().unwrap()
         };
 
         assert!(venv_needs_setup(&sidecar, &venv));
@@ -1032,9 +1032,9 @@ mod tests {
 
         write_script(
             &venv.join("bin/python"),
-            "#!/bin/sh\nprintf '%s|' \"$@\" \"$ALFRED_AUTH_TOKEN\" \"$UV_PROJECT_ENVIRONMENT\"\n",
+            "#!/bin/sh\nread -r token\nprintf '%s|' \"$@\" \"$token\" \"$UV_PROJECT_ENVIRONMENT\"\n",
         );
-        write_script(&uv, "#!/bin/sh\necho \"uv:${ALFRED_AUTH_TOKEN:-none}\"\n");
+        write_script(&uv, "#!/bin/sh\nread -r token\necho \"uv:${token:-none}\"\n");
         let output = String::from_utf8(run().stdout).unwrap();
         // The server gets the token but not uv's environment setting; uv gets no token.
         assert_eq!(output, "uv:none\n-B|two words|secret||");

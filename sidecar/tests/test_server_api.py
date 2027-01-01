@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import socket
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -1260,7 +1262,6 @@ def test_sessions_endpoints_return_409_while_chat_turn_is_active(tmp_path: Path)
 
 
 def test_mcp_server_endpoints_auth_upsert_update_reload_delete(tmp_path: Path) -> None:
-    import sys
 
     fake_script = tmp_path / "api_fake_mcp.py"
     fake_script.write_text(
@@ -1840,8 +1841,6 @@ def test_stop_endpoint_cancels_running_coding_jobs(tmp_path: Path) -> None:
 
 
 def test_auth_token_is_not_inherited_by_child_processes(monkeypatch) -> None:
-    import subprocess
-    import sys
 
     from alfred.main import resolve_auth_token
 
@@ -1919,3 +1918,30 @@ def test_microphone_stays_off_when_the_server_is_replaced(tmp_path: Path) -> Non
     # Opening Alfred again turns voice on, and forgets the earlier choice.
     assert run(resume=False).started
     assert run(resume=True).started
+
+
+def test_piped_token_is_not_visible_to_other_programs() -> None:
+    script = (
+        "import os, subprocess, sys\n"
+        "from alfred.main import read_token_from_stdin\n"
+        "token = read_token_from_stdin()\n"
+        "listing = subprocess.run(['ps', 'eww', '-p', str(os.getpid())], capture_output=True, text=True)\n"
+        "child = subprocess.run(['cat'], capture_output=True, text=True)\n"
+        "print(token, token in listing.stdout, repr(child.stdout))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], input="tok-987\nrest\n", capture_output=True, text=True
+    )
+    assert result.stdout.split() == ["tok-987", "False", "''"], result.stderr
+
+
+def test_server_refuses_to_start_without_a_piped_token() -> None:
+    result = subprocess.run(
+        [sys.executable, "-c", "import sys; from alfred.main import main; sys.exit(main())"]
+        + ["--token-stdin", "--no-voice"],
+        input="\n",
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "No auth token" in result.stderr

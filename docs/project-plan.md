@@ -145,7 +145,7 @@ All 5 foundational v1 stages plus six post-v1 milestones are implemented and tes
      - `apps/desktop/src/hooks/useAlfred.ts` (~1,015 lines) manages WebSocket lifecycle, capture hooks, chat streaming, sessions, memories, logs, MCP servers, and coding jobs in a single React hook.
   2. **Unified workspace commands:** There is no root `package.json` or `Makefile`/`justfile` yet to run full-stack verification (`pytest` + `cargo test` + `pnpm test` + `pnpm build`) in one command from the repo root.
   3. **Sidecar resilience:** The shell restarts a sidecar that stops, up to three times in ten minutes, then offers a **Restart** button. It does not detect one that is running but stuck; use **Restart Backend** in the menu bar.
-  4. **Known safety gaps (from PR #3 and the capability analysis):** `run_shell` can still read credential files once approved, and in development the `uv` launcher process still holds `ALFRED_AUTH_TOKEN` in its own environment (the installed app no longer uses that launcher). The private data check does not cover saved memories, coding agents already allowed for a project, MCP servers not marked as public web, or plugin tools, which have no data labels unless they declare them.
+  4. **Known safety gaps (from PR #3 and the capability analysis):** `run_shell` can still read credential files once approved. The private data check does not cover saved memories, coding agents already allowed for a project, MCP servers not marked as public web, or plugin tools, which have no data labels unless they declare them.
   5. **Voice latency trade-off (from PR #4):** Spoken replies wait until the model finishes writing, because speech cannot be withdrawn. In single runs on the development Mac, text was ready to speak after 0.26s instead of 0.12s for a short answer, and 2.6s instead of 1.3s for about 150 words.
 
 ---
@@ -164,7 +164,7 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 
 1. ✅ **Settings store and modal** for persona, model, voice, safety, coding and privacy. Approval rules are added with item 2, and mail and calendar choices with Phase C.
 2. ✅ **Approval rules:** allow once, for this chat, or always within a shown scope. Built-in blocks cannot be overridden.
-3. **Safety gaps:** ✅ private data check before outbound tools, per-project approval for coding agents, destructive MCP tools always ask, reduced MCP environment, and the recursive delete change. Still to do: launcher token.
+3. ✅ **Safety gaps:** private data check before outbound tools, per-project approval for coding agents, destructive MCP tools always ask, reduced MCP environment, the recursive delete change, and the access token passed through a pipe so other programs cannot read it.
 4. **Agent reliability:** ✅ token-based history instead of a 30-message cutoff, tool argument validation, and a first [evaluation suite](evaluations.md) against the local model.
 5. ✅ **Sidecar recovery:** automatic restart, `restart_sidecar` command and tray action.
 6. **Code structure:** split `server/api.py` into routers and `useAlfred.ts` into smaller hooks as these areas are touched; add a root task runner for development, full tests and install.
