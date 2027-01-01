@@ -28,8 +28,10 @@ MAX_REDIRECTS = 5
 # The local model reads this in about two seconds.
 MAX_TEXT_CHARS = 20_000
 MAX_HEADINGS = 60
-# With less text than this, a page that runs scripts may have more to show in a browser.
-_SHORT_PAGE_CHARS = 200
+# With less text than this and no line as long as a sentence, a page that runs scripts has
+# probably sent only its menus.
+_SHORT_PAGE_CHARS = 1_000
+_SENTENCE_CHARS = 60
 # A longer page than this has content, even if it also mentions JavaScript.
 _MAX_NOTICE_CHARS = 1_000
 _NEEDS_SCRIPT_RE = re.compile(
@@ -341,8 +343,16 @@ async def read_page(url: str, find: str = "") -> dict[str, Any]:
                     f"This page needs a browser to show its content. {_SUGGEST_BROWSER}",
                     "needs_browser",
                 )
-            if len(text) < _SHORT_PAGE_CHARS and content["has_script"]:
-                note = "Very little text was found. A browser may show more."
+            if (
+                content["has_script"]
+                and len(text) < _SHORT_PAGE_CHARS
+                and max(map(len, text.splitlines()), default=0) < _SENTENCE_CHARS
+            ):
+                note = (
+                    "Only scraps such as menus were found, so the page's real content is probably "
+                    "missing. Unless the answer is plainly here, tell the user that the page could "
+                    "not be read properly without a browser. Do not fill the gaps from memory."
+                )
             blocks = re.split(r"\n\s*\n", text)
     if not any(block.strip() for block in blocks):
         raise PageError("No readable text was found at this address.")
