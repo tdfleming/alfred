@@ -5,6 +5,7 @@ Tick each one off, or note what went wrong. Update Alfred first, in **Settings â
 
 ## Reading a message before it is sent (0.18.0)
 
+- Hyperbox can't send mail for Alfred yet, so these need another mail server that can.
 - [ ] Ask Alfred to email yourself. The HUD shows the whole message, laid out like an email.
 - [ ] Change the text and choose **Send with changes**. The changed text arrives, and Alfred reports it.
 - [ ] From the Orb, the same request offers only **Deny** and **Reviewâ€¦**.
