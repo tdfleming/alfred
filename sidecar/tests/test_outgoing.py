@@ -95,6 +95,8 @@ def sender(tmp_path: Path) -> Sender:
         ("forward-message", True), ("send_draft", True), ("post_message", True),
         ("create_draft", False), ("draft_reply", False), ("create_reply_draft", False),
         ("list_emails", False), ("search_sent", False), ("resend_settings", False),
+        ("cancel_send", False), ("delete_post", False), ("get_reply", False),
+        ("send_delete_notice", True), ("respond_to_invitation", True),
     ],
 )
 def test_sending_tools_are_recognized(name: str, sends: bool) -> None:

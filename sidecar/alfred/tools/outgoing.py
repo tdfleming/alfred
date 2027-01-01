@@ -15,6 +15,11 @@ REVIEW_SECONDS = 600.0
 _SEND_RE = re.compile(
     r"(?:^|[^a-z])(?:send|reply|forward|respond|post|publish|compose|share|invite)(?:$|[^a-z])"
 )
+# When one of these comes first, as in "cancel_send" or "delete_post", nothing is sent.
+_OTHER_ACTION_RE = re.compile(
+    r"(?:^|[^a-z])(?:cancel|undo|recall|stop|delete|remove|get|list|read|search|find|count)"
+    r"(?:$|[^a-z])"
+)
 _DRAFT_RE = re.compile(r"(?:^|[^a-z])drafts?(?:$|[^a-z])")
 _RECIPIENTS = {
     "to": "To", "recipient": "To", "recipients": "To", "toaddress": "To", "toaddresses": "To",
@@ -65,7 +70,9 @@ class OutgoingMessage(BaseModel):
 def sends_message(name: str) -> bool:
     """Return whether a tool, going by its name, sends something to other people."""
     words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
-    if not _SEND_RE.search(words):
+    send = _SEND_RE.search(words)
+    other = _OTHER_ACTION_RE.search(words)
+    if send is None or (other is not None and other.start() < send.start()):
         return False
     # "draft_reply" only saves a draft, but "send_draft" sends one.
     return not _DRAFT_RE.search(words) or re.search(r"(?:^|[^a-z])send(?:$|[^a-z])", words) is not None
