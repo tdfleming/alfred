@@ -379,9 +379,25 @@ print(json.dumps({{"result": "Answer with secret hbk_secret1234567890abcd", "ses
     set_res = json.loads(await registry.execute("set_active_project", {"project": "demoapp"}))
     assert set_res["active_project"] == str(proj.resolve())
 
+    assert resolve_project_path(
+        "active", settings=settings, memory=memory, safety_guard=guard
+    ) == (str(proj.resolve()), "")
+
+    # Leaving the project out must not quietly use the active one.
+    for name in ("ask_coding_agent", "run_coding_task"):
+        refused = json.loads(await registry.execute(name, {"prompt": "Explain layout"}))
+        assert refused["status"] == "invalid_arguments" and "project" in refused["error"]
+        # The approval card names the folder that will really be used.
+        describe = registry.tools[name].summary_builder
+        assert describe is not None
+        assert describe({"project": "DEMOAPP"}).endswith(f" in {proj.resolve()}")
+    assert not record_file.exists()
+
     # Fast inline plan query (also checks secret redaction and PATH injection)
     ask_res = json.loads(
-        await registry.execute("ask_coding_agent", {"prompt": "Explain layout"})
+        await registry.execute(
+            "ask_coding_agent", {"prompt": "Explain layout", "project": "demoapp"}
+        )
     )
     assert ask_res["status"] == "completed"
     assert ask_res["backgrounded"] is False
@@ -398,7 +414,7 @@ print(json.dumps({{"result": "Answer with secret hbk_secret1234567890abcd", "ses
 
     # Slow edit job goes background immediately and can be cancelled
     run_res = json.loads(
-        await registry.execute("run_coding_task", {"prompt": "SLOW_TASK refactor"})
+        await registry.execute("run_coding_task", {"prompt": "SLOW_TASK refactor", "project": str(proj)})
     )
     assert run_res["status"] == "running"
     assert run_res["backgrounded"] is True
