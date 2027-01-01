@@ -55,6 +55,30 @@ ROUND_LIMIT_REPLY = (
 )
 STOPPED_NOTE = "(Stopped before replying.)"
 
+# Always part of the prompt, whatever persona the user has set. Changes here should be measured
+# with the evaluations (docs/evaluations.md).
+RULES = """Rules:
+- You can act only by calling tools. Saving, remembering, opening, changing or sending anything takes a tool call every time, however small the request.
+- Say something is done only if a tool result in this turn shows it. Otherwise say plainly that it is not done.
+- Pass on every detail the user gives, such as a project, folder or person, as the matching tool argument."""
+# The opening of a reply that reports finished work. Checked only if no tool was used.
+_CLAIMS_DONE_RE = re.compile(
+    r"\b(?:done|saved|noted|stored|remembered|sent|opened|closed|deleted|removed|created|added|"
+    r"updated|changed|moved|scheduled|started|(?:is|now|volume|timer) set)\b",
+    re.IGNORECASE,
+)
+_CLAIM_OPENING_CHARS = 120
+CLAIM_CHECK = (
+    "(Automatic check, not from the user: you used no tools for the last message, so nothing was "
+    "done. If it asked for an action, call the tool for it now. If not, answer it again. Do not "
+    "mention this check.)"
+)
+# Added to a spoken request only, and not saved with the chat.
+VOICE_NOTE = (
+    "(Spoken request: your reply will be read aloud. Answer in one to three short sentences of "
+    "plain speech, without lists, headings or Markdown. Offer more detail instead of giving it.)"
+)
+
 # Limits for tool activity remembered between turns.
 _RECORD_RESULT_CHARS = 500
 _RECORD_ARG_CHARS = 200
@@ -273,7 +297,7 @@ class Agent:
 
     def build_system_prompt(self) -> str:
         """Build the system prompt combining configured persona, active project, and memories."""
-        parts = [self.settings.persona.strip()]
+        parts = [self.settings.persona.strip(), RULES]
         active_project = self.memory.get_kv("active_project")
         if active_project:
             parts.append(f"Active coding project: {active_project}")
@@ -370,7 +394,12 @@ class Agent:
                 messages: list[dict[str, Any]] = [
                     {"role": "system", "content": system_prompt},
                     *_replay_history(history),
-                    {"role": "user", "content": user_text},
+                    {
+                        "role": "user",
+                        "content": f"{user_text}\n\n{VOICE_NOTE}"
+                        if input_source == "voice"
+                        else user_text,
+                    },
                 ]
 
                 effort = resolve_effort(self.effort_mode, user_text, input_source=input_source)
@@ -409,6 +438,7 @@ class Agent:
     ) -> str:
         """Alternate completions and tool calls until there is a final reply ("" if cancelled)."""
         retried_empty = False
+        checked_claim = False
         tool_rounds = 0
 
         while tool_rounds < self.MAX_TOOL_ROUNDS:
@@ -436,6 +466,21 @@ class Agent:
                     return await self._say(io, OUTPUT_LIMIT_REPLY)
                 tool_rounds += 1
                 await self._run_tools(messages, rnd, turn, io, records)
+                continue
+
+            if (
+                text
+                and tools
+                and not records
+                and not checked_claim
+                and rnd.finish_reason != "length"
+                and _CLAIMS_DONE_RE.search(text[:_CLAIM_OPENING_CHARS])
+            ):
+                checked_claim = True
+                if not io.hold_drafts:
+                    await self._discard_draft(io)
+                messages.append({"role": "assistant", "content": text})
+                messages.append({"role": "user", "content": CLAIM_CHECK})
                 continue
 
             if text:

@@ -673,3 +673,68 @@ def test_memory_store_adds_tool_records_to_existing_database(tmp_path: Path) -> 
         ("old", []),
         ("new", [{"name": "t"}]),
     ]
+
+
+async def test_spoken_requests_ask_for_a_short_answer_without_saving_the_note(
+    tmp_path: Path,
+) -> None:
+    client = _ScriptedClient([ChatChunk(delta_text="Warm.")], [ChatChunk(delta_text="Yes.")])
+    agent = _scripted_agent(tmp_path, client, _ScriptedRegistry())
+    await agent.run_turn("How is it?", input_source="voice")
+    await agent.run_turn("Sure?")
+    spoken, typed = client.requests
+    assert spoken[-1]["content"].startswith("How is it?\n\n(Spoken request:")
+    assert [m["content"] for m in typed[1:]] == ["How is it?", "Warm.", "Sure?"]
+
+
+async def test_rules_apply_whatever_the_persona(tmp_path: Path) -> None:
+    client = _ScriptedClient([ChatChunk(delta_text="Arr.")])
+    agent = _scripted_agent(tmp_path, client, _ScriptedRegistry())
+    agent.settings.persona = "You are a pirate."
+    await agent.run_turn("Hi")
+    system = client.requests[0][0]["content"]
+    assert system.startswith("You are a pirate.")
+    assert "only by calling tools" in system
+
+
+class _RegistryWithTools(_ScriptedRegistry):
+    def openai_schemas(self) -> list[dict[str, Any]]:
+        return [{"type": "function", "function": {"name": "write_note"}}]
+
+
+@pytest.mark.parametrize("can_withdraw", [True, False])
+async def test_claiming_an_action_without_a_tool_is_caught(
+    tmp_path: Path, can_withdraw: bool
+) -> None:
+    client = _ScriptedClient(
+        [ChatChunk(delta_text="Saved the note.")],
+        [_call(name="write_note")],
+        [ChatChunk(delta_text="Saved it.")],
+    )
+    registry = _RegistryWithTools({"ok": True})
+    agent = _scripted_agent(tmp_path, client, registry)
+    events: list[str] = []
+    reply = await agent.run_turn(
+        "Save a note",
+        on_delta=events.append,
+        on_draft_discarded=(lambda: events.append("<withdrawn>")) if can_withdraw else None,
+    )
+    assert reply == "Saved it."
+    assert registry.calls == ["write_note"]
+    shown = ["Saved the note.", "<withdrawn>", "Saved it."] if can_withdraw else ["Saved it."]
+    assert events == shown
+    # The check is not part of the saved chat.
+    saved = [m["content"] for m in agent.memory.get_messages(agent.session_id or "")]
+    assert saved == ["Save a note", "Saved it."]
+
+
+async def test_the_claim_check_happens_once_and_only_when_needed(tmp_path: Path) -> None:
+    client = _ScriptedClient(
+        [ChatChunk(delta_text="Done already.")],
+        [ChatChunk(delta_text="Noted, as before.")],
+        [ChatChunk(delta_text="Canberra.")],
+    )
+    agent = _scripted_agent(tmp_path, client, _RegistryWithTools())
+    assert await agent.run_turn("Is it done?") == "Noted, as before."
+    assert await agent.run_turn("Capital of Australia?") == "Canberra."
+    assert len(client.requests) == 3

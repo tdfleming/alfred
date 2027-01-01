@@ -19,7 +19,10 @@ class MemoryToolProvider:
         return [
             Tool(
                 name="remember_fact",
-                description="Save a persistent fact about the user or their preferences.",
+                description=(
+                    "Save a persistent fact about the user or their preferences. Call this whenever "
+                    "the user asks you to remember something; nothing is remembered otherwise."
+                ),
                 parameters={
                     "type": "object",
                     "properties": {
