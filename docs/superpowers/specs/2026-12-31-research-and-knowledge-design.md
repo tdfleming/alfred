@@ -106,7 +106,7 @@ Results need a search service. These facts were read on the services' own pages 
 
 **5. Skills.** [Designed separately](2027-01-01-skills-design.md). Folders with a [`SKILL.md`](https://agentskills.io/specification) file. Only names and descriptions are in the prompt until a skill is used. Skills **never grant permission:** the format's `allowed-tools` field is ignored. Installed from a local folder or a fixed Git commit after showing the contents, with no marketplace.
 
-**6. Folder search.** Only folders the user picks. Full-text search first, with citations to the file and page. Protected files are never indexed.
+**6. Folder search.** [Designed separately](2027-01-01-folder-search-design.md). Only folders the user picks. Full-text search first, with citations to the file and page. Protected files are never indexed.
 
 **7. Agent browser trial.** [agent-browser](https://github.com/vercel-labs/agent-browser) and [Obscura](https://github.com/h4ckf0r0day/obscura) on the same tasks, including the five pages that step 1 could not read. agent-browser can [limit which sites it contacts](https://agent-browser.dev/security), though its documentation says this is not a full firewall.
 
