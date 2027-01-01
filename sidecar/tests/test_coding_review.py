@@ -25,6 +25,22 @@ import json, sys, time, os, pathlib, subprocess
 args = sys.argv[1:]
 prompt = args[args.index("-p") + 1]
 def say(**m): print(json.dumps({"session_id": "s-1", **m}), flush=True)
+def permit(name, **given):
+    """Ask the way Claude Code does, through the MCP server it is told to start."""
+    server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["alfred_ask"]
+    with subprocess.Popen([server["command"], *server["args"]], text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+        def call(i, method, **params):
+            p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\\n")
+            p.stdin.flush(); return json.loads(p.stdout.readline())["result"]
+        call(1, "initialize", protocolVersion="2025-11-25")
+        server, _, tool = args[args.index("--permission-prompt-tool") + 1].removeprefix("mcp__").partition("__")
+        assert server == "alfred_ask" and call(2, "tools/list")["tools"][0]["name"] == tool
+        found = call(3, "tools/call", name=tool, arguments={"tool_name": name, "input": given})
+        p.stdin.close()
+    return json.loads(found["content"][0]["text"])
+def note(value):
+    with open("notes", "a") as f: f.write(json.dumps(value) + "\\n")
 def use(name, **given): say(type="assistant", message={"content": [{"type": "tool_use", "id": "t", "name": name, "input": given}]})
 say(type="system", subtype="init")
 pathlib.Path(__file__).with_name("args.json").write_text(json.dumps([args, os.getcwd()]))
@@ -47,6 +63,10 @@ def ask(kind, title, **more):
     send(id="p1", method="session/request_permission", params={"sessionId": "a-1", "toolCall": call,
          "options": [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]})
     return read()["result"]["outcome"].get("optionId") == "yes"
+def form(**fields):
+    send(id="e1", method="elicitation/create", params={"sessionId": "a-1", "mode": "form",
+         "message": "A question.", "requestedSchema": {"type": "object", "properties": fields}})
+    return read()["result"]
 def run(command): return ask("execute", command, rawInput={"CommandLine": command})
 turn = 0
 while True:
@@ -56,7 +76,7 @@ while True:
         text("An old reply."); send(id=m["id"], result={})
     elif k == "session/prompt":
         turn += 1; prompt = m["params"]["prompt"][0]["text"]
-        if prompt.startswith("That was refused"): text("Did the rest."); ok = True
+        if "Carry on without it" in prompt: text("Did the rest."); ok = True
         else: exec(prompt)
         send(id=m["id"], result={"stopReason": "end_turn"})
     elif "id" in m: send(id=m["id"], result={})
@@ -90,7 +110,7 @@ def shop(tmp_path: Path) -> Path:
 class Bench:
     """A job manager with stand-in agents."""
 
-    def __init__(self, tmp_path: Path, **coding: Any) -> None:
+    def __init__(self, tmp_path: Path, can_ask: bool = False, **coding: Any) -> None:
         bin_folder = tmp_path / "bin"
         bin_folder.mkdir(exist_ok=True)
         for name, text in (("claude", CLAUDE), ("agy", AGY)):
@@ -110,9 +130,24 @@ class Bench:
             self.settings, self.memory, self.guard, RexClient(self.settings, self.guard),
             on_job_updated=lambda job, _announce: self.updates.append(
                 (job.status, job.steps[-1] if job.steps else "")),
+            can_ask=can_ask,
         )
         provider = CodingToolProvider(self.settings, self.memory, self.guard, self.manager)
         self.tools = {tool.name: tool for tool in provider.get_tools()}
+
+    async def begin(self, folder: Path, prompt: str, agent: str = "claude") -> str:
+        job, _ = await self.manager.start_job(
+            agent=agent, mode="edit", project_path=str(folder), prompt=prompt)
+        return job.id
+
+    async def asked(self, job_id: str) -> dict[str, Any]:
+        for _ in range(500):
+            job = self.memory.get_coding_job(job_id)
+            assert job is not None and job.status == "running", job
+            if job.request is not None:
+                return job.request
+            await asyncio.sleep(0.01)
+        raise AssertionError("The agent did not ask.")
 
     async def finish(self, job_id: str) -> CodingJobRecord:
         while (task := self.manager._tasks.get(job_id)) is not None:
@@ -166,6 +201,132 @@ async def test_a_job_works_in_its_own_copy(tmp_path: Path, shop: Path) -> None:
     assert _git(shop, "log", "--oneline").count("\n") == 1  # Never committed.
     with pytest.raises(CopyError, match="already used"):
         await bench.manager.choose(job.id, use=found["snapshot"])
+
+
+def _notes(job: CodingJobRecord) -> list[Any]:
+    assert job.work_copy is not None, job
+    return [json.loads(line) for line in (Path(job.work_copy["folder"]) / "notes").read_text().splitlines()]
+
+
+async def test_claude_asks_for_permission(tmp_path: Path, shop: Path) -> None:
+    bench = Bench(tmp_path, can_ask=True, job_timeout_seconds=1.5, projects={str(shop): {"test": "true"}})
+    job_id = await bench.begin(shop, """
+for command in ("rm -r build", "rm -r build", "ls > x", "sudo rm -rf /", "true"):
+    note(permit("Bash", command=command, description="Tidy up"))
+note(permit("WebFetch", url="https://example.com"))
+""")
+    first = await bench.asked(job_id)
+    assert (first["title"], first["detail"], first["reason"]) == (
+        "Run this command?", "rm -r build", "Tidy up")
+    await asyncio.sleep(2)  # Longer than the time limit, which doesn't count while waiting.
+    told = bench.tools["get_coding_job"].handler({"job_id": job_id})
+    assert "rm -r build" in told["waiting_for_the_user"]["what"] and "request" not in told
+    with pytest.raises(CopyError, match="no longer waiting"):
+        bench.manager.answer(job_id, "another", allow=True)
+    bench.manager.answer(job_id, first["id"], allow=True, for_job=True)
+
+    second = await _next(bench, job_id, first)
+    assert second["detail"] == "ls > x"  # The same command again was covered.
+    bench.manager.answer(job_id, second["id"], allow=False)
+    third = await _next(bench, job_id, second)  # The blocked and the test command never asked.
+    assert third["title"] == "Use WebFetch?" and "example.com" in third["detail"]
+    bench.manager.answer(job_id, third["id"], allow=True)
+
+    job = await bench.finish(job_id)
+    assert job.status == "completed" and job.request is None
+    notes = _notes(job)
+    assert [item["behavior"] for item in notes] == ["allow", "allow", "deny", "deny", "allow", "allow"]
+    assert notes[0]["updatedInput"] == {"command": "rm -r build", "description": "Tidy up"}
+    assert notes[2]["message"] == "The user said no." and "blocks" in notes[3]["message"]
+    assert "You allowed: rm -r build" in job.steps and "Not allowed: ls > x" in job.steps
+    assert "Blocked: sudo rm -rf /" in job.steps
+
+
+async def _next(bench: Bench, job_id: str, last: dict[str, Any]) -> dict[str, Any]:
+    while (request := await bench.asked(job_id))["id"] == last["id"]:
+        await asyncio.sleep(0.01)
+    return request
+
+
+async def test_claude_asks_a_question(tmp_path: Path, shop: Path) -> None:
+    bench = Bench(tmp_path, can_ask=True)
+    questions = [
+        {"question": "Which?", "options": [{"label": "A", "description": "First"}, {"label": "B"}]},
+        {"question": "Where?", "multiSelect": True, "options": [{"label": "C"}, {"label": "D"}]},
+    ]
+    ask = f"note(permit('AskUserQuestion', questions={questions!r}))"
+    job_id = await bench.begin(shop, f"{ask}; {ask}")
+    request = await bench.asked(job_id)
+    assert [q["text"] for q in request["questions"]] == ["Which?", "Where?"]
+    assert request["questions"][0]["choices"][0] == {"value": "A", "label": "A", "description": "First"}
+    for bad in ({}, {"Which?": [" "]}, {"Other?": ["A"]}):
+        with pytest.raises(ValueError, match="Answer the question first"):
+            bench.manager.answer(job_id, request["id"], allow=True, answers=bad)
+    bench.manager.answer(
+        job_id, request["id"], allow=True, answers={"Which?": ["Neither"], "Where?": ["C", "D"]})
+    again = await _next(bench, job_id, request)
+    bench.manager.answer(job_id, again["id"], allow=False)
+    job = await bench.finish(job_id)
+    answered, refused = _notes(job)
+    assert answered["updatedInput"] == {
+        "questions": questions, "answers": {"Which?": "Neither", "Where?": ["C", "D"]}}
+    assert refused["behavior"] == "deny" and "judgment" in refused["message"]
+
+
+async def test_antigravity_asks(tmp_path: Path, shop: Path) -> None:
+    bench = Bench(tmp_path, can_ask=True)
+    job_id = await bench.begin(shop, """if turn == 1:
+    def note(v): open("notes", "a").write(json.dumps(v) + chr(10))
+    note(run("make all"))
+    one = {"oneOf": [{"const": "1", "title": "Percent"}, {"const": "2", "title": "Fixed"}], "type": "string"}
+    note(form(q1={**one, "title": "Kind?"}, q1_other={"type": "string"}, n={"type": "integer"},
+              ok={"type": "boolean"}))
+    note(form(q1=one, q1_other={"type": "string"}))
+    note(run("make clean"))
+""", agent="agy")
+    first = await bench.asked(job_id)
+    assert (first["detail"], first["kind"]) == ("make all", "permission")
+    bench.manager.answer(job_id, first["id"], allow=True)
+    form = await _next(bench, job_id, first)
+    assert [(q["key"], q["free"], len(q["choices"])) for q in form["questions"]] == [
+        ("q1", True, 2), ("n", True, 0), ("ok", False, 2)]
+    bench.manager.answer(
+        job_id, form["id"], allow=True, answers={"q1": ["2"], "n": ["7"], "ok": ["false"]})
+    typed = await _next(bench, job_id, form)
+    bench.manager.answer(job_id, typed["id"], allow=True, answers={"q1": ["Both"]})
+    last = await _next(bench, job_id, typed)
+    bench.manager.answer(job_id, last["id"], allow=False)
+    job = await bench.finish(job_id)
+    assert _notes(job) == [
+        True, {"action": "accept", "content": {"q1": "2", "n": 7, "ok": False}},
+        {"action": "accept", "content": {"q1_other": "Both"}}, False]
+    assert job.output == "Did the rest."
+    log = (bench.bin / "acp.log").read_text()
+    assert "The user said no. Carry on without it" in log
+
+
+@pytest.mark.parametrize("agent", ["claude", "agy"])
+async def test_waiting_ends_when_cancelled_or_unanswered(
+    tmp_path: Path, shop: Path, monkeypatch: pytest.MonkeyPatch, agent: str
+) -> None:
+    bench = Bench(tmp_path, can_ask=True)
+    prompt = ("note(permit('Bash', command='make'))" if agent == "claude"
+              else "if turn == 1: open('notes', 'w').write(json.dumps(run('make')))")
+    job_id = await bench.begin(shop, prompt, agent)
+    await bench.asked(job_id)
+    await bench.manager.cancel_job(job_id)
+    job = await bench.finish(job_id)
+    assert (job.status, job.request) == ("cancelled", None)
+
+    monkeypatch.setattr("alfred.tools.coding.ANSWER_SECONDS", 0.1)
+    late = await bench.edit(shop, prompt, agent)
+    assert late.status == "completed" and "Not allowed: make" in late.steps
+    if agent == "claude":
+        assert _notes(late)[0]["message"] == "The user did not answer in time."
+
+    job_id = await bench.begin(shop, prompt, agent)
+    monkeypatch.setattr("alfred.tools.coding.ANSWER_SECONDS", 60)
+    await bench.manager.aclose()
 
 
 def _nothing_left(bench: Bench, shop: Path) -> None:
@@ -396,6 +557,11 @@ def test_review_routes(tmp_path: Path, shop: Path) -> None:
         kept = client.get(f"{at}/review").json()["snapshot"]
         assert client.post(f"{at}/use", json={"snapshot": kept}).json()["job"]["outcome"] == "used"
         assert "2\n" in (shop / "cart.py").read_text()
+        answer = {"request_id": "x", "allow": True}
+        assert client.post(f"{at}/answer", json=answer).status_code == 409
+        del client.headers["Authorization"]
+        assert client.post(f"{at}/answer", json=answer).status_code == 401
+        client.headers["Authorization"] = "Bearer t"
         gone = client.post(f"{at}/discard")
         assert gone.status_code == 409 and "already used" in gone.json()["detail"]
 

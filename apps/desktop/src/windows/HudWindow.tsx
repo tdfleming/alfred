@@ -258,6 +258,7 @@ export function HudWindow() {
   const isBusy = sending || messages.some((m) => m.streaming);
   const mcpConnectedCount = mcpServers.filter((s) => s.connected).length;
   const runningJobsCount = codingJobs.filter((j) => j.status === "running").length;
+  const waitingJobs = codingJobs.filter((j) => j.status === "running" && j.request);
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
@@ -289,6 +290,24 @@ export function HudWindow() {
           onOpenUpdates={openUpdates}
           onOpenSettings={openSettings}
         />
+
+        {waitingJobs.length > 0 && !jobsOpen && (
+          <div
+            role="status"
+            className="flex items-center justify-center gap-3 border-b border-amber-400/40 bg-amber-950/40 px-4 py-1.5 text-xs text-amber-100"
+          >
+            {waitingJobs.length === 1
+              ? `${waitingJobs[0].agent} is waiting for your answer.`
+              : `${waitingJobs.length} coding jobs are waiting for your answer.`}
+            <button
+              type="button"
+              onClick={() => setJobsOpen(true)}
+              className="rounded-md bg-amber-500/90 px-2.5 py-0.5 font-semibold text-slate-950 hover:bg-amber-400"
+            >
+              Answer
+            </button>
+          </div>
+        )}
 
         <div className="flex min-h-0 flex-1">
           <TelemetryRail

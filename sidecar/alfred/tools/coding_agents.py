@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from alfred.tools.coding_requests import AgentAnswer, AgentRequest, Ask, from_form, permission, to_form
+
 OnStep = Callable[[str], None]
 STREAM_LIMIT = 8 * 1024 * 1024
 _MAX_STEP_CHARS = 160
@@ -24,9 +26,8 @@ _CANCEL_SECONDS = 2.0
 # How often Antigravity is told to carry on, since it ends its turn when refused.
 _MAX_CARRY_ONS = 5
 _CARRY_ON = (
-    "That was refused, because nobody is here to approve it. Carry on without it and don't work "
-    "around it. If nothing else is left to do, say in a few sentences what you did and what you "
-    "could not do."
+    "{reason} Carry on without it and don't work around it. If nothing else is left to do, say in "
+    "a few sentences what you did and what you could not do."
 )
 
 
@@ -40,7 +41,7 @@ class AgentResult:
     session_id: str | None = None
 
 
-def _one_line(text: str) -> str:
+def one_line(text: str) -> str:
     line = " ".join(text.split())
     return line if len(line) <= _MAX_STEP_CHARS else f"{line[: _MAX_STEP_CHARS - 1]}…"
 
@@ -121,7 +122,7 @@ def describe_claude_event(event: dict[str, Any], cwd: str, commands: dict[str, s
     """Return the steps in one line of Claude Code's output. Remembers commands by their number."""
     if event.get("type") == "system" and event.get("subtype") == "permission_denied":
         what = commands.get(str(event.get("tool_use_id"))) or event.get("tool_name") or "a tool"
-        return [_one_line(f"Not allowed: {what}")]
+        return [one_line(f"Not allowed: {what}")]
     if event.get("type") != "assistant":
         return []
     message = event.get("message")
@@ -144,7 +145,7 @@ def describe_claude_event(event: dict[str, Any], cwd: str, commands: dict[str, s
             steps.append(f"Searching for {given.get('pattern') or 'files'}")
         elif name:
             steps.append(f"Using {name}")
-    return [_one_line(step) for step in steps]
+    return [one_line(step) for step in steps]
 
 
 async def run_printing_agent(
@@ -207,8 +208,7 @@ class AcpAgent:
     process: asyncio.subprocess.Process
     cwd: str
     on_step: OnStep
-    # Commands that may run without asking, exactly as written.
-    allowed: frozenset[str] = frozenset()
+    ask: Ask
     session_id: str | None = None
     _next: int = 0
     _waiting: dict[int, asyncio.Future[Any]] = field(default_factory=dict)
@@ -216,7 +216,8 @@ class AcpAgent:
     _cancelled: bool = False
     _message: str = ""
     _message_id: Any = None
-    _refused: bool = False
+    _refused: str = ""
+    _answering: set[asyncio.Task[None]] = field(default_factory=set)
 
     async def _send(self, message: dict[str, Any]) -> None:
         assert self.process.stdin is not None
@@ -242,26 +243,45 @@ class AcpAgent:
             os.path.realpath(self.cwd)
         )
 
-    def _may(self, call: dict[str, Any]) -> bool:
-        """Allow only edits in the project, and commands the user saved for it."""
-        given = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
-        if call.get("kind") == "execute":
-            folder = given.get("Cwd") or given.get("cwd") or self.cwd
-            return str(given.get("CommandLine") or "").strip() in self.allowed and self._inside(folder)
+    def _edits_project(self, call: dict[str, Any]) -> bool:
         places = call.get("locations")
         return call.get("kind") == "edit" and isinstance(places, list) and bool(places) and all(
             isinstance(place, dict) and self._inside(place.get("path")) for place in places
         )
 
+    def _describe(self, call: dict[str, Any]) -> AgentRequest:
+        given = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
+        title = str(call.get("title") or "a tool")
+        command = given.get("CommandLine")
+        if call.get("kind") == "execute" and isinstance(command, str):
+            folder = str(given.get("Cwd") or given.get("cwd") or self.cwd)
+            return permission(
+                "Run this command?", command, folder=folder, command=command,
+                reason=str(given.get("toolSummary") or ""),
+            )
+        detail = json.dumps(given, ensure_ascii=False, indent=2) if given else title
+        return permission(f"Allow: {title}"[:500], detail, folder=self.cwd)
+
     async def _answer(self, message: dict[str, Any]) -> None:
         """Answer something the agent asked of Alfred."""
         params = message.get("params") or {}
+        answer = AgentAnswer()
+        if message["method"] == "elicitation/create" and params.get("mode", "form") == "form":
+            if not self._cancelled:
+                answer = await self.ask(from_form(params))
+            result = {"action": "cancel"} if self._cancelled else to_form(params, answer)
+            await self._send({"id": message["id"], "result": result})
+            return
         if message["method"] != "session/request_permission":
             error = {"code": -32601, "message": "Not supported."}
             await self._send({"id": message["id"], "error": error})
             return
         call = params.get("toolCall") or {}
-        allow = not self._cancelled and self._may(call)
+        if self._edits_project(call):
+            answer = AgentAnswer(allowed=True)
+        elif not self._cancelled:
+            answer = await self.ask(self._describe(call))
+        allow = answer.allowed
         wanted = "allow_once" if allow else "reject_once"
         option = next((o for o in params.get("options") or () if o.get("kind") == wanted), None)
         if self._cancelled or option is None:
@@ -269,8 +289,7 @@ class AcpAgent:
         else:
             outcome = {"outcome": "selected", "optionId": option.get("optionId")}
         if not allow and not self._cancelled:
-            self._refused = True
-            self.on_step(_one_line(f"Not allowed: {call.get('title') or 'a tool'}"))
+            self._refused = answer.reason
         await self._send({"id": message["id"], "result": {"outcome": outcome}})
 
     def _update(self, update: dict[str, Any]) -> None:
@@ -281,7 +300,7 @@ class AcpAgent:
             if update.get("messageId") != self._message_id:
                 self._message_id, self._message = update.get("messageId"), ""
             self._message = (self._message + str(content.get("text") or ""))[:_MAX_KEPT_CHARS]
-            self._refused = False
+            self._refused = ""
         elif kind == "tool_call":
             title = str(update.get("title") or "a tool")
             places = update.get("locations") or [{}]
@@ -289,7 +308,7 @@ class AcpAgent:
             name = _short_path(path, self.cwd) if path else title
             words = {"edit": f"Editing {name}", "read": f"Reading {name}", "execute": f"Running: {title}",
                      "delete": f"Deleting {name}", "search": f"Searching: {title}"}
-            self.on_step(_one_line(words.get(str(update.get("kind")), title)))
+            self.on_step(one_line(words.get(str(update.get("kind")), title)))
 
     async def _listen(self) -> None:
         assert self.process.stdout is not None
@@ -302,7 +321,10 @@ class AcpAgent:
                 if not isinstance(message, dict):
                     continue
                 if "method" in message and "id" in message:
-                    await self._answer(message)
+                    # Separately, so that cancelling still gets through while the user decides.
+                    task = asyncio.create_task(self._answer(message))
+                    self._answering.add(task)
+                    task.add_done_callback(self._answered)
                 elif message.get("method") == "session/update":
                     # Loading an old conversation replays it, which isn't progress.
                     if self._listening:
@@ -316,6 +338,13 @@ class AcpAgent:
             for answer in self._waiting.values():
                 if not answer.done():
                     answer.set_exception(ProtocolError("It stopped unexpectedly."))
+
+    def _answered(self, task: asyncio.Task[None]) -> None:
+        self._answering.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            for answer in self._waiting.values():
+                if not answer.done():
+                    answer.set_exception(ProtocolError(str(error)))
 
     async def cancel(self) -> None:
         """Ask the agent to stop, which also stops commands it is running."""
@@ -331,7 +360,11 @@ class AcpAgent:
     async def _converse(self, prompt: str) -> AgentResult:
         await self._ask("initialize", {
             "protocolVersion": 1,
-            "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
+            "clientCapabilities": {
+                "fs": {"readTextFile": False, "writeTextFile": False},
+                "terminal": False,
+                "elicitation": {"form": {}},
+            },
             "clientInfo": {"name": "alfred", "version": "1"},
         })
         place = {"cwd": self.cwd, "mcpServers": []}
@@ -345,14 +378,14 @@ class AcpAgent:
         self._listening = True
         reason = ""
         for _ in range(1 + _MAX_CARRY_ONS):
-            self._refused, self._message, self._message_id = False, "", None
+            self._refused, self._message, self._message_id = "", "", None
             ended = await self._ask("session/prompt", {
                 "sessionId": self.session_id, "prompt": [{"type": "text", "text": prompt}],
             })
             reason = str(ended.get("stopReason") or "")
             if reason != "end_turn" or not self._refused or self._cancelled:
                 break
-            prompt = _CARRY_ON
+            prompt = _CARRY_ON.format(reason=self._refused)
         if self._cancelled or reason == "cancelled":
             return AgentResult("cancelled", self._message, "", self.session_id)
         if reason != "end_turn":
@@ -374,6 +407,7 @@ class AcpAgent:
             status: Literal["failed", "cancelled"] = "cancelled" if self._cancelled else "failed"
             return AgentResult(status, self._message, said or str(exc), self.session_id)
         finally:
-            listener.cancel()
-            errors.cancel()
-            await asyncio.gather(listener, errors, return_exceptions=True)
+            left = [listener, errors, *self._answering]
+            for task in left:
+                task.cancel()
+            await asyncio.gather(*left, return_exceptions=True)

@@ -99,9 +99,11 @@ class CodingJobRecord(BaseModel):
     tests: dict[str, Any] | None = None
     # What the user chose: "used" or "discarded".
     outcome: str = ""
+    # What the agent is waiting for, as coding_requests.AgentRequest.
+    request: dict[str, Any] | None = None
 
 
-_CODING_JOB_JSON = frozenset({"steps", "work_copy", "tests"})
+_CODING_JOB_JSON = frozenset({"steps", "work_copy", "tests", "request"})
 _CODING_JOB_UPDATABLE_FIELDS = frozenset(
     {
         "prompt",
@@ -110,6 +112,7 @@ _CODING_JOB_UPDATABLE_FIELDS = frozenset(
         "snapshot",
         "tests",
         "outcome",
+        "request",
         "status",
         "cli_session_id",
         "rex_session_id",
@@ -283,6 +286,8 @@ class MemoryStore:
             if "steps" not in columns:
                 for name in ("steps", "work_copy", "snapshot", "tests", "outcome"):
                     conn.execute(f"ALTER TABLE coding_jobs ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+            if "request" not in columns:
+                conn.execute("ALTER TABLE coding_jobs ADD COLUMN request TEXT NOT NULL DEFAULT ''")
             create_indexes(conn)
 
     def add_memory(
@@ -725,6 +730,7 @@ class MemoryStore:
             snapshot=str(row["snapshot"]),
             tests=json.loads(row["tests"] or "null"),
             outcome=str(row["outcome"]),
+            request=json.loads(row["request"] or "null"),
         )
 
     def create_coding_job(
@@ -847,6 +853,7 @@ class MemoryStore:
                 """
                 UPDATE coding_jobs
                 SET status = 'failed',
+                    request = '',
                     error = CASE
                         WHEN error = '' THEN 'Sidecar restarted while job was running.'
                         ELSE error

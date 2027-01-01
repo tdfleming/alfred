@@ -142,7 +142,7 @@ def create_app(
     guard = SafetyGuard(settings)
     resolved_rex = rex_client or RexClient(settings, guard)
     resolved_coding = coding_manager or CodingJobManager(
-        settings, resolved_memory, guard, resolved_rex
+        settings, resolved_memory, guard, resolved_rex, can_ask=True
     )
 
     registry, resolved_confirm = build_tool_registry(
@@ -202,7 +202,8 @@ def create_app(
                 "active_project": resolved_memory.get_kv("active_project"),
             },
         )
-        if not announce or job.status not in {"completed", "failed", "cancelled", "timed_out"}:
+        waiting = job.request is not None
+        if not announce or not waiting and job.status not in {"completed", "failed", "cancelled", "timed_out"}:
             return
         pipeline = runtime.voice_pipeline
         if (
@@ -213,7 +214,10 @@ def create_app(
         ):
             return
         project_name = Path(job.project_path).name or "project"
-        if job.status == "completed":
+        if job.request is not None:
+            needs = "has a question" if job.request["kind"] == "question" else "needs your permission"
+            line = f"{job.agent} {needs} in {project_name}. Please answer it in the Jobs window."
+        elif job.status == "completed":
             line = f"{job.agent} finished your {job.mode} task in {project_name}."
             if job.work_copy is not None:
                 failed = job.tests is not None and not job.tests["passed"]

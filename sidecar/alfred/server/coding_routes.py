@@ -28,6 +28,15 @@ class SendBackBody(BaseModel):
     prompt: str = Field(min_length=1, max_length=20_000)
 
 
+class AnswerBody(BaseModel):
+    """The user's answer to what an agent asked."""
+
+    request_id: str
+    allow: bool
+    for_job: bool = False
+    answers: dict[str, list[str]] = Field(default_factory=dict, max_length=20)
+
+
 async def _or_http_error(work: Awaitable[Any]) -> Any:
     try:
         return await work
@@ -80,6 +89,16 @@ def register_coding_routes(
     @app.post("/api/coding/jobs/{job_id}/send-back", dependencies=[Depends(require_auth)])
     async def post_send_back(job_id: str, body: SendBackBody) -> dict[str, Any]:
         return await changed(jobs_manager.send_back(job_id, body.prompt))
+
+    @app.post("/api/coding/jobs/{job_id}/answer", dependencies=[Depends(require_auth)])
+    async def post_answer(job_id: str, body: AnswerBody) -> dict[str, Any]:
+        try:
+            jobs_manager.answer(
+                job_id, body.request_id, allow=body.allow, for_job=body.for_job, answers=body.answers
+            )
+        except (CopyError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"answered": True}
 
     @app.post("/api/coding/jobs/{job_id}/use", dependencies=[Depends(require_auth)])
     async def post_use(job_id: str, body: UseBody) -> dict[str, Any]:
