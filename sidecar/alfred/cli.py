@@ -16,6 +16,7 @@ from alfred.brain.agent import VALID_EFFORT_MODES, Agent
 from alfred.brain.client import LLMClient, ToolCallRequest
 from alfred.brain.memory import MemoryStore
 from alfred.config import Settings, load_settings
+from alfred.paths import add_usual_tool_folders
 from alfred.tools.apple_calendar import AppleCalendarProvider
 from alfred.tools.apple_mail import AppleMailProvider
 from alfred.tools.approvals import ApprovalStore
@@ -885,6 +886,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Entrypoint for the standalone alfred-cli command."""
+    add_usual_tool_folders()
     parser = argparse.ArgumentParser(description="Alfred standalone CLI")
     parser.add_argument("--config", type=str, default=None, help="Path to settings.yaml")
     parser.add_argument(
