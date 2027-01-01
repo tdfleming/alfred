@@ -1886,3 +1886,36 @@ def test_chat_withdraws_text_streamed_before_a_tool_call(tmp_path: Path) -> None
                 "token_delta",
                 "turn_complete",
             ]
+
+
+def test_microphone_stays_off_when_the_server_is_replaced(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    memory = MemoryStore(settings.db_path)
+
+    def run(*, resume: bool, turn_voice: bool | None = None) -> _FakeVoicePipeline:
+        pipeline = _FakeVoicePipeline()
+        app = create_app(
+            settings,
+            auth_token=_TEST_TOKEN,
+            resume=resume,
+            client=_FakeSplashClient(),
+            memory=memory,
+            agent=_FakeAgent(memory),
+            voice_pipeline=pipeline,
+        )
+        with TestClient(app) as client:
+            status = client.get("/api/status", headers=_auth_headers()).json()
+            assert status["voice_enabled"] is pipeline.started
+            if turn_voice is not None:
+                client.post(
+                    "/api/voice/toggle", json={"enabled": turn_voice}, headers=_auth_headers()
+                )
+        return pipeline
+
+    assert run(resume=False, turn_voice=False).started
+    assert not run(resume=True).started
+    assert not run(resume=True, turn_voice=True).started
+    assert run(resume=True, turn_voice=False).started
+    # Opening Alfred again turns voice on, and forgets the earlier choice.
+    assert run(resume=False).started
+    assert run(resume=True).started

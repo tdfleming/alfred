@@ -59,6 +59,9 @@ class ChatRequest(BaseModel):
     input_source: Literal["text", "voice"] = "text"
 
 
+_VOICE_ENABLED_KEY = "voice_enabled"
+
+
 class ConfirmBody(BaseModel):
     """Request body for POST /api/confirm."""
 
@@ -617,6 +620,7 @@ def create_app(
     auth_token: str,
     start_voice: bool = True,
     *,
+    resume: bool = False,
     client: SplashClient | None = None,
     memory: MemoryStore | None = None,
     agent: Agent | None = None,
@@ -761,7 +765,12 @@ def create_app(
 
         if start_voice and runtime.voice_pipeline is not None:
             try:
-                await runtime.voice_pipeline.start()
+                if resume and resolved_memory.get_kv(_VOICE_ENABLED_KEY) == "false":
+                    # The user turned the microphone off before the last server stopped.
+                    runtime.voice_pipeline.set_enabled(False)
+                else:
+                    resolved_memory.set_kv(_VOICE_ENABLED_KEY, "true")
+                    await runtime.voice_pipeline.start()
             except Exception as exc:
                 logger.exception("Failed to start voice pipeline")
                 await bus.broadcast("error", {"source": "voice_start", "message": str(exc)})
@@ -979,6 +988,7 @@ def create_app(
             await pipeline.start()
         else:
             pipeline.set_enabled(body.enabled)
+        resolved_memory.set_kv(_VOICE_ENABLED_KEY, "true" if body.enabled else "false")
         return {"enabled": bool(pipeline.enabled), "voice_state": pipeline.state.value}
 
     @app.post("/api/voice/listen", dependencies=[Depends(require_auth)])

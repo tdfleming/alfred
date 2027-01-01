@@ -64,6 +64,8 @@ export function HudWindow() {
     refreshCodingJobs,
     cancelCodingJob,
     openCodingJobInRex,
+    sidecarPhase,
+    restartSidecar,
     resolveConfirm,
     approvals,
     toggleVoice,
@@ -299,6 +301,8 @@ export function HudWindow() {
             pendingConfirm={pendingConfirm}
             sending={sending}
             sidecarError={sidecarError}
+            sidecarPhase={sidecarPhase}
+            onRestartSidecar={restartSidecar}
             lastError={lastError}
             onSendMessage={sendMessage}
             onResolveConfirm={resolveConfirm}

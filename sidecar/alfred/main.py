@@ -99,6 +99,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Start server without initializing local voice audio capture",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Replace a server that stopped, keeping voice off if it was off",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -109,7 +114,9 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = load_settings(Path(args.config) if args.config else None)
     auth_token = resolve_auth_token()
-    app = create_app(settings, auth_token=auth_token, start_voice=not args.no_voice)
+    app = create_app(
+        settings, auth_token=auth_token, start_voice=not args.no_voice, resume=args.resume
+    )
 
     config = build_uvicorn_config(app, host=host, port=int(args.port))
     server = uvicorn.Server(config)

@@ -12,7 +12,9 @@ use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
-use crate::sidecar::{SidecarConnection, SidecarState, SidecarSupervisor};
+use crate::sidecar::{
+    SidecarConnection, SidecarPhase, SidecarState, SidecarStatus, SidecarSupervisor,
+};
 use crate::telemetry::{TelemetryCollector, TelemetrySnapshot};
 use crate::updater::UpdaterState;
 use crate::windows::{
@@ -26,7 +28,20 @@ use crate::windows::{
 
 #[tauri::command]
 fn get_sidecar_connection(sidecar: State<'_, Arc<SidecarState>>) -> SidecarConnection {
-    sidecar.connection.clone()
+    sidecar.connection()
+}
+
+#[tauri::command]
+fn get_sidecar_status(sidecar: State<'_, Arc<SidecarState>>) -> SidecarStatus {
+    sidecar.status()
+}
+
+#[tauri::command]
+async fn restart_sidecar(sidecar: State<'_, Arc<SidecarState>>) -> Result<(), String> {
+    let sidecar = sidecar.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || sidecar.restart())
+        .await
+        .map_err(|err| format!("Restart task failed: {err}"))
 }
 
 #[tauri::command]
@@ -120,6 +135,8 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let check_updates =
         MenuItem::with_id(app, "check_updates", "Check for Updates…", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "open_settings", "Settings…", true, None::<&str>)?;
+    let restart =
+        MenuItem::with_id(app, "restart_sidecar", "Restart Backend", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Alfred", true, None::<&str>)?;
 
@@ -134,6 +151,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &sep2,
             &settings,
             &check_updates,
+            &restart,
             &quit,
         ],
     )?;
@@ -184,6 +202,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     let _ = handle.emit("emergency_stop", ());
                 });
             }
+            "restart_sidecar" => {
+                let sidecar = app.state::<Arc<SidecarState>>().inner().clone();
+                thread::spawn(move || sidecar.restart());
+            }
             "quit" => {
                 app.exit(0);
             }
@@ -194,10 +216,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub fn run() {
-    let sidecar_state = Arc::new(match SidecarSupervisor::spawn() {
-        Ok(sup) => SidecarState::from_supervisor(sup),
-        Err(err) => SidecarState::unavailable(&err),
-    });
+    let sidecar_state = Arc::new(SidecarState::default());
 
     let orb_pos_state = Arc::new(OrbPositionState::from_default_path());
 
@@ -212,6 +231,8 @@ pub fn run() {
         .manage(Arc::new(TelemetryCollector::new()))
         .invoke_handler(tauri::generate_handler![
             get_sidecar_connection,
+            get_sidecar_status,
+            restart_sidecar,
             set_window_mode,
             set_confirm_popover_visible,
             hide_for_capture,
@@ -251,14 +272,13 @@ pub fn run() {
 
             let handle = app.handle().clone();
             let sidecar = sidecar_state.clone();
-            thread::spawn(move || match sidecar.wait_for_health() {
-                Ok(()) => {
-                    let _ = handle.emit("sidecar_ready", sidecar.connection.clone());
-                }
-                Err(err) => {
-                    eprintln!("[alfred] Sidecar health check failed: {err}");
-                    let _ = handle.emit("sidecar_error", err);
-                }
+            thread::spawn(move || {
+                sidecar.supervise(SidecarSupervisor::spawn, |status| {
+                    let _ = handle.emit("sidecar_status", status);
+                    if status.phase == SidecarPhase::Ready {
+                        let _ = handle.emit("sidecar_ready", sidecar.connection());
+                    }
+                });
             });
 
             Ok(())

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApprovalActions } from "../components/ApprovalsSection";
-import { AlfredClient, isTauriRuntime } from "../lib/client";
+import { AlfredClient, SidecarRequestError, isTauriRuntime } from "../lib/client";
 import type { ResolveConfirm } from "../lib/confirm";
 import type {
   ActionLogEntry,
@@ -20,6 +20,7 @@ import type {
   PermissionsStatus,
   SessionSummary,
   SidecarConnection,
+  SidecarStatus,
   SettingsSnapshot,
   SplashStatus,
   StatusResponse,
@@ -99,6 +100,9 @@ export interface UseAlfredResult {
   refreshCodingJobs: (limit?: number) => Promise<void>;
   cancelCodingJob: (jobId: string) => Promise<void>;
   openCodingJobInRex: (jobId: string) => Promise<void>;
+  /** Whether the sidecar process is running, starting again, or needs a manual restart. */
+  sidecarPhase: SidecarStatus["phase"];
+  restartSidecar: () => Promise<void>;
   resolveConfirm: ResolveConfirm;
   approvals: ApprovalActions;
   toggleVoice: (enabled?: boolean) => Promise<void>;
@@ -170,6 +174,10 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [sidecarPhase, setSidecarPhase] = useState<SidecarStatus["phase"]>("starting");
+  const restartedRef = useRef(false);
+  /** A request that got no response, which may mean the sidecar just stopped. */
+  const unansweredRef = useRef(false);
   const [pendingConfirm, setPendingConfirm] = useState<ConfirmRequest | null>(null);
   const [memories, setMemories] = useState<MemoryFact[]>([]);
   const [mcpServers, setMcpServers] = useState<MCPServerStatus[]>([]);
@@ -504,6 +512,69 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     [handleCaptureVisibility, handleWsEvent, refreshStatus],
   );
 
+  const applySidecarStatus = useCallback(
+    (next: SidecarStatus) => {
+      setSidecarPhase(next.phase);
+      setSidecarError(next.phase === "failed" ? (next.message ?? "Alfred's backend stopped.") : null);
+      if (next.phase !== "restarting") {
+        return;
+      }
+      restartedRef.current = true;
+      clientRef.current?.disconnect();
+      clientRef.current = null;
+      connectedRef.current = false;
+      setConnected(false);
+      setState("offline");
+      setPendingConfirm(null);
+
+      const interrupted =
+        unansweredRef.current || sendingRef.current || streamingMsgIdRef.current !== null;
+      unansweredRef.current = false;
+      streamingMsgIdRef.current = null;
+      setSendingState(false);
+      if (interrupted) {
+        setMessages((prev) => [
+          ...prev
+            .filter((m) => !m.streaming || m.content || m.toolCalls?.length)
+            .map((m) => (m.streaming ? { ...m, streaming: false, cancelled: true } : m)),
+          {
+            id: makeMessageId(),
+            role: "assistant",
+            content:
+              "My backend stopped, so I lost that reply. Anything I had already started may have partly finished, so please check before asking again.",
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+      }
+    },
+    [setSendingState],
+  );
+
+  /** Keep a replaced sidecar on the chat this window shows, rather than the latest one. */
+  const restoreChat = useCallback(async () => {
+    const client = clientRef.current;
+    if (!client || !restartedRef.current || !hasHydratedSessionRef.current) {
+      return;
+    }
+    try {
+      if (sessionIdRef.current) {
+        await client.selectSession(sessionIdRef.current);
+      } else {
+        await client.newSession();
+      }
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const restartSidecar = useCallback(async () => {
+    try {
+      await invoke("restart_sidecar");
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     const unlisteners: UnlistenFn[] = [];
@@ -519,6 +590,12 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
             if (!active) return;
             setSidecarError(null);
             connectWith(ev.payload);
+            void restoreChat();
+          }),
+        );
+        unlisteners.push(
+          await listen<SidecarStatus>("sidecar_status", (ev) => {
+            if (active) applySidecarStatus(ev.payload);
           }),
         );
         unlisteners.push(
@@ -549,8 +626,11 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
           }),
         );
 
+        // It may have failed before this window was listening.
+        const status = await invoke<SidecarStatus | undefined>("get_sidecar_status");
         const conn = await invoke<SidecarConnection>("get_sidecar_connection");
         if (!active) return;
+        if (status) applySidecarStatus(status);
         if (conn.token && conn.token.trim() !== "") {
           connectWith(conn);
         } else {
@@ -573,7 +653,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
       clientRef.current?.disconnect();
       clientRef.current = null;
     };
-  }, [connectWith]);
+  }, [applySidecarStatus, connectWith, restoreChat]);
 
   const sendMessage = useCallback(async (text: string) => {
     const trimmed = text.trim();
@@ -582,6 +662,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
       return;
     }
 
+    unansweredRef.current = false;
     setSendingState(true);
     setLastError(null);
     setMessages((prev) => [
@@ -598,6 +679,11 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
       const res = await client.sendChat(trimmed, sessionIdRef.current, "text");
       setActiveSession(res.session_id);
     } catch (err) {
+      // Once a replacement is running, this failure has already been explained in the chat.
+      if (clientRef.current !== client) {
+        return;
+      }
+      unansweredRef.current = !(err instanceof SidecarRequestError);
       setSendingState(false);
       setLastError(err instanceof Error ? err.message : String(err));
     }
@@ -1010,6 +1096,8 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     refreshCodingJobs,
     cancelCodingJob,
     openCodingJobInRex,
+    sidecarPhase,
+    restartSidecar,
     resolveConfirm,
     approvals,
     toggleVoice,

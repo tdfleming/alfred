@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::io;
 use std::net::TcpListener;
@@ -7,17 +7,25 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
-use sysinfo::{ProcessesToUpdate, System};
 
 const LOOPBACK_HOST: &str = "127.0.0.1";
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(150);
 const KILL_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// Waits before each automatic restart. After this many within the window, Alfred stops trying.
+const RESTART_DELAYS: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+];
+const RESTART_WINDOW: Duration = Duration::from_secs(10 * 60);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const EMERGENCY_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_HEALTH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -292,33 +300,37 @@ pub fn terminate_process_group(pgid: u32, child: &mut Option<Child>, grace: Dura
     }
 }
 
+fn child_pids(parent: u32) -> Vec<u32> {
+    let mut buffer = [0 as libc::pid_t; 1024];
+    unsafe {
+        libc::proc_listchildpids(
+            parent as libc::pid_t,
+            buffer.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buffer) as libc::c_int,
+        );
+    }
+    buffer
+        .iter()
+        .filter(|&&pid| pid > 1)
+        .map(|&pid| pid as u32)
+        .collect()
+}
+
 /// Process groups led by descendants of `root` other than `root`'s own group. Coding jobs and
 /// shell commands run in their own groups, so signalling only the sidecar's group misses them.
 fn descendant_process_groups(root: u32) -> Vec<u32> {
-    let mut system = System::new();
-    system.refresh_processes(ProcessesToUpdate::All, true);
-
-    let mut descendants = HashSet::from([root]);
-    loop {
-        let before = descendants.len();
-        for (pid, process) in system.processes() {
-            if process
-                .parent()
-                .is_some_and(|parent| descendants.contains(&parent.as_u32()))
-            {
-                descendants.insert(pid.as_u32());
+    let mut descendants = HashSet::new();
+    let mut unvisited = vec![root];
+    while let Some(parent) = unvisited.pop() {
+        for pid in child_pids(parent) {
+            if descendants.insert(pid) {
+                unvisited.push(pid);
             }
         }
-        if descendants.len() == before {
-            break;
-        }
     }
-
     descendants
         .into_iter()
-        .filter(|&pid| {
-            pid != root && unsafe { libc::getpgid(pid as libc::pid_t) } == pid as libc::pid_t
-        })
+        .filter(|&pid| unsafe { libc::getpgid(pid as libc::pid_t) } == pid as libc::pid_t)
         .collect()
 }
 
@@ -331,13 +343,16 @@ struct ProcessState {
 pub struct SidecarSupervisor {
     connection: SidecarConnection,
     process: Mutex<ProcessState>,
+    /// The sidecar's process group, kept after it exits.
+    pgid: u32,
     ready: AtomicBool,
     http: Client,
     health_timeout: Duration,
 }
 
 impl SidecarSupervisor {
-    pub fn spawn() -> Result<Self, String> {
+    /// Start the sidecar. `resume` means it replaces one that stopped while Alfred was open.
+    pub fn spawn(resume: bool) -> Result<Self, String> {
         let source = resolve_sidecar_source()?;
         let port = allocate_free_port()
             .map_err(|err| format!("Failed to allocate free loopback port: {err}"))?;
@@ -361,6 +376,9 @@ impl SidecarSupervisor {
                 build_bundled_command(dir, &venv, needs_setup, port, &token)
             }
         };
+        if resume {
+            cmd.arg("--resume");
+        }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
@@ -387,6 +405,7 @@ impl SidecarSupervisor {
                 child: Some(child),
                 pgid: Some(pgid),
             }),
+            pgid,
             ready: AtomicBool::new(false),
             http,
             health_timeout,
@@ -578,6 +597,42 @@ impl SidecarSupervisor {
         Ok(())
     }
 
+    fn has_exited(&self) -> bool {
+        match lock(&self.process).child.as_mut() {
+            Some(child) => !matches!(child.try_wait(), Ok(None)),
+            None => true,
+        }
+    }
+
+    /// Wait for the sidecar to exit, and return the process groups it had last started. They
+    /// cannot be found afterwards, because its children then get a new parent.
+    fn watch_until_exit(&self) -> Vec<u32> {
+        let mut job_groups = Vec::new();
+        while !self.has_exited() {
+            job_groups = descendant_process_groups(self.pgid);
+            thread::sleep(EXIT_POLL_INTERVAL);
+        }
+        job_groups
+    }
+
+    /// End everything an exited sidecar left running, so a coding job can't continue unseen.
+    fn clean_up(&self, job_groups: &[u32]) {
+        for &group in job_groups {
+            signal_process_group(group, libc::SIGTERM);
+        }
+        self.force_terminate_process_group(SHUTDOWN_GRACE);
+        // An emergency stop may still be ending the same processes.
+        let deadline = Instant::now() + SHUTDOWN_GRACE;
+        while Instant::now() < deadline
+            && (process_group_alive(self.pgid) || job_groups.iter().any(|&g| process_group_alive(g)))
+        {
+            thread::sleep(KILL_POLL_INTERVAL);
+        }
+        for &group in job_groups {
+            signal_process_group(group, libc::SIGKILL);
+        }
+    }
+
     pub fn shutdown(&self) {
         let (mut child, pgid) = match self.process.lock() {
             Ok(mut guard) => (guard.child.take(), guard.pgid.take()),
@@ -599,65 +654,220 @@ impl Drop for SidecarSupervisor {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SidecarPhase {
+    Starting,
+    Ready,
+    Restarting,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SidecarStatus {
+    pub phase: SidecarPhase,
+    pub message: Option<String>,
+}
+
+/// Limits automatic restarts, so a sidecar that keeps crashing is not restarted forever.
+#[derive(Default)]
+struct RestartPolicy {
+    recent: VecDeque<Instant>,
+}
+
+impl RestartPolicy {
+    /// Return how long to wait before restarting, or None to give up.
+    fn next_delay(&mut self, now: Instant) -> Option<Duration> {
+        self.recent
+            .retain(|&restart| now.duration_since(restart) < RESTART_WINDOW);
+        let delay = RESTART_DELAYS.get(self.recent.len()).copied();
+        if delay.is_some() {
+            self.recent.push_back(now);
+        }
+        delay
+    }
+}
+
+/// The running sidecar, which `supervise` replaces if it stops.
 pub struct SidecarState {
-    pub connection: SidecarConnection,
-    supervisor: Result<SidecarSupervisor, String>,
+    current: Mutex<Result<Arc<SidecarSupervisor>, String>>,
+    status: Mutex<SidecarStatus>,
+    shutting_down: AtomicBool,
+    restart_requests: Sender<()>,
+    restart_receiver: Mutex<Option<Receiver<()>>>,
+}
+
+impl Default for SidecarState {
+    fn default() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        Self {
+            current: Mutex::new(Err("Alfred's backend is starting.".to_string())),
+            status: Mutex::new(SidecarStatus {
+                phase: SidecarPhase::Starting,
+                message: None,
+            }),
+            shutting_down: AtomicBool::new(false),
+            restart_requests: sender,
+            restart_receiver: Mutex::new(Some(receiver)),
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl SidecarState {
-    pub fn from_supervisor(supervisor: SidecarSupervisor) -> Self {
-        let connection = supervisor.connection();
-        Self {
-            connection,
-            supervisor: Ok(supervisor),
+    fn current(&self) -> Result<Arc<SidecarSupervisor>, String> {
+        lock(&self.current).clone()
+    }
+
+    /// Return the current connection, which has an empty token while nothing is running.
+    pub fn connection(&self) -> SidecarConnection {
+        self.current().map_or_else(
+            |_| SidecarConnection::from_port_and_token(0, String::new()),
+            |sup| sup.connection(),
+        )
+    }
+
+    pub fn status(&self) -> SidecarStatus {
+        lock(&self.status).clone()
+    }
+
+    fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    /// Make a new sidecar current, or stop it if Alfred is quitting.
+    fn adopt(&self, supervisor: SidecarSupervisor) -> Option<Arc<SidecarSupervisor>> {
+        let supervisor = Arc::new(supervisor);
+        let mut current = lock(&self.current);
+        // Checked under the lock, which `shutdown` takes after setting the flag.
+        if self.is_shutting_down() {
+            supervisor.shutdown();
+            return None;
+        }
+        *current = Ok(supervisor.clone());
+        Some(supervisor)
+    }
+
+    /// Start the sidecar and keep it running until Alfred quits.
+    ///
+    /// `spawn` is told whether this replaces an earlier sidecar. `notify` is called after each
+    /// status change. A sidecar that cannot start is not retried until the user asks.
+    pub fn supervise(
+        &self,
+        spawn: impl Fn(bool) -> Result<SidecarSupervisor, String>,
+        notify: impl Fn(&SidecarStatus),
+    ) {
+        let Some(requests) = lock(&self.restart_receiver).take() else {
+            return;
+        };
+        let publish = |phase, message: Option<String>| {
+            let status = SidecarStatus { phase, message };
+            *lock(&self.status) = status.clone();
+            notify(&status);
+        };
+        let mut policy = RestartPolicy::default();
+        let mut resume = false;
+
+        loop {
+            while requests.try_recv().is_ok() {}
+            let mut failure = None;
+            match spawn(resume) {
+                Ok(supervisor) => {
+                    let Some(supervisor) = self.adopt(supervisor) else {
+                        return;
+                    };
+                    let mut job_groups = Vec::new();
+                    loop {
+                        match supervisor.wait_for_health(supervisor.health_timeout) {
+                            Ok(()) => {
+                                publish(SidecarPhase::Ready, None);
+                                job_groups = supervisor.watch_until_exit();
+                                break;
+                            }
+                            Err(err) if supervisor.has_exited() => {
+                                failure = Some(err);
+                                break;
+                            }
+                            // It may only be slow, so keep waiting.
+                            Err(err) => publish(SidecarPhase::Failed, Some(err)),
+                        }
+                    }
+                    *lock(&self.current) = Err("Alfred's backend is not running.".to_string());
+                    supervisor.clean_up(&job_groups);
+                }
+                Err(err) => failure = Some(err),
+            }
+            resume = true;
+
+            if self.is_shutting_down() {
+                return;
+            }
+            if requests.try_recv().is_ok() {
+                policy = RestartPolicy::default();
+                publish(SidecarPhase::Restarting, None);
+                continue;
+            }
+            if failure.is_none() {
+                match policy.next_delay(Instant::now()) {
+                    Some(delay) => {
+                        eprintln!("[alfred] Sidecar stopped unexpectedly; restarting");
+                        publish(SidecarPhase::Restarting, None);
+                        // A request or quitting ends the wait early.
+                        let _ = requests.recv_timeout(delay);
+                        if self.is_shutting_down() {
+                            return;
+                        }
+                        continue;
+                    }
+                    None => {
+                        failure = Some("Alfred's backend keeps stopping unexpectedly.".to_string())
+                    }
+                }
+            }
+            if let Some(err) = &failure {
+                eprintln!("[alfred] Sidecar is not running: {err}");
+            }
+            publish(SidecarPhase::Failed, failure);
+            if requests.recv().is_err() || self.is_shutting_down() {
+                return;
+            }
+            policy = RestartPolicy::default();
+            publish(SidecarPhase::Restarting, None);
         }
     }
 
-    pub fn unavailable(error: &str) -> Self {
-        eprintln!("[alfred] Sidecar failed to start: {error}");
-        Self {
-            connection: SidecarConnection::from_port_and_token(0, String::new()),
-            supervisor: Err(error.to_string()),
-        }
-    }
-
-    pub fn wait_for_health(&self) -> Result<(), String> {
-        match &self.supervisor {
-            Ok(sup) => sup.wait_for_health(sup.health_timeout),
-            Err(reason) => Err(reason.clone()),
+    /// Stop the sidecar if it is running, and start it again.
+    pub fn restart(&self) {
+        // Sent first, so the exit is recognized as intended.
+        let _ = self.restart_requests.send(());
+        if let Ok(sup) = self.current() {
+            sup.force_terminate_process_group(SHUTDOWN_GRACE);
         }
     }
 
     pub fn post_action(&self, path: &str) -> Result<String, String> {
-        match &self.supervisor {
-            Ok(sup) => sup.post_action(path),
-            Err(reason) => Err(reason.clone()),
-        }
+        self.current()?.post_action(path)
     }
 
     pub fn has_active_jobs(&self) -> Result<bool, String> {
-        match &self.supervisor {
-            Ok(sup) => sup.has_active_jobs(),
-            Err(reason) => Err(reason.clone()),
-        }
+        self.current()?.has_active_jobs()
     }
 
     pub fn toggle_voice(&self) -> Result<bool, String> {
-        match &self.supervisor {
-            Ok(sup) => sup.toggle_voice(),
-            Err(reason) => Err(reason.clone()),
-        }
+        self.current()?.toggle_voice()
     }
 
     pub fn trigger_emergency_stop(&self) -> Result<(), String> {
-        match &self.supervisor {
-            Ok(sup) => sup.trigger_emergency_stop(),
-            Err(reason) => Err(reason.clone()),
-        }
+        self.current()?.trigger_emergency_stop()
     }
 
     pub fn shutdown(&self) {
-        if let Ok(sup) = &self.supervisor {
+        self.shutting_down.store(true, Ordering::Release);
+        let _ = self.restart_requests.send(());
+        if let Ok(sup) = self.current() {
             sup.shutdown();
         }
     }
@@ -918,6 +1128,7 @@ mod tests {
                 child: Some(child),
                 pgid: Some(pgid),
             }),
+            pgid,
             ready: AtomicBool::new(true),
             http,
             health_timeout: DEFAULT_HEALTH_TIMEOUT,
@@ -952,6 +1163,7 @@ mod tests {
                 child: None,
                 pgid: None,
             }),
+            pgid: 0,
             ready: AtomicBool::new(true),
             http,
             health_timeout: DEFAULT_HEALTH_TIMEOUT,
@@ -965,5 +1177,115 @@ mod tests {
             .expect_err("dead endpoint should return error");
         assert!(err.contains("hard fallback skipped"));
         assert!(!sup.is_ready());
+    }
+
+    #[test]
+    fn test_restart_policy_gives_up_and_recovers() {
+        let mut policy = RestartPolicy::default();
+        let start = Instant::now();
+        for delay in RESTART_DELAYS {
+            assert_eq!(policy.next_delay(start), Some(delay));
+        }
+        assert_eq!(policy.next_delay(start), None);
+        assert_eq!(
+            policy.next_delay(start + RESTART_WINDOW),
+            Some(RESTART_DELAYS[0])
+        );
+    }
+
+    /// A stand-in sidecar that answers health checks and starts a "coding job" in its own group.
+    fn fake_sidecar() -> SidecarSupervisor {
+        const SERVER: &str = r#"
+use IO::Socket::INET; use POSIX;
+if (!fork) { POSIX::setsid(); $SIG{TERM} = "IGNORE"; sleep 30; exit }
+my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $ARGV[0], Listen => 5, ReuseAddr => 1) or die;
+while (my $c = $s->accept) { sysread $c, my $b, 4096; print $c "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"; close $c }
+"#;
+        let port = allocate_free_port().unwrap();
+        let mut cmd = Command::new("perl");
+        cmd.args(["-e", SERVER, &port.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let child = cmd.spawn().unwrap();
+        let pgid = child.id();
+        SidecarSupervisor {
+            connection: SidecarConnection::from_port_and_token(port, generate_auth_token()),
+            process: Mutex::new(ProcessState {
+                child: Some(child),
+                pgid: Some(pgid),
+            }),
+            pgid,
+            ready: AtomicBool::new(false),
+            http: Client::builder().no_proxy().build().unwrap(),
+            health_timeout: Duration::from_secs(5),
+        }
+    }
+
+    #[test]
+    fn test_supervise_restarts_after_a_crash_and_stops_when_quitting() {
+        let state = Arc::new(SidecarState::default());
+        assert_eq!(state.connection().token, "");
+        let (phases, seen) = mpsc::channel();
+        let spawns = Arc::new(Mutex::new(Vec::new()));
+        let worker = {
+            let (state, spawns) = (state.clone(), spawns.clone());
+            thread::spawn(move || {
+                state.supervise(
+                    |resume| {
+                        lock(&spawns).push(resume);
+                        // The third start fails, as if the environment were broken.
+                        if lock(&spawns).len() == 3 {
+                            return Err("broken".to_string());
+                        }
+                        Ok(fake_sidecar())
+                    },
+                    |status| phases.send(status.clone()).unwrap(),
+                )
+            })
+        };
+        let next = || {
+            let status = seen.recv_timeout(Duration::from_secs(10)).unwrap();
+            (status.phase, status.message)
+        };
+        assert_eq!(next(), (SidecarPhase::Ready, None));
+        let first = state.current().unwrap();
+        let token = state.connection().token;
+
+        // Let the supervisor notice the job, then crash only the sidecar itself.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while descendant_process_groups(first.pgid).is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let jobs = descendant_process_groups(first.pgid);
+        assert_eq!(jobs.len(), 1);
+        thread::sleep(EXIT_POLL_INTERVAL * 2);
+        unsafe { libc::kill(first.pgid as libc::pid_t, libc::SIGKILL) };
+
+        assert_eq!(next(), (SidecarPhase::Restarting, None));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while process_group_alive(jobs[0]) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!process_group_alive(jobs[0]));
+        assert_eq!(next(), (SidecarPhase::Ready, None));
+        assert_ne!(state.connection().token, token);
+
+        // A failed start waits for the user, whose request starts it again.
+        state.restart();
+        assert_eq!(next(), (SidecarPhase::Restarting, None));
+        assert_eq!(next(), (SidecarPhase::Failed, Some("broken".to_string())));
+        assert_eq!(state.status().phase, SidecarPhase::Failed);
+        assert!(state.post_action("/x").is_err());
+        state.restart();
+        assert_eq!(next(), (SidecarPhase::Restarting, None));
+        assert_eq!(next(), (SidecarPhase::Ready, None));
+
+        let last = state.current().unwrap();
+        state.shutdown();
+        worker.join().unwrap();
+        assert!(!process_group_alive(last.pgid));
+        assert_eq!(*lock(&spawns), [false, true, true, true]);
     }
 }
