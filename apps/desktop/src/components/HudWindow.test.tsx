@@ -150,6 +150,10 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     pendingConfirm: null,
     memories,
     mcpServers,
+    codingActions: {
+      review: vi.fn(), checkAgain: vi.fn(), sendBack: vi.fn(), use: vi.fn(), discard: vi.fn(),
+      projects: vi.fn().mockResolvedValue([]),
+    },
     codingJobs: [] as CodingJobRecord[],
     activeProject: "/Users/tony/Projects/Alfred",
     logs,
@@ -948,6 +952,7 @@ describe("HudWindow", () => {
         exit_code: null,
         created_at: "2026-12-31T05:00:00Z",
         started_at: "2026-12-31T05:00:01Z",
+        steps: [], work_copy: null, snapshot: "", tests: null, outcome: "",
         finished_at: null,
       },
     ];

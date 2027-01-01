@@ -5,6 +5,8 @@ import type {
   ChatResponse,
   CodingJobRecord,
   CodingJobsResponse,
+  CodingProject,
+  CodingReview,
   EffortMode,
   MCPServerPatch,
   MCPServerStatus,
@@ -297,6 +299,25 @@ export class AlfredClient {
       `/api/coding/jobs/${encodeURIComponent(jobId)}/cancel`,
       { method: "POST" },
     );
+  }
+
+  getCodingReview(jobId: string): Promise<CodingReview> {
+    return this.request(`/api/coding/jobs/${encodeURIComponent(jobId)}/review`);
+  }
+
+  changeCodingJob(
+    jobId: string,
+    action: "check" | "send-back" | "use" | "discard",
+    body: Record<string, string> = {},
+  ): Promise<{ job: CodingJobRecord }> {
+    return this.request(`/api/coding/jobs/${encodeURIComponent(jobId)}/${action}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  getCodingProjects(): Promise<{ projects: CodingProject[] }> {
+    return this.request("/api/coding/projects");
   }
 
   openCodingJobInRex(jobId: string): Promise<{

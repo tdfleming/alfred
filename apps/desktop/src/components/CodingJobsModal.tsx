@@ -1,9 +1,11 @@
-import { useState } from "react";
-import type { CodingJobRecord } from "../lib/types";
+import { useEffect, useState } from "react";
+import type { CodingActions, CodingJobRecord } from "../lib/types";
+import { CodingReviewPanel } from "./CodingReviewPanel";
 
 export interface CodingJobsModalProps {
   connected: boolean;
   jobs: CodingJobRecord[];
+  actions: CodingActions;
   activeProject: string | null;
   onClose: () => void;
   onRefresh: () => void | Promise<void>;
@@ -38,10 +40,16 @@ function extractError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+function minutesSince(started: string | null, now: number): string {
+  const minutes = started ? Math.floor((now - Date.parse(started)) / 60_000) : 0;
+  return minutes >= 1 ? `${minutes} min` : "under 1 min";
+}
+
 /** Modal dialog showing active and recent coding jobs dispatched to agy or claude. */
 export function CodingJobsModal({
   connected,
   jobs,
+  actions,
   activeProject,
   onClose,
   onRefresh,
@@ -49,6 +57,20 @@ export function CodingJobsModal({
   onOpenInRex,
 }: CodingJobsModalProps) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [now, setNow] = useState(() => Date.now());
+  const anyRunning = jobs.some((job) => job.status === "running");
+
+  useEffect(() => {
+    if (!anyRunning) {
+      return;
+    }
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, [anyRunning]);
+
+  const [reviewId, setReviewId] = useState<string | null>(null);
+  const reviewed = jobs.find((job) => job.id === reviewId);
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -132,7 +154,10 @@ export function CodingJobsModal({
           </div>
         )}
 
-        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-5 py-4">
+        {reviewed && (
+          <CodingReviewPanel job={reviewed} actions={actions} onBack={() => setReviewId(null)} />
+        )}
+        <div hidden={reviewed !== undefined} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-5 py-4">
           {jobs.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-700/80 bg-slate-950/40 px-4 py-10 text-center text-xs text-slate-400">
               No coding jobs yet. Ask Alfred to plan or delegate a task to{" "}
@@ -174,9 +199,32 @@ export function CodingJobsModal({
                       <p className="mt-1.5 line-clamp-2 text-xs text-slate-200">
                         {job.prompt}
                       </p>
+                      {isRunning && (
+                        <p role="status" className="mt-1 truncate font-mono text-[11px] text-violet-200">
+                          {job.steps[job.steps.length - 1] ?? "Starting"}… ({minutesSince(job.started_at, now)})
+                        </p>
+                      )}
+                      {!isRunning && job.work_copy && (
+                        <p className="mt-1 text-[11px] text-amber-200">
+                          Waiting for your review{job.tests && !job.tests.passed && ". The tests failed"}.
+                        </p>
+                      )}
+                      {job.outcome && (
+                        <p className="mt-1 text-[11px] text-slate-400">Changes {job.outcome}.</p>
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
+                      {!isRunning && job.work_copy && (
+                        <button
+                          type="button"
+                          disabled={!connected || isBusy}
+                          onClick={() => setReviewId(job.id)}
+                          className="rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                        >
+                          Review
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => toggleExpand(job.id)}
@@ -237,6 +285,17 @@ export function CodingJobsModal({
                           </span>
                         )}
                       </div>
+
+                      {job.steps.length > 0 && (
+                        <ol
+                          aria-label="Steps"
+                          className="max-h-40 list-inside list-decimal overflow-auto rounded-lg border border-slate-800 bg-slate-900/90 p-2.5 font-mono text-slate-300"
+                        >
+                          {job.steps.map((step, index) => (
+                            <li key={index} className="break-words">{step}</li>
+                          ))}
+                        </ol>
+                      )}
 
                       {job.error && (
                         <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg border border-rose-500/30 bg-rose-950/30 p-2.5 font-mono text-[11px] text-rose-200">

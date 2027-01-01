@@ -215,6 +215,9 @@ def create_app(
         project_name = Path(job.project_path).name or "project"
         if job.status == "completed":
             line = f"{job.agent} finished your {job.mode} task in {project_name}."
+            if job.work_copy is not None:
+                failed = job.tests is not None and not job.tests["passed"]
+                line += " Your tests failed." if failed else " It's ready to review."
         elif job.status == "timed_out":
             line = f"{job.agent} timed out on your task in {project_name}."
         elif job.status == "cancelled":

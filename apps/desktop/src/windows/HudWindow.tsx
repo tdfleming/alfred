@@ -47,6 +47,7 @@ export function HudWindow() {
     pendingConfirm,
     memories,
     mcpServers,
+    codingActions,
     codingJobs,
     activeProject,
     logs,
@@ -348,6 +349,7 @@ export function HudWindow() {
           skills={skills}
           skillActions={skillActions}
           folderActions={folderActions}
+          onLoadProjects={codingActions.projects}
           serviceActions={serviceActions}
           covered={mcpOpen || updatesOpen}
           onLoad={loadSettings}
@@ -392,6 +394,7 @@ export function HudWindow() {
         <CodingJobsModal
           connected={connected}
           jobs={codingJobs}
+          actions={codingActions}
           activeProject={activeProject}
           onClose={() => setJobsOpen(false)}
           onRefresh={() => refreshCodingJobs()}

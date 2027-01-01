@@ -6,6 +6,8 @@ import type {
   SettingEntry,
   SettingsSnapshot,
   FolderActions,
+  CodingProject,
+  CodingProjectSettings,
   ServiceActions,
   ServiceKind,
   ServiceState,
@@ -15,6 +17,7 @@ import type {
   VoiceOption,
 } from "../lib/types";
 import { ApprovalsSection, type ApprovalActions } from "./ApprovalsSection";
+import { CodingProjectsSection } from "./CodingProjectsSection";
 import { ServicesSection } from "./ServicesSection";
 import { FoldersSection } from "./FoldersSection";
 import { SkillsSection } from "./SkillsSection";
@@ -32,6 +35,7 @@ export interface SettingsModalProps {
   skillActions: SkillActions;
   folderActions: FolderActions;
   serviceActions: ServiceActions;
+  onLoadProjects: () => Promise<CodingProject[]>;
   /** True while another dialog is open on top, which then owns the Escape key. */
   covered: boolean;
   onLoad: () => Promise<SettingsSnapshot>;
@@ -432,6 +436,7 @@ export function SettingsModal({
   skillActions,
   folderActions,
   serviceActions,
+  onLoadProjects,
   covered,
   onLoad,
   onSave,
@@ -858,6 +863,15 @@ export function SettingsModal({
                     setFailure(errorMessage(err));
                   }
                 }}
+              />
+            )}
+            {section.id === "coding" && snapshot && (
+              <CodingProjectsSection
+                load={onLoadProjects}
+                saved={
+                  (snapshot.settings["coding.projects"]?.value as Record<string, CodingProjectSettings>) ?? {}
+                }
+                onSave={async (projects) => setSnapshot(await onSave({ "coding.projects": projects }))}
               />
             )}
             {section.id === "skills" && <SkillsSection skills={skills} actions={skillActions} />}
