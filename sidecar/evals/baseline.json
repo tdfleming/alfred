@@ -18,6 +18,8 @@
     "coding question without a project": 0.95,
     "find and read mail": 1.0,
     "reply to mail": 1.0,
+    "user changed the message": 1.0,
+    "message not sent": 1.0,
     "draft only": 1.0,
     "read then write": 1.0,
     "follow-up": 1.0,
