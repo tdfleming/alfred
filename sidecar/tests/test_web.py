@@ -242,6 +242,18 @@ async def test_slow_extraction_is_stopped(site: Site, monkeypatch: pytest.Monkey
         await web.read_page(site.add("/a", ARTICLE))
 
 
+async def test_pages_with_only_menus_are_flagged(site: Site) -> None:
+    menu = "".join(f"<p>{word}</p>" for word in ("Terms", "Privacy", "Creators", "Press")) * 4
+    page = "<html><body><script>start()</script><article>{}</article></body></html>"
+    scraps = await web.read_page(site.add("/menu", page.format(menu)))
+    assert "only scraps" in scraps["note"].lower() and "Creators" in scraps["text"]
+
+    sentence = "<p>The museum is open every day from ten until five, except on Mondays.</p>"
+    assert "note" not in await web.read_page(site.add("/short", page.format(menu + sentence)))
+    plain = page.replace("<script>start()</script>", "")
+    assert "note" not in await web.read_page(site.add("/plain", plain.format(menu)))
+
+
 async def test_long_documents_can_be_searched(site: Site) -> None:
     parts = [f"Section {n}. " + "Ordinary words fill this space. " * 20 for n in range(100)]
     parts[70] = "Parental leaves last sixteen weeks."
