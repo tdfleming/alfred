@@ -7,7 +7,7 @@ Alfred is a privacy-preserving macOS (Apple Silicon) desktop assistant powered b
 ## Prerequisites
 
 - **macOS on Apple Silicon**
-- **A model server** with an OpenAI-compatible API, streaming and **tool calling**. Reading the screen also needs a model that accepts images. The default address is `http://127.0.0.1:8001/v1`, which you can [change](#using-another-model-server).
+- **A model server** with an OpenAI-compatible API, streaming and **tool calling**. Reading the screen also needs a model that accepts images.
 - **Toolchains:** `uv` (Python 3.12), `pnpm`, and `cargo` / Rust (`rustc`)
 
 Check that the server is reachable and lists your model:
