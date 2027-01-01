@@ -100,7 +100,7 @@ Results need a search service. These facts were read on the services' own pages 
 
 ## Later steps
 
-**3. Search chats, notes and memories.** SQLite's built-in full-text search (FTS5), which needs no new download. It serves both a search box in the HUD and a tool for Alfred. Results from old chats bring their privacy labels with them, so private content stays marked as private.
+**3. Search chats, notes and memories.** [Designed separately](2026-12-31-history-search-design.md). SQLite's built-in full-text search (FTS5), which needs no new download. It serves both a search box in the HUD and a tool for Alfred. Results from old chats bring their privacy labels with them, so private content stays marked as private.
 
 **4. Better memory.** Every saved memory is in every prompt today. Instead, keep a short profile that is always loaded and search the rest. Each memory records when and from which chat it came, and can be edited. Alfred asks before saving something that came from outside content, because a false memory would affect every later chat.
 
