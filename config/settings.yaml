@@ -28,6 +28,8 @@ voice:
 # "firecrawl" works without an account; "browser" only opens a tab.
 search:
   service: "firecrawl"
+  # Load pages that are empty without their scripts in macOS's WebKit: "webkit" or "off".
+  page_scripts: "webkit"
 
 safety:
   confirm_timeout_seconds: 60

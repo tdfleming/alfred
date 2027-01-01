@@ -76,7 +76,7 @@ def build_tool_registry(
         )
     )
     registry.register_provider(FilesToolProvider(settings, guard))
-    registry.register_provider(WebToolProvider())
+    registry.register_provider(WebToolProvider(settings))
     registry.register_provider(SearchToolProvider(settings))
     registry.register_provider(DocumentToolProvider(settings, guard))
     registry.register_provider(MemoryToolProvider(memory))

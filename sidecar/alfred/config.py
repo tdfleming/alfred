@@ -69,13 +69,15 @@ class CodingSettings(BaseModel):
 
 
 class SearchSettings(BaseModel):
-    """Where web searches go."""
+    """Where web searches go, and how pages are read."""
 
     model_config = ConfigDict(extra="ignore")
 
     service: Literal["firecrawl", "browser"] = "firecrawl"
     # Optional; raises Firecrawl's limits. Kept out of logs and API responses.
     api_key: str = Field(default="", repr=False)
+    # Whether pages that are empty without their scripts are loaded in WebKit.
+    page_scripts: Literal["webkit", "off"] = "webkit"
 
 
 class FileSettings(BaseModel):

@@ -206,6 +206,16 @@ describe("SettingsModal", () => {
     expect(screen.getByText(text)).toBeInTheDocument();
   });
 
+  it.each(["webkit", "off"])("says whether page scripts are run with %s", async (choice) => {
+    const snapshot = makeSnapshot();
+    snapshot.settings["search.page_scripts"] = entry(choice);
+    await open({ onLoad: vi.fn().mockResolvedValue(snapshot) });
+    go("Privacy");
+    expect(screen.queryByText(/empty without its scripts, they are run/) !== null).toBe(
+      choice === "webkit",
+    );
+  });
+
   it("hides the saved API key and can remove it", async () => {
     const { props } = await open();
     go("Model");

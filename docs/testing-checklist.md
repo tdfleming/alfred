@@ -3,6 +3,13 @@
 Automated tests cover the logic behind these, but nobody has tried them in the installed app yet.
 Tick each one off, or note what went wrong. Update Alfred first, in **Settings → About**.
 
+## Pages that need a browser (0.16.0)
+
+- [ ] Ask what people are posting about on a Reddit page. Alfred answers, and nothing opens on screen,
+      including in the Dock.
+- [ ] Ask about a YouTube page. The link under **Sources** opens it.
+- [ ] In **Settings → Search**, choose **Don't load them**. Alfred says the page needs a browser.
+
 ## Folder search (0.15.0)
 
 - [ ] **Settings → Folders → Add folder…** opens a folder chooser, in front of Alfred. macOS may ask
