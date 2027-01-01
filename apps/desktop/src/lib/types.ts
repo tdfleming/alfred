@@ -111,6 +111,11 @@ export interface MessageField {
 }
 
 export interface OutgoingMessage {
+  kind: "send" | "draft" | "event";
+  /** The card's question, such as "Send this?". */
+  title: string;
+  /** What approving does, such as "Send". */
+  button: string;
   headline: string;
   fields: MessageField[];
   warnings: string[];
@@ -221,6 +226,28 @@ export interface HistoryActions {
   updateChat: (sessionId: string, patch: { title?: string; pinned?: boolean }) => Promise<void>;
   openNote: (name: string) => Promise<void>;
   updateMemory: (factId: number, patch: MemoryPatch) => Promise<void>;
+}
+
+/** What is used for mail or calendar, and what else can be chosen. */
+export interface ServiceState {
+  using: string;
+  label: string;
+  connected: boolean;
+  options: { value: string; label: string }[];
+}
+
+export type ServiceKind = "mail" | "calendar";
+
+export interface ServiceCheck {
+  ok: boolean;
+  message: string;
+  calendars?: { id: string; name: string; account: string }[];
+}
+
+export interface ServiceActions {
+  load: () => Promise<Record<ServiceKind, ServiceState>>;
+  /** Tries Apple's app. The first time, macOS asks for access. */
+  check: (kind: ServiceKind) => Promise<ServiceCheck>;
 }
 
 /** A folder Alfred may search. */

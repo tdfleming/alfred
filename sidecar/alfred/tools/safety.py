@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from alfred.brain.memory import ActionLogEntry, MemoryStore
 from alfred.config import Settings
-from alfred.tools.outgoing import REVIEW_SECONDS, InvalidEdit, OutgoingMessage
+from alfred.tools.outgoing import REVIEW_SECONDS, InvalidEdit, OutgoingMessage, must_be_read
 from alfred.tools.deletes import outside_user_folders, parse_rm
 
 logger = logging.getLogger(__name__)
@@ -661,7 +661,7 @@ class ConfirmationManager:
             expires_at=time.time() + timeout,
             options=options,
             note=note,
-            needs_review=needs_review or message is not None,
+            needs_review=needs_review or (message is not None and must_be_read(message)),
             message=message,
         )
         entry = _PendingEntry(future=future, request=req, edit=edit)

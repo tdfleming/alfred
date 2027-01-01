@@ -11,15 +11,17 @@ import re
 import tempfile
 from collections import deque
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from alfred.tools.approvals import PRIVATE_AND_UNTRUSTED, UNTRUSTED, ApprovalScope
-from alfred.tools.outgoing import sends_message
+from alfred.tools.outgoing import card_kind
 from alfred.tools.registry import Tool, ToolRegistry
 from alfred.tools.safety import SafetyGuard, SafetyTier
+from alfred.tools.services import Server
 
 logger = logging.getLogger(__name__)
 
@@ -724,6 +726,17 @@ class MCPManager:
         self._lock: asyncio.Lock | None = None
         self._lock_loop: asyncio.AbstractEventLoop | None = None
 
+    def servers(self) -> list[Server]:
+        """Return every configured server with the names of its tools."""
+        return [
+            Server(s.name, s.enabled, s.connected, tuple(tool.name for tool in s.tools))
+            for s in self.list_statuses()
+        ]
+
+    def _is_offered(self, server_name: str, tool_name: str) -> bool:
+        services = self._registry.services if self._registry is not None else None
+        return services is None or services.shows(server_name, tool_name)
+
     def _get_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
         if self._lock is None or self._lock_loop is not loop:
@@ -860,7 +873,8 @@ class MCPManager:
                         data_labels=(
                             frozenset({UNTRUSTED}) if cfg.uses_public_web else PRIVATE_AND_UNTRUSTED
                         ),
-                        sends_message=sends_message(raw_tool_name),
+                        card=card_kind(raw_tool_name),
+                        available=partial(self._is_offered, server_name, raw_tool_name),
                         sends_out=(
                             (lambda _args, _text: True) if cfg.uses_public_web else None
                         ),

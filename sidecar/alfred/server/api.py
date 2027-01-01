@@ -25,6 +25,7 @@ from alfred.server.folder_routes import register_folder_routes
 from alfred.server.mcp_routes import register_mcp_routes
 from alfred.server.runtime import ServerRuntime, build_server_voice_pipeline
 from alfred.server.session_routes import register_session_routes
+from alfred.server.service_routes import register_service_routes
 from alfred.server.settings_routes import SettingsService, register_settings_routes
 from alfred.server.skill_routes import register_skill_routes
 from alfred.server.voice_routes import VOICE_ENABLED_KEY, register_voice_routes
@@ -156,6 +157,8 @@ def create_app(
     resolved_mcp = mcp_manager or MCPManager(
         settings.mcp_config_path, safety_guard=registry.safety_guard
     )
+    if registry.services is not None:
+        registry.services.servers = resolved_mcp.servers
     resolved_agent = agent or Agent(
         client=resolved_client,
         memory=resolved_memory,
@@ -473,6 +476,8 @@ def create_app(
     register_approval_routes(app, registry, require_auth)
     register_skill_routes(app, SkillStore(settings, resolved_memory), require_auth)
     register_folder_routes(app, settings_service, registry.safety_guard, require_auth)
+    if registry.services is not None:
+        register_service_routes(app, registry.services, require_auth)
     register_voice_routes(app, runtime, settings_service, resolved_memory, require_auth)
     register_session_routes(app, runtime, resolved_memory, registry.safety_guard, require_auth)
     register_mcp_routes(app, resolved_mcp, require_auth)

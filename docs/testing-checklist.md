@@ -3,6 +3,21 @@
 Automated tests cover the logic behind these, but nobody has tried them in the installed app yet.
 Tick each one off, or note what went wrong. Update Alfred first, in **Settings → About**.
 
+## Mail and calendar (0.19.0)
+
+- [ ] **Settings → Mail & Calendar** shows what is in use now. With Hyperbox connected, both say hyperbox.
+- [ ] Choose **Apple Calendar**, save, then **Check Apple Calendar**. macOS asks for access, then your
+      calendars are listed. Turn one off, and Alfred no longer mentions its events.
+- [ ] Ask "What's on this week?" and compare it with the Calendar app, including repeating and all-day events.
+- [ ] Ask Alfred to add a test event, move it, then delete it. Each card names the right day.
+- [ ] Choose **Apple Mail**, save, then **Check Apple Mail**. macOS asks for access. Note how long it
+      took: more than about 3 seconds is too slow.
+- [ ] Search for an email, read it, and ask for a draft reply. It is in Drafts, in the same conversation.
+- [ ] Ask Alfred to reply to an email from yourself. The card appears first, and the reply arrives.
+- [ ] Ask for a morning briefing.
+- [ ] Choose Hyperbox again, disconnect it, and ask for new mail. Alfred says it isn't connected and
+      doesn't use Apple Mail.
+
 ## Reading a message before it is sent (0.18.0)
 
 - Hyperbox can't send mail for Alfred yet, so these need another mail server that can.

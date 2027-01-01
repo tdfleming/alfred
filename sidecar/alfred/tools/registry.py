@@ -25,6 +25,7 @@ from alfred.tools.approvals import (
 )
 from alfred.tools.arguments import check_arguments
 from alfred.tools.outgoing import (
+    CardKind,
     InvalidEdit,
     OutgoingMessage,
     addresses,
@@ -33,6 +34,7 @@ from alfred.tools.outgoing import (
     reports_error,
     with_changes,
 )
+from alfred.tools.services import Services
 from alfred.tools.safety import AuditLogger, ConfirmationManager, SafetyGuard, SafetyTier
 
 logger = logging.getLogger(__name__)
@@ -93,8 +95,8 @@ class Tool:
     sends_out: Callable[[dict[str, Any], str], bool] | None = None
     # Given the same, whether this call must ask in a chat that has read outside content.
     asks_after_outside: Callable[[dict[str, Any], str], bool] | None = None
-    # Whether this sends something to other people, which must be shown in full first.
-    sends_message: bool = False
+    # How to show everything this would send or save before it is approved.
+    card: CardKind | None = None
 
     def to_openai_schema(self) -> dict[str, Any]:
         """Serialize this tool into OpenAI function-calling schema format."""
@@ -132,6 +134,7 @@ class ToolRegistry:
         self.audit_logger = audit_logger
         self.approvals = approvals
         self._tools: dict[str, Tool] = {}
+        self.services: Services | None = None
 
     @property
     def tools(self) -> dict[str, Tool]:
@@ -295,12 +298,13 @@ class ToolRegistry:
             logger.exception("Could not remember who was written to")
 
     def _describe_message(self, tool: Tool, args: dict[str, Any]) -> OutgoingMessage | None:
-        if not tool.sends_message:
+        if tool.card is None:
             return None
         return describe_message(
             args,
             known=set(self._known_recipients()),
             has_secret=lambda text: self.safety_guard.redact_text(text) != text,
+            kind=tool.card,
         )
 
     def _edited_args(
@@ -348,6 +352,12 @@ class ToolRegistry:
             similar = difflib.get_close_matches(name, self._tools, n=3)
             hint = f" Did you mean {' or '.join(similar)}?" if similar else ""
             return json.dumps({"error": f"Unknown tool: {name}.{hint}"})
+
+        if tool.available is not None and not tool.available():
+            # The model can remember a tool that has since been turned off.
+            return json.dumps(
+                {"error": f"{name} is turned off in Settings now.", "status": "unavailable"}
+            )
 
         # Checked before asking for approval, so the user never approves a call that can't work.
         call_args, problems = check_arguments(
@@ -480,7 +490,7 @@ class ToolRegistry:
                 serialized = raw_result
             else:
                 serialized = json.dumps(raw_result, ensure_ascii=False, default=str)
-            if tool.sends_message and not reports_error(serialized):
+            if tool.card == "send" and not reports_error(serialized):
                 self._remember_recipients(call_args)
             if edited_from is not None:
                 serialized = with_changes(serialized, edited_from, call_args)

@@ -88,6 +88,17 @@ class FileSettings(BaseModel):
     search_folders: list[str] = Field(default_factory=list)
 
 
+class ServiceSettings(BaseModel):
+    """What is used for mail and calendar: "auto", "apple", "off" or "mcp:<server>"."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    mail: str = "auto"
+    calendar: str = "auto"
+    # Calendars that Alfred must not see, by the ID macOS gives them.
+    hidden_calendars: list[str] = Field(default_factory=list)
+
+
 class Settings(BaseModel):
     """Root application settings for Alfred."""
 
@@ -105,6 +116,7 @@ class Settings(BaseModel):
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     search: SearchSettings = Field(default_factory=SearchSettings)
     files: FileSettings = Field(default_factory=FileSettings)
+    services: ServiceSettings = Field(default_factory=ServiceSettings)
     safety: SafetySettings = Field(default_factory=SafetySettings)
     coding: CodingSettings = Field(default_factory=CodingSettings)
 

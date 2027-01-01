@@ -97,6 +97,13 @@ def _regex(value: str) -> str:
     return value
 
 
+def _service(value: str) -> str:
+    if not re.fullmatch(r"auto|apple|off|mcp:[A-Za-z0-9][A-Za-z0-9._-]{0,47}", value):
+        raise ValueError("must be auto, apple, off or mcp: and a server name")
+    return value
+
+
+_Service = Annotated[str, AfterValidator(_service)]
 _Text = Annotated[str, Field(max_length=200), AfterValidator(_not_blank)]
 _Path = Annotated[str, Field(max_length=1024), AfterValidator(_not_blank)]
 _OptionalPath = Annotated[str, Field(max_length=1024), AfterValidator(_optional_path)]
@@ -166,6 +173,13 @@ SETTING_SPECS: dict[str, SettingSpec] = {
                 Field(max_length=20),
             ],
             "now",
+        ),
+        SettingSpec("services.mail", _Service, "next_turn"),
+        SettingSpec("services.calendar", _Service, "next_turn"),
+        SettingSpec(
+            "services.hidden_calendars",
+            Annotated[list[Annotated[str, Field(max_length=200)]], Field(max_length=500)],
+            "next_use",
         ),
         SettingSpec("voice.tts_voice", _Text, "now"),
         SettingSpec("voice.tts_speed", _number(0.75, 1.4), "now"),

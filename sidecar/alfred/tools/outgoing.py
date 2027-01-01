@@ -1,10 +1,11 @@
-"""Showing exactly what a tool is about to send, and letting the user change it first."""
+"""Showing exactly what a tool is about to send or save, and letting the user change it first."""
 
 from __future__ import annotations
 
 import json
 import re
 from collections.abc import Callable
+from datetime import date
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -21,6 +22,15 @@ _OTHER_ACTION_RE = re.compile(
     r"(?:$|[^a-z])"
 )
 _DRAFT_RE = re.compile(r"(?:^|[^a-z])drafts?(?:$|[^a-z])")
+_EVENT_RE = re.compile(r"(?:^|[^a-z])(?:events?|meetings?|appointments?)(?:$|[^a-z])")
+_SAVE_RE = re.compile(r"(?:^|[^a-z])(?:create|add|save|update|edit|change|write|schedule|book|new)(?:$|[^a-z])")
+
+CardKind = Literal["send", "draft", "event"]
+_TITLES: dict[CardKind, tuple[str, str]] = {
+    "send": ("Send this?", "Send"),
+    "draft": ("Save this draft?", "Save draft"),
+    "event": ("Save this event?", "Save event"),
+}
 _RECIPIENTS = {
     "to": "To", "recipient": "To", "recipients": "To", "toaddress": "To", "toaddresses": "To",
     "toemail": "To", "toemails": "To", "torecipients": "To", "emailto": "To",
@@ -28,10 +38,18 @@ _RECIPIENTS = {
     "bcc": "Bcc", "bccaddresses": "Bcc", "bccrecipients": "Bcc",
 }
 _SUBJECTS = {"subject": "Subject", "subjectline": "Subject"}
+_GUESTS = dict.fromkeys(("guests", "attendees", "invitees", "participants"), "Guests")
+_EVENT_LINES = {
+    **dict.fromkeys(("title", "summary", "name"), "Title"),
+    **dict.fromkeys(("start", "starts", "starttime", "startdate", "begin"), "Starts"),
+    **dict.fromkeys(("end", "ends", "endtime", "enddate"), "Ends"),
+    "location": "Location",
+    "calendar": "Calendar",
+}
 _TEXTS = {
     **dict.fromkeys(
         ("body", "text", "content", "message", "bodytext", "textbody", "plaintext", "markdown",
-         "comment", "note"),
+         "comment", "note", "notes", "description"),
         "Message",
     ),
     **dict.fromkeys(("html", "htmlbody", "bodyhtml", "htmlcontent"), "Message (HTML)"),
@@ -39,6 +57,7 @@ _TEXTS = {
 _ATTACHMENTS = frozenset({"attachment", "attachments", "files", "attachmentpaths"})
 # Attachments come before the text, where they can't be missed below a long message.
 _ORDER = ("To", "Cc", "Bcc", "Subject", "Attachments", "Message", "Message (HTML)")
+_EVENT_ORDER = ("Event", "Title", "Starts", "Ends", "Guests", "Location", "Calendar", "Notes")
 _ADDRESS_RE = re.compile(r"[^\s<>\"',;:()]+@[^\s<>\"',;:()]+")
 # Characters that are invisible, or that make text read in a different order than it is sent.
 _HIDDEN_RE = re.compile("[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]")
@@ -62,6 +81,9 @@ class MessageField(BaseModel):
 class OutgoingMessage(BaseModel):
     """Everything a tool is about to send, in the order an email shows it."""
 
+    kind: CardKind = "send"
+    title: str = "Send this?"
+    button: str = "Send"
     headline: str
     fields: list[MessageField]
     warnings: list[str] = []
@@ -86,9 +108,49 @@ def _shown(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
 
 
-def _field(key: str, value: Any) -> MessageField:
+def card_kind(name: str) -> CardKind | None:
+    """Return which card shows a tool's arguments in full, going by the tool's name."""
+    if sends_message(name):
+        return "send"
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
+    if _OTHER_ACTION_RE.search(words):
+        return None
+    if _DRAFT_RE.search(words):
+        return "draft"
+    return "event" if _EVENT_RE.search(words) and _SAVE_RE.search(words) else None
+
+
+def spoken_date(value: str) -> str:
+    """Name the day of a date like 2027-01-05T15:00, since a wrong day is easy to miss."""
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::00(?:\.0+)?)?(.*))?", value.strip())
+    try:
+        day = date.fromisoformat(match[1]) if match else None
+    except ValueError:
+        day = None
+    if match is None or day is None:
+        return value
+    time = f", {match[2]}{match[3]}" if match[2] else ""
+    return f"{day:%A} {day.day} {day:%B %Y}{time}"
+
+
+def named_event(value: Any) -> str | None:
+    """Return the title and time in one of Alfred's own references to an event."""
+    try:
+        _, starts, title = json.loads(value)
+    except (TypeError, ValueError):
+        return None
+    return f"{title}, {spoken_date(str(starts))}"
+
+
+def _field(key: str, value: Any, kind: CardKind = "send") -> MessageField:
     name = _plain(key)
-    if label := _RECIPIENTS.get(name):
+    if kind == "event" and name == "event" and (event := named_event(value)):
+        return MessageField(key=key, label="Event", kind="other", value=event, editable=False)
+    if kind == "event" and (label := _EVENT_LINES.get(name)):
+        return MessageField(
+            key=key, label=label, kind="line", value=_shown(value), editable=isinstance(value, str)
+        )
+    if label := (_GUESTS if kind == "event" else _RECIPIENTS).get(name):
         if isinstance(value, list) and all(isinstance(item, str) for item in value):
             # A line break inside one would look like two.
             editable = not any("\n" in item or "\r" in item for item in value)
@@ -104,7 +166,8 @@ def _field(key: str, value: Any) -> MessageField:
         )
     if label := _TEXTS.get(name):
         return MessageField(
-            key=key, label=label, kind="text", value=_shown(value), editable=isinstance(value, str)
+            key=key, label="Notes" if kind == "event" else label, kind="text", value=_shown(value),
+            editable=isinstance(value, str),
         )
     if name in _ATTACHMENTS:
         items = value if isinstance(value, list) else [value]
@@ -129,36 +192,64 @@ def describe_message(
     *,
     known: set[str],
     has_secret: Callable[[str], bool],
+    kind: CardKind = "send",
 ) -> OutgoingMessage:
-    """Lay out a sending tool's arguments, leaving nothing out and hiding nothing."""
-    fields = [_field(key, value) for key, value in args.items()]
-    fields.sort(key=lambda item: _ORDER.index(item.label) if item.label in _ORDER else len(_ORDER))
+    """Lay out a tool's arguments, leaving nothing out and hiding nothing."""
+    fields = [_field(key, value, kind) for key, value in args.items()]
+    order = _EVENT_ORDER if kind == "event" else _ORDER
+    fields.sort(key=lambda item: order.index(item.label) if item.label in order else len(order))
     to = [item for item in fields if item.kind == "recipients" and item.value.strip()]
-    subject = next((item.value for item in fields if item.kind == "line"), "")
+    main = "Title" if kind == "event" else "Subject"
+    subject = next((item.value for item in fields if item.label == main), "")
 
     warnings = []
-    if not any(item.kind == "text" for item in fields):
+    sending = kind == "send"
+    if kind == "event" and to:
+        warnings.append("The guests may be told about this.")
+    if sending and not any(item.kind == "text" for item in fields):
         warnings.append(
             "The text can't be shown here, because the tool sends something saved elsewhere, such "
             "as a draft. Check it there first."
         )
-    if not to:
+    if sending and not to:
         warnings.append("The tool decides who this goes to, for example from the email it answers.")
-    if new := [address for address in addresses(args) if address not in known]:
+    if sending and (new := [address for address in addresses(args) if address not in known]):
         warnings.append(f"First time sending to {', '.join(new)} through Alfred.")
     everything = "\n".join(item.value for item in fields)
     if has_secret(everything):
-        warnings.append("This seems to contain a password, key or card number. It will be sent.")
+        warnings.append(
+            "This seems to contain a password, key or card number. It will be "
+            f"{'sent' if sending else 'saved'}."
+        )
     if _HIDDEN_RE.search(everything):
         warnings.append("This contains hidden characters, so it may not read the way it looks.")
 
     names = [line.strip() for item in to for line in item.value.splitlines() if line.strip()]
-    headline = f"Send to {names[0][:80]}" if names else "Send a message"
-    if len(names) > 1:
-        headline += f" and {len(names) - 1} more"
-    if subject:
-        headline += f": {' '.join(subject.split())[:100]}"
-    return OutgoingMessage(headline=headline, fields=fields, warnings=warnings)
+    who = f"{names[0][:80]}{f' and {len(names) - 1} more' if len(names) > 1 else ''}" if names else ""
+    about = " ".join(subject.split())[:100]
+    if kind == "event":
+        starts = next((item.value for item in fields if item.label == "Starts"), "")
+        changing = next((item.value for item in fields if item.label == "Event"), "")
+        headline = f"Change {changing[:100]}" if changing else f"Save the event {about}".rstrip()
+        if starts:
+            headline += f"{' to' if changing else ','} {spoken_date(starts)[:60]}"
+        headline += f", with {who}" if who else ""
+    else:
+        headline = "Send" if sending else "Save a draft"
+        headline += f" to {who}" if who else (" a message" if sending else "")
+        headline += f": {about}" if about else ""
+    title, button = _TITLES[kind]
+    return OutgoingMessage(
+        kind=kind, title=title, button=button, headline=headline, fields=fields, warnings=warnings
+    )
+
+
+def must_be_read(message: OutgoingMessage) -> bool:
+    """Return whether voice and the Orb can't approve this, because it reaches other people."""
+    return message.kind == "send" or any(
+        item.kind == "recipients" and item.label == "Guests" and item.value.strip(" []\n")
+        for item in message.fields
+    )
 
 
 def apply_edits(
@@ -174,7 +265,7 @@ def apply_edits(
             changed[key] = [line.strip() for line in value.splitlines() if line.strip()]
         else:
             changed[key] = value
-    had_recipients = any(item.kind == "recipients" and item.value.strip() for item in message.fields)
+    had_recipients = message.kind == "send" and any(item.kind == "recipients" and item.value.strip() for item in message.fields)
     if had_recipients and not any(
         _plain(key) in _RECIPIENTS and _shown(value).strip() not in ("", "[]")
         for key, value in changed.items()

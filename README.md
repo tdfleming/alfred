@@ -128,6 +128,10 @@ All plugin tools automatically inherit `SafetyGuard`, Click + Voice confirmation
 
 Choose folders in **Settings → Folders**, then ask: "How much notice does my lease need?" Alfred answers with the file and page. He reads text, PDF, Word, RTF and OpenDocument files, but not scans. Spotlight finds the files, so Alfred keeps no copy of them, and he searches nothing until you add a folder.
 
+## Mail and Calendar
+
+Choose what Alfred uses in **Settings → Mail & Calendar**: Apple Mail, Apple Calendar, or an MCP server that handles them. Apple's apps cover every account added to the Mac. If your choice isn't available, Alfred says so and never uses another. He shows you each message before it is sent, and you can change it first.
+
 ## Adding Skills
 
 A skill is a folder with a `SKILL.md` file: a name, a description of when to use it, and instructions. It uses the open [Agent Skills format](https://agentskills.io/specification), so skills can be shared with other agents.

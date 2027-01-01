@@ -5,6 +5,8 @@
   <key>NSMicrophoneUsageDescription</key>
   <string>Alfred uses the microphone for local on-device voice commands and speech interruption.</string>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Alfred uses Apple Events to control macOS volume and apps when requested.</string>
+  <string>Alfred controls volume and apps when you ask, and reads or writes email if you choose Apple Mail.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Alfred reads your calendar to answer questions about it, and adds or changes events only with your approval.</string>
 </dict>
 </plist>

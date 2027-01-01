@@ -52,7 +52,7 @@ export function OrbConfirmPopover({ request, onResolve, onMore }: OrbConfirmPopo
               ⚠
             </span>
             <span className="truncate font-mono text-slate-100">
-              {request.message ? "Send this?" : `Confirm: ${request.tool_name}`}
+              {request.message ? request.message.title : `Confirm: ${request.tool_name}`}
             </span>
             {request.destructive && (
               <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-rose-300">
@@ -64,7 +64,7 @@ export function OrbConfirmPopover({ request, onResolve, onMore }: OrbConfirmPopo
           {request.needs_review ? (
             <p className="mt-0.5 text-[11px] text-amber-200">
               {request.message
-                ? "Choose Review… to read all of it before it is sent."
+                ? "Choose Review… to read all of it first."
                 : "This may send private data. Choose More… to review it."}
             </p>
           ) : request.note ? (

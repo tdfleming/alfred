@@ -6,12 +6,16 @@ import type {
   SettingEntry,
   SettingsSnapshot,
   FolderActions,
+  ServiceActions,
+  ServiceKind,
+  ServiceState,
   SkillActions,
   SkillInfo,
   UpdateStatus,
   VoiceOption,
 } from "../lib/types";
 import { ApprovalsSection, type ApprovalActions } from "./ApprovalsSection";
+import { ServicesSection } from "./ServicesSection";
 import { FoldersSection } from "./FoldersSection";
 import { SkillsSection } from "./SkillsSection";
 import { BUTTON_CLASS, INPUT_CLASS } from "./settingsStyles";
@@ -27,6 +31,7 @@ export interface SettingsModalProps {
   skills: SkillInfo[];
   skillActions: SkillActions;
   folderActions: FolderActions;
+  serviceActions: ServiceActions;
   /** True while another dialog is open on top, which then owns the Escape key. */
   covered: boolean;
   onLoad: () => Promise<SettingsSnapshot>;
@@ -39,6 +44,8 @@ export interface SettingsModalProps {
 }
 
 interface Field {
+  /** Takes its choices from what is connected. */
+  service?: ServiceKind;
   key: string;
   label: string;
   help?: string;
@@ -155,6 +162,26 @@ const SECTIONS: Section[] = [
           { value: "webkit", label: "Load them" },
           { value: "off", label: "Don't load them" },
         ],
+      },
+    ],
+  },
+  {
+    id: "services",
+    label: "Mail & Calendar",
+    fields: [
+      {
+        key: "services.mail",
+        label: "Mail",
+        help: "Apple Mail, or any connected MCP server that handles email. Alfred never switches to another by himself while one is chosen.",
+        kind: "choice",
+        service: "mail",
+      },
+      {
+        key: "services.calendar",
+        label: "Calendar",
+        help: "Apple Calendar includes the iCloud, Google and Exchange accounts on this Mac.",
+        kind: "choice",
+        service: "calendar",
       },
     ],
   },
@@ -362,6 +389,10 @@ function PrivacySection({
               : "go to Firecrawl, which sees what is searched for and your internet address. Searches you ask to see in your browser go to DuckDuckGo."}
           </li>
           <li>
+            <strong>Email you approve</strong> is sent by your mail app or server. Your mail and
+            calendar are read on this Mac, or by the MCP server you chose.
+          </li>
+          <li>
             <strong>Links</strong> you ask for open in your browser.
           </li>
           <li>
@@ -400,6 +431,7 @@ export function SettingsModal({
   skills,
   skillActions,
   folderActions,
+  serviceActions,
   covered,
   onLoad,
   onSave,
@@ -420,6 +452,7 @@ export function SettingsModal({
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [services, setServices] = useState<Record<ServiceKind, ServiceState> | null>(null);
   const [modelTest, setModelTest] = useState<ModelTestResult | "running" | null>(null);
 
   useEffect(() => {
@@ -431,6 +464,17 @@ export function SettingsModal({
       active = false;
     };
   }, [onLoad, revision]);
+
+  useEffect(() => {
+    let active = true;
+    serviceActions
+      .load()
+      .then((next) => active && setServices(next))
+      .catch(() => {}); // The choices still show what is saved.
+    return () => {
+      active = false;
+    };
+  }, [serviceActions, snapshot]);
 
   const draftOf = (field: Field): string => {
     const entry = snapshot?.settings[field.key];
@@ -572,6 +616,7 @@ export function SettingsModal({
     if (field.kind === "choice") {
       let options =
         field.options ??
+        (field.service && (services?.[field.service].options ?? [])) ??
         availableVoices.map((voice) => ({ value: voice.id, label: voice.label }));
       if (!options.some((option) => option.value === shared.value)) {
         options = [{ value: shared.value, label: shared.value }, ...options];
@@ -798,6 +843,22 @@ export function SettingsModal({
                   </p>
                 )}
               </div>
+            )}
+            {section.id === "services" && (
+              <ServicesSection
+                services={services}
+                actions={serviceActions}
+                hiddenCalendars={
+                  (snapshot?.settings["services.hidden_calendars"]?.value as string[]) ?? []
+                }
+                onHideCalendars={async (ids) => {
+                  try {
+                    setSnapshot(await onSave({ "services.hidden_calendars": ids }));
+                  } catch (err) {
+                    setFailure(errorMessage(err));
+                  }
+                }}
+              />
             )}
             {section.id === "skills" && <SkillsSection skills={skills} actions={skillActions} />}
             {section.id === "folders" && (

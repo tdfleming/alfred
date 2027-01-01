@@ -9,6 +9,7 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -364,6 +365,10 @@ class Agent:
             parts.append("\n".join(["Persistent user memories:", *lines]))
         if skills := skills_prompt(self._active_skills()):
             parts.append(skills)
+        if (services := getattr(self.registry, "services", None)) is not None:
+            parts.append(services.prompt())
+        # Last, so that a new day changes as little of the prompt as possible.
+        parts.append(f"Today is {datetime.now():%A, %-d %B %Y}.")
         return "\n\n".join(parts)
 
     def _active_skills(self) -> dict[str, Skill]:
