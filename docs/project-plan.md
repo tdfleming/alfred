@@ -197,7 +197,7 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 
 **Goal:** Handle email, calendar, coding review and common Mac tasks from start to finish.
 
-1. **Mail and calendar:** Apple Mail and Apple Calendar by default, with a setting to use an MCP server instead, such as Hyperbox. Draft first; sending always asks.
+1. **Mail and calendar:** Apple Mail and Apple Calendar by default, with a setting to use an MCP server instead, such as Hyperbox. Draft first; sending always asks. [Designed](superpowers/specs/2027-01-01-mail-and-calendar-design.md) together with item 2, which comes first.
 2. **Outbound confirmation cards** with recipient, subject and body, editable before approval.
 3. **Coding agents:** live progress, a review step with diff and test results, agent questions answered from Alfred, a separate worktree per editing job, and project profiles.
 4. **Website actions:** clicking and filling in forms through the Phase B browser. Submitting, buying and signing in always ask. Using the signed-in browser is a later opt-in.
