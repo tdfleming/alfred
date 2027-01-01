@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from alfred.config import Settings
+from alfred.tools.approvals import PRIVATE_AND_UNTRUSTED
 from alfred.tools.registry import Tool
 from alfred.tools.safety import SafetyGuard, SafetyTier
 
@@ -379,6 +380,7 @@ class RexToolProvider:
                 },
                 safety_tier=SafetyTier.SAFE,
                 handler=self._list_sessions,
+                data_labels=PRIVATE_AND_UNTRUSTED,
                 summary_builder=lambda _args: "List Rex sessions",
             ),
             Tool(
@@ -403,6 +405,7 @@ class RexToolProvider:
                 },
                 safety_tier=SafetyTier.SAFE,
                 handler=self._capture_pane,
+                data_labels=PRIVATE_AND_UNTRUSTED,
                 summary_builder=lambda args: f"Capture Rex pane {args.get('block_id', '')}",
             ),
             Tool(

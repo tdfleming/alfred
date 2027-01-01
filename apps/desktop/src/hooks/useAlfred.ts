@@ -11,7 +11,7 @@ import type {
   CodingJobRecord,
   ConfirmRequest,
   EffortMode,
-  MCPSafetyMode,
+  MCPServerPatch,
   MCPServerStatus,
   MCPServerUpsertPayload,
   MemoryFact,
@@ -93,7 +93,7 @@ export interface UseAlfredResult {
   reloadMcpServer: (name: string) => Promise<void>;
   updateMcpServer: (
     name: string,
-    patch: { enabled?: boolean; safety?: MCPSafetyMode },
+    patch: MCPServerPatch,
   ) => Promise<void>;
   deleteMcpServer: (name: string) => Promise<void>;
   refreshCodingJobs: (limit?: number) => Promise<void>;
@@ -848,7 +848,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
   const updateMcpServer = useCallback(
     async (
       name: string,
-      patch: { enabled?: boolean; safety?: MCPSafetyMode },
+      patch: MCPServerPatch,
     ) => {
       const client = clientRef.current;
       if (!client || !client.hasValidToken) {

@@ -68,6 +68,17 @@ describe("OrbConfirmPopover", () => {
     expect(onResolve).not.toHaveBeenCalled();
   });
 
+  it("sends a request that needs review to the HUD instead of allowing it here", () => {
+    render(
+      <OrbConfirmPopover
+        request={makeRequest({ needs_review: true, note: "Check this." })}
+        onResolve={vi.fn()}
+        onMore={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Deny", "More…"]);
+  });
+
   it("shows destructive warning styling when destructive is true", () => {
     const onResolve = vi.fn();
     render(

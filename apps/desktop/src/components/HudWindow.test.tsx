@@ -88,6 +88,7 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
       env_keys: [],
       enabled: true,
       safety: "smart",
+      public_web: false,
       connected: true,
       error: null,
       tools: [
@@ -747,6 +748,12 @@ describe("HudWindow", () => {
       await Promise.resolve();
     });
     expect(updateMcpServer).toHaveBeenCalledWith("hyperbox", { safety: "confirm" });
+
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText("Public web for hyperbox"));
+      await Promise.resolve();
+    });
+    expect(updateMcpServer).toHaveBeenCalledWith("hyperbox", { public_web: true });
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Reload" }));

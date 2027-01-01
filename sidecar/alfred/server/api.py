@@ -124,6 +124,7 @@ class MCPServerUpdateBody(BaseModel):
 
     enabled: bool | None = None
     safety: MCPSafetyMode | None = None
+    public_web: bool | None = None
 
 
 def _verify_token(candidate: str | None, expected: str) -> bool:
@@ -332,10 +333,11 @@ class _ServerRuntime:
         if pipeline is None or not pipeline.enabled:
             return
 
+        note = f"{req.note} " if req.note else ""
         speech = (
-            f"Confirm destructive action: {req.summary}. Say yes confirm or no cancel."
+            f"Confirm destructive action: {req.summary}. {note}Say yes confirm or no cancel."
             if req.destructive
-            else f"Confirm {req.summary}. Say allow or deny."
+            else f"Confirm {req.summary}. {note}Say allow or deny."
         )
 
         def _spawn() -> None:
@@ -1165,7 +1167,7 @@ def create_app(
     async def post_update_mcp_server(name: str, body: MCPServerUpdateBody) -> dict[str, Any]:
         try:
             status = await resolved_mcp.update_server(
-                name, enabled=body.enabled, safety=body.safety
+                name, enabled=body.enabled, safety=body.safety, public_web=body.public_web
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found") from exc

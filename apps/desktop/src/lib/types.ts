@@ -91,6 +91,10 @@ export interface ConfirmRequest {
   destructive: boolean;
   expires_at: number;
   options?: ConfirmOption[];
+  /** A risk to show with the request. */
+  note?: string;
+  /** The details must be read in full, so the small popover should not offer approval. */
+  needs_review?: boolean;
 }
 
 export interface ApprovalRule {
@@ -152,6 +156,13 @@ export interface SessionMessagesResponse {
 
 export type MCPSafetyMode = "smart" | "confirm" | "safe";
 
+/** Settings that can be changed on a configured MCP server. */
+export interface MCPServerPatch {
+  enabled?: boolean;
+  safety?: MCPSafetyMode;
+  public_web?: boolean;
+}
+
 export interface MCPToolSummary {
   name: string;
   registered_name: string;
@@ -167,6 +178,7 @@ export interface MCPServerStatus {
   env_keys: string[];
   enabled: boolean;
   safety: MCPSafetyMode;
+  public_web: boolean;
   connected: boolean;
   error: string | null;
   tools: MCPToolSummary[];

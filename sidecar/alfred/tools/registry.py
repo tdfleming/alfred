@@ -13,7 +13,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from alfred.tools.approvals import ApprovalScope, ApprovalStore, ApprovalVerdict
+from alfred.tools.approvals import (
+    PRIVATE_AND_UNTRUSTED,
+    ApprovalScope,
+    ApprovalStore,
+    ApprovalVerdict,
+)
 from alfred.tools.safety import AuditLogger, ConfirmationManager, SafetyGuard, SafetyTier
 
 logger = logging.getLogger(__name__)
@@ -35,6 +40,13 @@ class Tool:
     confirm_when: Callable[[dict[str, Any]], bool] | None = None
     # What approving this call could cover later. None means approval is always for one call.
     approval_scope: Callable[[dict[str, Any]], ApprovalScope | None] | None = None
+    # A risk to show whenever this tool asks for approval.
+    approval_note: str = ""
+    # Kinds of data this tool's results bring into the chat.
+    data_labels: frozenset[str] = frozenset()
+    # Given the arguments and the user's message, whether this call can send data to the web
+    # that the user did not write themselves.
+    sends_out: Callable[[dict[str, Any], str], bool] | None = None
 
     def to_openai_schema(self) -> dict[str, Any]:
         """Serialize this tool into OpenAI function-calling schema format."""
@@ -156,15 +168,25 @@ class ToolRegistry:
         args: dict[str, Any],
         tier: SafetyTier,
         session_id: str | None,
+        user_text: str,
     ) -> tuple[ApprovalVerdict, ApprovalScope | None]:
-        """Apply saved rules to a call, asking the user if they cannot be evaluated."""
+        """Apply saved rules and the private data check, asking if they cannot be evaluated."""
         if self.approvals is None:
             if tier == SafetyTier.SAFE:
                 return ApprovalVerdict("run", "auto_allowed"), None
             return ApprovalVerdict("ask"), None
         try:
             scope = tool.approval_scope(args) if tool.approval_scope is not None else None
-            return self.approvals.evaluate(tool.name, tier, scope, session_id), scope
+            may_leak = (
+                session_id is not None
+                and tool.sends_out is not None
+                and tool.sends_out(args, user_text)
+                and self.audit_logger.memory.get_data_labels(session_id) >= PRIVATE_AND_UNTRUSTED
+            )
+            verdict = self.approvals.evaluate(
+                tool.name, tier, scope, session_id, may_leak=may_leak
+            )
+            return verdict, scope
         except Exception:
             logger.exception("Approval rules failed for %s; asking instead", tool.name)
             return ApprovalVerdict("ask"), None
@@ -201,6 +223,7 @@ class ToolRegistry:
         args: dict[str, Any] | None = None,
         *,
         session_id: str | None = None,
+        user_text: str = "",
     ) -> str:
         """Execute a tool under safety tier checks, timing, error containment, and auditing."""
         start = time.monotonic()
@@ -252,7 +275,7 @@ class ToolRegistry:
                 )
                 return json.dumps({"error": redacted_reason, "status": "blocked"})
 
-        verdict, scope = self._judge(tool, call_args, tier, session_id)
+        verdict, scope = self._judge(tool, call_args, tier, session_id, user_text)
         decision = verdict.decision
         if verdict.action == "deny":
             self.audit_logger.record(
@@ -277,6 +300,8 @@ class ToolRegistry:
                 args_redacted=redacted_args if isinstance(redacted_args, dict) else {},
                 destructive=tool.destructive,
                 options=verdict.options,
+                note=verdict.note or tool.approval_note,
+                needs_review=verdict.needs_review,
             )
             if approved and self._scope_changed(tool, call_args, scope):
                 approved, source = False, "target_changed"
@@ -294,10 +319,13 @@ class ToolRegistry:
                 return json.dumps({"error": f"Action denied ({source}).", "status": status})
             decision = f"approved:{source}"
             if option_id is not None:
-                self._remember_choice(tool, option_id, scope, session_id)
+                self._remember_choice(tool, option_id, verdict.scope, session_id)
                 decision += f":{option_id}"
 
         try:
+            if session_id is not None and tool.data_labels:
+                # Recorded first, so a result can never arrive in a chat that isn't labeled.
+                self.audit_logger.memory.add_data_labels(session_id, tool.data_labels)
             raw_result = tool.handler(call_args)
             if inspect.isawaitable(raw_result):
                 raw_result = await raw_result

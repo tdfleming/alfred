@@ -261,7 +261,7 @@ function PrivacySection({
           </li>
           <li>
             <strong>Coding agents</strong> may send project files and your request to their cloud
-            services.
+            services. Alfred asks first, unless you have allowed that agent for the project.
           </li>
           <li>
             <strong>MCP servers</strong> receive whatever Alfred passes to their tools, and may send

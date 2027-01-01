@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import type {
   MCPSafetyMode,
+  MCPServerPatch,
   MCPServerStatus,
   MCPServerUpsertPayload,
 } from "../lib/types";
@@ -14,7 +15,7 @@ export interface McpModalProps {
   onReload: (name: string) => Promise<void>;
   onUpdate: (
     name: string,
-    patch: { enabled?: boolean; safety?: MCPSafetyMode },
+    patch: MCPServerPatch,
   ) => Promise<void>;
   onDelete: (name: string) => Promise<void>;
 }
@@ -300,7 +301,7 @@ export function McpModal({
                           >
                             <option value="smart">Smart</option>
                             <option value="confirm">Confirm</option>
-                            <option value="safe">Auto</option>
+                            <option value="safe">Trusted</option>
                           </select>
 
                           <button
@@ -353,6 +354,24 @@ export function McpModal({
                           Env keys: {srv.env_keys.join(", ")}
                         </p>
                       )}
+                      <label
+                        title="For servers that search or read public websites. Alfred asks before using them in a chat that has read private data, and treats their results as untrusted."
+                        className="mt-1.5 flex w-fit items-center gap-1.5 text-[11px] text-slate-300"
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`Public web for ${srv.name}`}
+                          checked={srv.public_web}
+                          disabled={isBusy || !connected}
+                          onChange={(e) => {
+                            const publicWeb = e.target.checked;
+                            void runServerAction(srv.name, () =>
+                              onUpdate(srv.name, { public_web: publicWeb }),
+                            );
+                          }}
+                        />
+                        Uses the public web
+                      </label>
                       {srv.error && (
                         <p className="mt-1 rounded bg-rose-950/50 px-2 py-1 text-[11px] text-rose-300">
                           {srv.error}
@@ -519,7 +538,7 @@ export function McpModal({
                   >
                     <option value="smart">Smart (Recommended)</option>
                     <option value="confirm">Confirm all</option>
-                    <option value="safe">Auto-allow</option>
+                    <option value="safe">Trusted (asks only to delete)</option>
                   </select>
                 </label>
 

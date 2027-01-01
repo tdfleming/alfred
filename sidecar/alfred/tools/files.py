@@ -12,7 +12,13 @@ from pathlib import Path
 from typing import Any
 
 from alfred.config import Settings
-from alfred.tools.approvals import ApprovalScope, display_path, folder_scope
+from alfred.tools.approvals import (
+    PRIVATE,
+    PRIVATE_AND_UNTRUSTED,
+    ApprovalScope,
+    display_path,
+    folder_scope,
+)
 from alfred.tools.registry import Tool
 from alfred.tools.safety import SafetyGuard, SafetyTier
 
@@ -105,6 +111,7 @@ class FilesToolProvider:
                 },
                 safety_tier=SafetyTier.SAFE,
                 handler=self._read_note,
+                data_labels=frozenset({PRIVATE}),
                 pre_check=self._pre_check_note,
                 summary_builder=lambda args: f"Read note '{args.get('title', '')}'",
             ),
@@ -145,6 +152,7 @@ class FilesToolProvider:
                 },
                 safety_tier=SafetyTier.SAFE,
                 handler=self._read_file,
+                data_labels=PRIVATE_AND_UNTRUSTED,
                 pre_check=self._pre_check_path,
                 summary_builder=lambda args: f"Read file '{args.get('path', '')}'",
             ),
@@ -207,6 +215,7 @@ class FilesToolProvider:
                 safety_tier=SafetyTier.CONFIRM,
                 destructive=True,
                 handler=self._run_shell,
+                data_labels=PRIVATE_AND_UNTRUSTED,
                 approval_scope=self._shell_scope,
                 pre_check=self._pre_check_shell,
                 summary_builder=lambda args: (
