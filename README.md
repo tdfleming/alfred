@@ -66,7 +66,7 @@ The installed app and `pnpm tauri dev` share the same data in `~/.alfred/`. Set 
 
 The installed app checks GitHub for a new release shortly after it starts and then once a day. When one is available, an **Update** button appears in the HUD. Nothing is installed until you choose **Install and restart**, and Alfred waits if a coding job is running. You can also choose **Alfred → Check for Updates…**, or use the menu bar icon.
 
-The repository is private, so the app uses your GitHub CLI login. Run `gh auth login` once if you have not already.
+Updates need no GitHub account. Versions before 0.9.3 need the GitHub CLI, signed in with `gh auth login`.
 
 To publish a release:
 
@@ -131,3 +131,7 @@ cd sidecar && uv run pytest -v
 cd apps/desktop/src-tauri && cargo test --offline
 cd apps/desktop && pnpm test --run && pnpm build
 ```
+
+## License
+
+Alfred is available under the [MIT License](LICENSE). Its dependencies and the models it downloads have their own licenses.

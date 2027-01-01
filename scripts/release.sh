@@ -86,7 +86,7 @@ manifest = {
     "platforms": {
         "darwin-aarch64": {
             "signature": (work / f"{name}.sig").read_text().strip(),
-            # The API address works with a sign-in header; the browser link does not.
+            # Versions before 0.9.3 refuse any address except the API one.
             "url": asset["apiUrl"],
         }
     },

@@ -1,7 +1,7 @@
 //! In-app updates from this project's GitHub releases.
 //!
-//! The repository is private, so requests use the login of the GitHub CLI (`gh`). The updater
-//! plugin only installs packages signed with the key matching `pubkey` in tauri.conf.json.
+//! The address to check is in tauri.conf.json, and needs no login. The updater plugin only
+//! installs packages signed with the key matching `pubkey` there.
 
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -10,16 +10,13 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::async_runtime::spawn_blocking;
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
-use crate::sidecar::{app_contents_dir, resolve_binary, SidecarState};
+use crate::sidecar::{app_contents_dir, SidecarState};
 
-const LATEST_RELEASE: &str = "repos/tdfleming/alfred/releases/latest";
-const GITHUB_API_HOST: &str = "api.github.com";
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(15);
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-const GH_TIMEOUT: Duration = Duration::from_secs(30);
-const MANIFEST_QUERY: &str = r#".assets[] | select(.name == "latest.json") | .url"#;
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,62 +84,16 @@ fn begin(app: &AppHandle, phase: UpdatePhase) -> bool {
     true
 }
 
-async fn run_gh(args: &'static [&'static str]) -> Result<String, String> {
-    let task = spawn_blocking(move || {
-        Command::new(resolve_binary("gh"))
-            .args(args)
-            .env("GH_PROMPT_DISABLED", "1")
-            .stdin(Stdio::null())
-            .output()
-    });
-    let output = tokio::time::timeout(GH_TIMEOUT, task)
+async fn find_update(app: &AppHandle) -> Result<Option<Update>, String> {
+    let updater = app.updater().map_err(|err| err.to_string())?;
+    tokio::time::timeout(CHECK_TIMEOUT, updater.check())
         .await
         .map_err(|_| "GitHub did not respond in time.".to_string())?
-        .map_err(|err| err.to_string())?
-        .map_err(|_| "Updates need the GitHub CLI (gh), which was not found.".to_string())?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
-    }
-    let reason = String::from_utf8_lossy(&output.stderr);
-    Err(reason.lines().next().unwrap_or("gh failed").to_string())
-}
-
-async fn find_update(app: &AppHandle) -> Result<Option<Update>, String> {
-    let manifest_url = match run_gh(&["api", LATEST_RELEASE, "--jq", MANIFEST_QUERY]).await {
-        Ok(url) if url.is_empty() => {
-            return Err("The latest release has no update information.".to_string())
-        }
-        Ok(url) => url,
-        Err(err) if err.contains("HTTP 404") => {
-            return Err("No releases found, or this GitHub login cannot see them.".to_string())
-        }
-        Err(err) => return Err(err),
-    };
-    let token = run_gh(&["auth", "token", "--hostname", "github.com"]).await?;
-    let endpoint = manifest_url
-        .parse()
-        .map_err(|err| format!("Unexpected update address: {err}"))?;
-
-    let update = app
-        .updater_builder()
-        .endpoints(vec![endpoint])
-        .and_then(|builder| builder.header("Authorization", format!("Bearer {token}")))
-        // Makes GitHub return a release file's contents instead of its description.
-        .and_then(|builder| builder.header("Accept", "application/octet-stream"))
-        .and_then(|builder| builder.build())
-        .map_err(|err| err.to_string())?
-        .check()
-        .await
-        .map_err(|err| err.to_string())?;
-
-    // The download request carries the GitHub login, so it must only go to GitHub.
-    if let Some(update) = &update {
-        let url = &update.download_url;
-        if url.scheme() != "https" || url.host_str() != Some(GITHUB_API_HOST) {
-            return Err("The update points to an unexpected address.".to_string());
-        }
-    }
-    Ok(update)
+        .map_err(|err| match err {
+            Error::Reqwest(_) => "Could not get update information from GitHub.".to_string(),
+            Error::ReleaseNotFound => "No update information was found on GitHub.".to_string(),
+            other => other.to_string(),
+        })
 }
 
 async fn check(app: AppHandle, report_errors: bool) {

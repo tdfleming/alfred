@@ -321,7 +321,7 @@ function PrivacySection({
             when one loads. Your audio is not sent.
           </li>
           <li>
-            <strong>Update checks</strong> contact GitHub daily using your GitHub login.
+            <strong>Update checks</strong> contact GitHub daily, without signing in.
           </li>
         </ul>
       </div>
