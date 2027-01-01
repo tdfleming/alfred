@@ -15,7 +15,7 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "settings
 
 
 class LLMSettings(BaseModel):
-    """The local model server: any OpenAI-compatible one with streaming and tool calling."""
+    """The model server: any OpenAI-compatible one with streaming and tool calling."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -174,7 +174,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
         environment_keys.add("llm.model")
     settings._environment_keys = frozenset(environment_keys)
 
-    # The config file and environment must follow the same local-only rule as saved settings.
+    # The config file and environment must follow the same rules as saved settings.
     try:
         settings.llm.base_url = SETTING_SPECS["llm.base_url"].validate(
             settings.llm.base_url

@@ -74,9 +74,8 @@ def test_one_invalid_change_rejects_the_whole_update(data_dir: Path) -> None:
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        ("llm.base_url", "https://api.example.com/v1"),
-        ("llm.base_url", "http://127.0.0.1.example.com/v1"),
-        ("llm.base_url", "http://127.0.0.1@example.com/v1"),
+        ("llm.base_url", "api.example.com/v1"),
+        ("llm.base_url", "https://"),
         ("llm.base_url", "http://user:pw@localhost:8001/v1"),
         ("llm.base_url", "file:///etc/passwd"),
         ("llm.base_url", "http://localhost:99999/v1"),
@@ -316,9 +315,9 @@ async def test_model_check_explains_the_result(response: Any, ok: bool, message:
     assert message in result["message"]
 
 
-def test_model_check_only_contacts_this_mac(data_dir: Path) -> None:
+def test_model_check_requires_auth_and_a_valid_address(data_dir: Path) -> None:
     http = TestClient(create_app(load_settings(), "test-token", start_voice=False))
-    body = {"base_url": "https://example.com/v1", "model": "x"}
+    body = {"base_url": "file:///etc/passwd", "model": "x"}
     assert http.post("/api/settings/test-model", json=body).status_code == 401
     response = http.post("/api/settings/test-model", headers=_HEADERS, json=body)
     assert response.status_code == 422

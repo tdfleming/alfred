@@ -38,8 +38,8 @@ ToolCallCallback = Callable[[ToolCallRequest], Awaitable[None] | None]
 DraftDiscardedCallback = Callable[[], Awaitable[None] | None]
 
 OFFLINE_REPLY = (
-    "I'm unable to reach the local model server right now (offline or unreachable). "
-    "Please check that it is running and try again."
+    "I'm unable to reach the model server right now (offline or unreachable). "
+    "Please check that it is running, and its address in Settings, then try again."
 )
 
 INTERRUPTED_NOTICE = "[Model server connection interrupted.]"

@@ -40,12 +40,13 @@ Tick each one off, or note what went wrong. Update Alfred first, in **Settings �
 - [ ] Ask Alfred to save a note or remember something, then check that it was really saved.
 - [ ] Note anything Alfred gets wrong, so it can become a new evaluation case.
 
-## Other model servers (0.9.0 and 0.9.1)
+## Other model servers (0.9.0 to 0.9.2)
 
 - [ ] **Settings → Model → Test connection** still works with your usual server.
 - [ ] Enter a wrong model name and save. The HUD says "Model not found" rather than "Offline".
 - [ ] If you have another local server, such as LM Studio or Ollama, switch to it, send a message and
       ask Alfred to look at the screen.
+- [ ] Switch to a server that isn't on this Mac. It answers, and **Settings → Privacy** names it.
 
 ## Cleanup (0.8.1)
 

@@ -2,12 +2,12 @@
 
 ![Alfred: local macOS assistant](images/alfred-logo.jpeg)
 
-Alfred is a 100% local, privacy-preserving macOS (Apple Silicon) desktop assistant powered by a local multimodal LLM on any OpenAI-compatible server, on-device speech (`mlx-whisper` + `kokoro-onnx` / macOS `say` + `VoiceProcessingIO` AEC), safety-gated macOS control, multi-monitor Retina vision, and a Tauri v2 (Rust + React/TypeScript) Floating Orb & HUD.
+Alfred is a privacy-preserving macOS (Apple Silicon) desktop assistant powered by a multimodal LLM on any OpenAI-compatible server, local by default, on-device speech (`mlx-whisper` + `kokoro-onnx` / macOS `say` + `VoiceProcessingIO` AEC), safety-gated macOS control, multi-monitor Retina vision, and a Tauri v2 (Rust + React/TypeScript) Floating Orb & HUD.
 
 ## Prerequisites
 
 - **macOS on Apple Silicon**
-- **A local model server** with an OpenAI-compatible API, streaming and **tool calling**. Reading the screen also needs a model that accepts images. Alfred is developed with Splash and `Qwen4-35B-A3B`, and expects them at `http://127.0.0.1:8001/v1` unless you [change it](#using-another-model-server).
+- **A model server** with an OpenAI-compatible API, streaming and **tool calling**. Reading the screen also needs a model that accepts images. Alfred is developed with Splash and `Qwen4-35B-A3B`, and expects them at `http://127.0.0.1:8001/v1` unless you [change it](#using-another-model-server).
 - **Toolchains:** `uv` (Python 3.12), `pnpm`, and `cargo` / Rust (`rustc`)
 
 Check that the server is reachable and lists your model:
@@ -20,7 +20,9 @@ Default configuration lives in [`config/settings.yaml`](config/settings.yaml) (p
 
 ### Using another model server
 
-Set the address, model name and, if needed, API key in **Settings → Model**, then choose **Test connection**. You can also set `llm.base_url` and `llm.model` in `config/settings.yaml`, or `ALFRED_LLM_URL` and `ALFRED_MODEL` in the environment. The server must be on this Mac.
+Set the address, model name and, if needed, API key in **Settings → Model**, then choose **Test connection**. You can also set `llm.base_url` and `llm.model` in `config/settings.yaml`, or `ALFRED_LLM_URL` and `ALFRED_MODEL` in the environment.
+
+The server can be on this Mac, your network or the internet. **If it isn't on this Mac, it receives your messages and everything Alfred gives the model**, including memories, screenshots, and the contents of files and emails it reads. Use an `https` address outside your own network, because `http` sends all of it, and the API key, unencrypted.
 
 Servers differ in what they report about a model:
 

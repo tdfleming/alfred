@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-31
 
-**Answer:** No. Alfred works with any OpenAI-compatible server on this Mac that supports streaming
+**Answer:** No. Alfred works with any OpenAI-compatible server that supports streaming
 chat completions and tool calling. Splash with `Qwen4-35B-A3B` is only the default.
 
 Alfred always used standard endpoints (`/v1/chat/completions` and `/v1/models`), but several
@@ -18,7 +18,7 @@ in 0.9.1.
 | The API key was fixed, and health checks sent none. | An optional key is used for every request and never returned by the settings API. |
 | If the configured model was missing, the first listed model was shown as online. | The HUD says "Model not found". |
 | A server that didn't mention vision was shown as text-only. | It is shown as unknown, and can be set in Settings. Images are refused only if the model is known not to read them. |
-| The config file and environment could point to a server elsewhere, though Settings refused it. | All three must use an address on this Mac. |
+| Settings refused servers that weren't on this Mac, though the config file and environment allowed them. | Any address works everywhere (0.9.2). The saved API key is cleared when the server changes, and the Privacy screen says where chats go. |
 | `splash.profiles` existed, but nothing could select a profile. | Removed. |
 
 ## Names

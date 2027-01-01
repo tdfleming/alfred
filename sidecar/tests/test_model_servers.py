@@ -255,18 +255,54 @@ def test_saved_key_is_used_but_never_returned(data_dir: Path, server: _Server) -
     assert "llm.api_key" not in json.loads((data_dir / "settings.json").read_text())
 
 
-@pytest.mark.parametrize("source", ["environment", "file"])
-def test_address_must_be_local_however_it_is_set(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch, source: str
+@pytest.mark.parametrize("source", ["environment", "file", "settings"])
+@pytest.mark.parametrize("url", ["https://api.example.com/v1", "http://192.168.1.20:8001/v1"])
+def test_server_may_be_anywhere(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, source: str, url: str
 ) -> None:
     config = data_dir / "config.yaml"
-    config.write_text("{}")
+    config.write_text(json.dumps({"llm": {"base_url": url}} if source == "file" else {}))
     if source == "environment":
-        monkeypatch.setenv("ALFRED_LLM_URL", "https://api.example.com/v1")
-    else:
-        config.write_text('llm: {base_url: "https://api.example.com/v1"}')
-    with pytest.raises(ValueError, match="on this Mac"):
-        load_settings(config)
+        monkeypatch.setenv("ALFRED_LLM_URL", url)
+    elif source == "settings":
+        SettingsStore(load_settings(config)).update({"llm.base_url": url})
+    assert load_settings(config).llm.base_url == url
+
+
+def test_malformed_address_in_the_environment_is_explained(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ALFRED_LLM_URL", "api.example.com/v1")
+    with pytest.raises(ValueError, match="model server address must be"):
+        load_settings()
+
+
+def test_saved_key_is_never_sent_to_another_server(data_dir: Path, server: _Server) -> None:
+    settings = load_settings()
+    client = LLMClient(settings)
+    http = TestClient(create_app(settings, "t", start_voice=False, client=client))
+    headers = {"Authorization": "Bearer t"}
+
+    def save(**changes: Any) -> None:
+        body = {"settings": {f"llm.{key}": value for key, value in changes.items()}}
+        assert http.patch("/api/settings", headers=headers, json=body).status_code == 200
+
+    save(base_url="https://api.example.com/v1", api_key="secret")
+    save(base_url="https://api.example.com:443/v2")
+    assert client.api_key == "secret"
+
+    # The server accepts only this key, so success would mean it had been sent.
+    server.key = "secret"
+    body = {"base_url": server.url, "model": "m", "api_key": SECRET_MASK}
+    result = http.post("/api/settings/test-model", headers=headers, json=body).json()
+    assert "requires an API key" in result["message"]
+
+    save(base_url=server.url)
+    assert client.api_key == settings.llm.api_key == ""
+    save(base_url="https://other.example.com/v1", api_key="new")
+    assert client.api_key == "new"
+    save(base_url=None)
+    assert client.api_key == ""
 
 
 async def test_connection_check_handles_malformed_lists() -> None:
