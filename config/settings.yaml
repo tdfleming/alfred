@@ -25,6 +25,10 @@ voice:
   tts_voice: "bm_george"
   tts_fallback_voice: "Daniel"
 
+# "firecrawl" works without an account; "browser" only opens a tab.
+search:
+  service: "firecrawl"
+
 safety:
   confirm_timeout_seconds: 60
   denied_path_patterns:

@@ -50,6 +50,8 @@ class Tool:
     data_labels: frozenset[str] = frozenset()
     # Whether a successful result is a page to list as a source, by its `title` and `url`.
     gives_source: bool = False
+    # Whether the chat keeps a shortened copy of the result for later turns.
+    keep_result: bool = True
     # Given the arguments and the user's message, whether this call can send data to the web
     # that the user did not write themselves.
     sends_out: Callable[[dict[str, Any], str], bool] | None = None

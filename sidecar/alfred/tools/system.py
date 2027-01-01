@@ -7,7 +7,7 @@ import contextlib
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import urlparse
 
 from alfred.tools.approvals import ApprovalScope, typed_by_user
 from alfred.tools.registry import Tool
@@ -294,24 +294,6 @@ class SystemToolProvider:
                 summary_builder=lambda args: f"Open URL {args.get('url', '')}",
             ),
             Tool(
-                name="web_search",
-                description="Search the web by opening the query in the default browser.",
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Search query text.",
-                        }
-                    },
-                    "required": ["query"],
-                },
-                safety_tier=SafetyTier.SAFE,
-                handler=self._web_search,
-                sends_out=lambda _args, _text: True,
-                summary_builder=lambda args: f"Web search for '{args.get('query', '')}'",
-            ),
-            Tool(
                 name="check_permissions",
                 description=(
                     "Check macOS Microphone, Accessibility, and Screen Recording permissions."
@@ -413,18 +395,6 @@ class SystemToolProvider:
         if code != 0:
             return {"error": stderr or f"Failed to open URL (exit {code})."}
         return {"ok": True, "url": url}
-
-    @staticmethod
-    async def _web_search(args: dict[str, Any]) -> dict[str, Any]:
-        raw_query = args.get("query")
-        if not isinstance(raw_query, str) or not raw_query.strip():
-            return {"error": "query must be a non-empty string."}
-        query = raw_query.strip()
-        url = f"https://duckduckgo.com/?q={quote_plus(query)}"
-        code, _stdout, stderr = await _run_exec(["open", url])
-        if code != 0:
-            return {"error": stderr or f"Failed to open browser search (exit {code})."}
-        return {"ok": True, "query": query, "url": url}
 
     @staticmethod
     def _check_permissions(_args: dict[str, Any]) -> dict[str, Any]:

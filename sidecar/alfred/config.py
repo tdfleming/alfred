@@ -68,6 +68,16 @@ class CodingSettings(BaseModel):
     rex_binary: str = ""
 
 
+class SearchSettings(BaseModel):
+    """Where web searches go."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    service: Literal["firecrawl", "browser"] = "firecrawl"
+    # Optional; raises Firecrawl's limits. Kept out of logs and API responses.
+    api_key: str = Field(default="", repr=False)
+
+
 class Settings(BaseModel):
     """Root application settings for Alfred."""
 
@@ -83,6 +93,7 @@ class Settings(BaseModel):
         "getting in the way of being helpful."
     )
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
+    search: SearchSettings = Field(default_factory=SearchSettings)
     safety: SafetySettings = Field(default_factory=SafetySettings)
     coding: CodingSettings = Field(default_factory=CodingSettings)
 

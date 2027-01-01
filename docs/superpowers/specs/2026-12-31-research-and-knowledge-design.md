@@ -1,6 +1,6 @@
 # Phase B: Research and Knowledge
 
-**Status:** approved. Step 1 is built. Steps 1 and 2 are designed in full. Later steps are outlined and get their own design before they are built.
+**Status:** approved. Steps 1 and 2 are built. Later steps are outlined and get their own design before they are built.
 
 ## Goal
 
@@ -77,17 +77,17 @@ Results need a search service. These facts were read on the services' own pages 
 
 | Service | Cost | Account | Notes |
 |---|---|---|---|
-| [Firecrawl](https://docs.firecrawl.dev/features/search) | 2 credits per 10 results | Yes | Tony already uses it through MCP |
+| [Firecrawl](https://docs.firecrawl.dev/features/search) | 2 credits per 10 results | Optional | Tony already uses it through MCP |
 | [Tavily](https://docs.tavily.com/documentation/api-credits) | 1,000 free credits a month, then $0.008 each. A basic search uses 1. | Yes, no card | Its [privacy page](https://www.tavily.com/privacy) says some queries go to other search companies |
 | [Brave](https://api-dashboard.search.brave.com/documentation/pricing) | $5 per 1,000, with $5 of credit each month | Yes. A card is needed, according to other sites. | Its [terms](https://api-dashboard.search.brave.com/documentation/resources/terms-of-service) forbid storing results |
-| SearXNG, run by the user | Free | No | Needs a server to run, usually with Docker. Queries still go to the search engines it uses. |
+| SearXNG, run by the user (not used) | Free | No | Needs a server to run, usually with Docker. Queries still go to the search engines it uses. |
 
-**Proposal:** support more than one service behind a small common layer, and start with two:
+**Decision (2026-12-31): Firecrawl only.** Alfred should not depend on anything else being set up, which rules out SearXNG.
 
-- **Firecrawl,** because Tony already has a key.
-- **SearXNG,** so open-source users have a choice without an account.
-
-Without a service set up, `web_search` keeps opening the browser.
+- **No account is needed.** Firecrawl allows a limited number of searches a day for each internet address without a key. A key raises the limit.
+- At the limit, or if Firecrawl is unavailable, Alfred says so. He opens a browser search only if asked.
+- **Settings → Search** can switch to opening the browser only, as before.
+- Tavily is the likeliest second service if one is ever needed.
 
 ### Rules
 

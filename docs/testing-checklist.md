@@ -40,6 +40,15 @@ Tick each one off, or note what went wrong. Update Alfred first, in **Settings �
 - [ ] Ask Alfred to save a note or remember something, then check that it was really saved.
 - [ ] Note anything Alfred gets wrong, so it can become a new evaluation case.
 
+## Web search (0.11.0)
+
+- [ ] Ask something recent, such as "What's the latest version of Python?" Alfred searches, reads a
+      page and lists it under **Sources**, without opening the browser.
+- [ ] Ask him to search for something in your browser. A tab opens.
+- [ ] Choose **Settings → Search → Only open my browser**. Searches open a tab again, and
+      **Settings → Privacy** says so.
+- [ ] Optional: add your Firecrawl key. It is shown as dots after saving, and search still works.
+
 ## Reading web pages (0.10.0)
 
 - [ ] Ask "What does <address> say about …?" Alfred answers without opening the browser, and the

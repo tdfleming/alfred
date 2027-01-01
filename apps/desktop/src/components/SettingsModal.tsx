@@ -119,6 +119,28 @@ const SECTIONS: Section[] = [
     ],
   },
   {
+    id: "search",
+    label: "Search",
+    fields: [
+      {
+        key: "search.service",
+        label: "Web search",
+        help: "With Firecrawl, Alfred can read the results and answer from them. No account is needed for a limited number of searches a day.",
+        kind: "choice",
+        options: [
+          { value: "firecrawl", label: "Firecrawl" },
+          { value: "browser", label: "Only open my browser" },
+        ],
+      },
+      {
+        key: "search.api_key",
+        label: "Firecrawl API key",
+        help: "Optional. A key from firecrawl.dev raises the limits.",
+        kind: "secret",
+      },
+    ],
+  },
+  {
     id: "voice",
     label: "Voice",
     fields: [
@@ -272,10 +294,12 @@ function remoteHost(url: string): string | null {
 
 function PrivacySection({
   modelUrl,
+  searchService,
   servers,
   onOpenMcp,
 }: {
   modelUrl: string;
+  searchService: string;
   servers: MCPServerStatus[];
   onOpenMcp: () => void;
 }) {
@@ -308,8 +332,13 @@ function PrivacySection({
             cookies or signing in. Each site sees your internet address and the page requested.
           </li>
           <li>
-            <strong>Web searches and links</strong> open in your browser. Searches go to
-            DuckDuckGo.
+            <strong>Web searches</strong>{" "}
+            {searchService === "browser"
+              ? "open in your browser, using DuckDuckGo."
+              : "go to Firecrawl, which sees what is searched for and your internet address. Searches you ask to see in your browser go to DuckDuckGo."}
+          </li>
+          <li>
+            <strong>Links</strong> you ask for open in your browser.
           </li>
           <li>
             <strong>Coding agents</strong> may send project files and your request to their cloud
@@ -747,6 +776,7 @@ export function SettingsModal({
             {section.id === "privacy" && (
               <PrivacySection
                 modelUrl={String(snapshot?.settings["llm.base_url"]?.value ?? "")}
+                searchService={String(snapshot?.settings["search.service"]?.value ?? "")}
                 servers={mcpServers}
                 onOpenMcp={onOpenMcp}
               />
