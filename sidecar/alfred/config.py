@@ -9,7 +9,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
-from alfred.user_settings import apply_user_settings
+from alfred.user_settings import SETTING_SPECS, apply_user_settings
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "settings.yaml"
 
@@ -30,6 +30,11 @@ class SplashSettings(BaseModel):
 
     base_url: str = "http://127.0.0.1:8001/v1"
     model: str = "Qwen4-35B-A3B"
+    # Only for servers that require one. Kept out of logs and API responses.
+    api_key: str = Field(default="", repr=False)
+    # For servers that don't describe their models; 0 means use what the server reports.
+    vision: Literal["auto", "supported", "unsupported"] = "auto"
+    context_length: int = 0
     timeout_seconds: float = 120.0
     profiles: dict[str, SplashProfile] = Field(default_factory=dict)
 
@@ -174,5 +179,13 @@ def load_settings(config_path: Path | None = None) -> Settings:
         settings.splash.model = env_model
         environment_keys.add("splash.model")
     settings._environment_keys = frozenset(environment_keys)
+
+    # The config file and environment must follow the same local-only rule as saved settings.
+    try:
+        settings.splash.base_url = SETTING_SPECS["splash.base_url"].validate(
+            settings.splash.base_url
+        )
+    except ValueError as exc:
+        raise ValueError(f"The model server address {exc}") from exc
 
     return settings

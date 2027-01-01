@@ -177,10 +177,10 @@ export class AlfredClient {
     });
   }
 
-  testModel(baseUrl: string, model: string): Promise<ModelTestResult> {
+  testModel(baseUrl: string, model: string, apiKey: string): Promise<ModelTestResult> {
     return this.request<ModelTestResult>("/api/settings/test-model", {
       method: "POST",
-      body: JSON.stringify({ base_url: baseUrl, model }),
+      body: JSON.stringify({ base_url: baseUrl, model, api_key: apiKey }),
     });
   }
 

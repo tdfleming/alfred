@@ -10,10 +10,27 @@ from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel
 
 from alfred.brain.agent import Agent
-from alfred.brain.client import SplashClient
+from alfred.brain.client import (
+    SplashClient,
+    auth_headers,
+    find_model,
+    model_not_found_message,
+)
 from alfred.server.ws import EventBus
 from alfred.tools.safety import ConfirmationManager, SafetyGuard
-from alfred.user_settings import SETTING_SPECS, SettingsError, SettingsStore
+from alfred.user_settings import SECRET_MASK, SETTING_SPECS, SettingsError, SettingsStore
+
+
+# Settings the model client copies, so changing one means reconnecting.
+_ENDPOINT_KEYS = frozenset(
+    {
+        "splash.base_url",
+        "splash.model",
+        "splash.api_key",
+        "splash.vision",
+        "splash.context_length",
+    }
+)
 
 
 class SettingsPatchBody(BaseModel):
@@ -27,27 +44,38 @@ class ModelTestBody(BaseModel):
 
     base_url: str
     model: str
+    # Left out or masked to use the saved key.
+    api_key: str | None = None
 
 
 async def check_model_server(
-    base_url: str, model: str, *, transport: httpx.AsyncBaseTransport | None = None
+    base_url: str,
+    model: str,
+    *,
+    api_key: str = "",
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
     """Report whether a model server responds and offers the named model."""
     try:
         async with httpx.AsyncClient(timeout=5.0, trust_env=False, transport=transport) as http:
-            response = await http.get(f"{base_url.rstrip('/')}/models")
+            response = await http.get(
+                f"{base_url.rstrip('/')}/models", headers=auth_headers(api_key)
+            )
             response.raise_for_status()
             entries = response.json()["data"]
-            names = [str(entry["id"]) for entry in entries]
+            if any("id" not in entry for entry in entries):
+                raise ValueError("model entries need an id")
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (401, 403):
+            reason = "did not accept this API key" if api_key else "requires an API key"
+            return {"ok": False, "message": f"The server {reason}."}
         return {"ok": False, "message": f"The server returned an error ({exc.response.status_code})."}
     except httpx.HTTPError:
         return {"ok": False, "message": "No model server responded at this address."}
     except (ValueError, KeyError, TypeError):
         return {"ok": False, "message": "This address is not a compatible model server."}
-    if model.strip() not in names:
-        offered = ", ".join(names[:10]) or "none"
-        return {"ok": False, "message": f"Connected, but the model was not found. Available: {offered}."}
+    if find_model(entries, model.strip()) is None:
+        return {"ok": False, "message": f"Connected. {model_not_found_message(entries, model.strip())}"}
     return {"ok": True, "message": "Connected, and the model is available."}
 
 
@@ -107,10 +135,10 @@ class SettingsService:
         ):
             pipeline.reload_wake_words()
 
-        if changed & {"splash.base_url", "splash.model"} and isinstance(
-            self._client, SplashClient
-        ):
-            self._client.set_endpoint(settings.splash.base_url, settings.splash.model)
+        if changed & _ENDPOINT_KEYS and isinstance(self._client, SplashClient):
+            self._client.set_endpoint(
+                settings.splash.base_url, settings.splash.model, settings.splash.api_key
+            )
             # During a turn, the agent switches when the next one starts.
             if not self._has_active_turn():
                 await self._client.apply_pending_endpoint()
@@ -136,4 +164,10 @@ def register_settings_routes(
             base_url = SETTING_SPECS["splash.base_url"].validate(body.base_url)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail={"splash.base_url": str(exc)}) from exc
-        return await check_model_server(base_url, body.model)
+        api_key = service.settings.splash.api_key
+        if body.api_key is not None and body.api_key != SECRET_MASK:
+            try:
+                api_key = SETTING_SPECS["splash.api_key"].validate(body.api_key)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail={"splash.api_key": str(exc)}) from exc
+        return await check_model_server(base_url, body.model, api_key=api_key)

@@ -56,6 +56,16 @@ export function HudHeader({
 }: HudHeaderProps) {
   const modelName = splash?.model || "Qwen4-35B-A3B";
   const isSplashOnline = Boolean(splash?.online);
+  const problemLabel =
+    splash?.problem === "model_not_found"
+      ? "Model not found"
+      : splash?.problem === "key_rejected"
+        ? "API key rejected"
+        : splash?.problem === "bad_response"
+          ? "Server error"
+          : !isSplashOnline
+            ? "Offline"
+            : null;
 
   return (
     <header className="flex h-12 shrink-0 items-center justify-between gap-3 whitespace-nowrap border-b border-slate-800/80 bg-slate-950/75 px-4 backdrop-blur-xl">
@@ -77,19 +87,26 @@ export function HudHeader({
         >
           <span className="hidden text-slate-400 min-[960px]:inline">Splash:</span>
           <span className="truncate font-mono font-medium text-slate-100">{modelName}</span>
-          {isSplashOnline ? (
+          {problemLabel === null ? (
             splash?.vision ? (
               <span className="hidden rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300 min-[960px]:inline">
                 [Vision ✓]
               </span>
-            ) : (
+            ) : splash?.vision === false ? (
               <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
                 [Text]
+              </span>
+            ) : (
+              <span
+                title="The server doesn't say whether this model can read images"
+                className="hidden rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300 min-[960px]:inline"
+              >
+                [Vision ?]
               </span>
             )
           ) : (
             <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[11px] font-medium text-rose-300">
-              Offline
+              {problemLabel}
             </span>
           )}
         </div>

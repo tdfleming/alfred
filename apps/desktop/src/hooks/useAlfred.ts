@@ -124,7 +124,7 @@ export interface UseAlfredResult {
   settingsRevision: number;
   loadSettings: () => Promise<SettingsSnapshot>;
   saveSettings: (changes: Record<string, unknown>) => Promise<SettingsSnapshot>;
-  testModel: (baseUrl: string, model: string) => Promise<ModelTestResult>;
+  testModel: (baseUrl: string, model: string, apiKey: string) => Promise<ModelTestResult>;
 }
 
 function makeMessageId(): string {

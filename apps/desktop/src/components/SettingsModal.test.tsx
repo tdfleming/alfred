@@ -16,6 +16,7 @@ function makeSnapshot(overrides: Partial<SettingsSnapshot> = {}): SettingsSnapsh
       "safety.confirm_timeout_seconds": entry(60),
       "splash.base_url": entry("http://127.0.0.1:8001/v1"),
       "splash.model": entry("FromEnv", { source: "environment" }),
+      "splash.api_key": entry("••••", { default: "", source: "user" }),
       effort_mode: entry("high", { default: "auto", source: "user" }),
       "voice.tts_voice": entry("bm_george"),
       "voice.tts_speed": entry(1),
@@ -173,6 +174,16 @@ describe("SettingsModal", () => {
     type("Server address", "http://localhost:9/v1");
     fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
     expect(await screen.findByText("No server")).toBeInTheDocument();
-    expect(onTestModel).toHaveBeenCalledWith("http://localhost:9/v1", "FromEnv");
+    expect(onTestModel).toHaveBeenCalledWith("http://localhost:9/v1", "FromEnv", "••••");
+  });
+
+  it("hides the saved API key and can remove it", async () => {
+    const { props } = await open();
+    go("Model");
+    expect(screen.getByLabelText("API key")).toHaveAttribute("type", "password");
+    fireEvent.click(screen.getByRole("button", { name: "Reset API key" }));
+    save();
+    await screen.findByText("Saved");
+    expect(props.onSave).toHaveBeenCalledWith({ "splash.api_key": "" });
   });
 });

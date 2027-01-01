@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
-from openai import OpenAIError
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAIError
 
 from alfred.brain.client import SplashClient, ToolCallRequest
 from alfred.brain.history import OMITTED_NOTE, history_budget, select_history
@@ -38,11 +38,11 @@ ToolCallCallback = Callable[[ToolCallRequest], Awaitable[None] | None]
 DraftDiscardedCallback = Callable[[], Awaitable[None] | None]
 
 OFFLINE_REPLY = (
-    "I'm unable to reach the local Splash server right now (offline or unreachable). "
-    "Please verify Splash is running and try again."
+    "I'm unable to reach the local model server right now (offline or unreachable). "
+    "Please check that it is running and try again."
 )
 
-INTERRUPTED_NOTICE = "[Splash connection interrupted.]"
+INTERRUPTED_NOTICE = "[Model server connection interrupted.]"
 CUT_OFF_NOTICE = "[Reply cut off: the model reached its output limit.]"
 EMPTY_REPLY = "I didn't manage to come up with an answer. Please try asking again."
 OUTPUT_LIMIT_REPLY = (
@@ -145,6 +145,28 @@ def resolve_effort(mode: str, user_text: str, input_source: str = "text") -> str
         return "high"
 
     return "low"
+
+
+def _failure_reply(exc: Exception) -> str:
+    """Explain why a completion failed, so a refusal isn't mistaken for a stopped server."""
+    if isinstance(exc, APITimeoutError):
+        return "The model server took too long to respond. Please try again."
+    if isinstance(exc, APIStatusError):
+        code = exc.status_code
+        if code in (401, 403):
+            return "The model server did not accept the API key. Please check it in Settings."
+        if code == 404:
+            return (
+                "The model server could not find the model or address. "
+                "Please check both in Settings."
+            )
+        detail = " ".join(exc.message.split())[:200]
+        if code >= 500:
+            return f"The model server had a problem ({code}): {detail}"
+        return f"The model server refused the request ({code}): {detail}"
+    if isinstance(exc, OpenAIError) and not isinstance(exc, APIConnectionError):
+        return f"The model server reported an error: {' '.join(str(exc).split())[:200]}"
+    return OFFLINE_REPLY
 
 
 async def _emit(callback: Callable[[Any], Any] | None, value: Any) -> None:
@@ -453,9 +475,10 @@ class Agent:
 
             if rnd.failed:
                 if not text and not records:
-                    return await self._say(io, OFFLINE_REPLY)
+                    return await self._say(io, rnd.failed)
                 await self._release(io, rnd)
-                notice = await self._say(io, f"\n{INTERRUPTED_NOTICE}" if text else INTERRUPTED_NOTICE)
+                reason = INTERRUPTED_NOTICE if rnd.failed == OFFLINE_REPLY else f"[{rnd.failed}]"
+                notice = await self._say(io, f"\n{reason}" if text else reason)
                 return f"{text}{notice}"
 
             if rnd.tool_calls and self.registry is not None:
@@ -523,8 +546,8 @@ class Agent:
                         await _emit(io.on_delta, chunk.delta_text)
                 rnd.tool_calls.extend(chunk.tool_calls)
                 rnd.finish_reason = chunk.finish_reason or rnd.finish_reason
-        except (OpenAIError, httpx.HTTPError, OSError):
-            rnd.failed = True
+        except (OpenAIError, httpx.HTTPError, OSError) as exc:
+            rnd.failed = _failure_reply(exc)
         return rnd
 
     @staticmethod

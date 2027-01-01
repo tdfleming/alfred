@@ -277,7 +277,7 @@ def test_01_splash_online_vision_and_graceful_offline_status(
             assert offline_resp.status_code == 200
             offline_body = offline_resp.json()
             assert offline_body["splash"]["online"] is False
-            assert offline_body["splash"]["vision"] is False
+            assert offline_body["splash"]["vision"] is None
             assert offline_body["splash"]["error"]
 
             ws_offline = ws.receive_json()

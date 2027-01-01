@@ -7,13 +7,21 @@ import base64
 import inspect
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import httpx
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError, UnprocessableEntityError
 from pydantic import BaseModel, Field
 
 from alfred.config import Settings
+
+
+# Reasoning efforts servers may offer, from least to most.
+_EFFORT_SCALE = ("minimal", "low", "medium", "high", "xhigh", "max")
+
+
+class VisionUnsupportedError(RuntimeError):
+    """The configured model is known not to accept images."""
 
 
 class SplashStatus(BaseModel):
@@ -21,9 +29,12 @@ class SplashStatus(BaseModel):
 
     online: bool
     model: str
-    vision: bool = False
+    # None means the server doesn't say.
+    vision: bool | None = None
     reasoning_efforts: list[str] = Field(default_factory=list)
     context_length: int | None = None
+    # A missing model leaves `online` true: some servers accept any model name.
+    problem: Literal["unreachable", "key_rejected", "bad_response", "model_not_found"] | None = None
     error: str | None = None
 
 
@@ -84,6 +95,44 @@ def _context_length(model: dict[str, Any]) -> int | None:
     return None
 
 
+def _vision_support(model: dict[str, Any]) -> bool | None:
+    """Read whether a model accepts images, or None if the server doesn't say."""
+    flag = model.get("vision")
+    modalities = model.get("input_modalities")
+    if flag is True or (isinstance(modalities, list) and "image" in modalities):
+        return True
+    return False if flag is False or isinstance(modalities, list) else None
+
+
+def auth_headers(api_key: str) -> dict[str, str]:
+    """Return the authorization header for a model server, if it needs one."""
+    return {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+
+def find_model(entries: list[Any], name: str) -> dict[str, Any] | None:
+    """Find a model in a server's list, allowing for Ollama's implied ":latest" tag."""
+    for wanted in (name, f"{name}:latest"):
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("id") == wanted:
+                return entry
+    return None
+
+
+def model_not_found_message(entries: list[Any], name: str) -> str:
+    """Explain that a server doesn't list a model, naming some that it does."""
+    names = [str(entry["id"]) for entry in entries if isinstance(entry, dict) and "id" in entry]
+    return f"The model {name!r} was not found. Available: {', '.join(names[:10]) or 'none'}."
+
+
+def closest_effort(wanted: str, offered: list[str]) -> str:
+    """Return the offered effort nearest to the wanted one, preferring less when tied."""
+    known = [effort for effort in _EFFORT_SCALE if effort in offered]
+    if wanted in offered or wanted not in _EFFORT_SCALE or not known:
+        return wanted
+    target = _EFFORT_SCALE.index(wanted)
+    return min(known, key=lambda effort: abs(_EFFORT_SCALE.index(effort) - target))
+
+
 async def _close_stream(stream: Any) -> None:
     """Best-effort close of an async OpenAI stream."""
     close_fn = getattr(stream, "close", None)
@@ -105,31 +154,35 @@ class SplashClient:
         else:
             self.base_url = settings.splash.base_url
             self.model = settings.splash.model
+        self.api_key = settings.splash.api_key
         self.timeout_seconds = settings.splash.timeout_seconds
         self._client = self._build_client()
-        self._pending_endpoint: tuple[str, str] | None = None
-        self._context_length: int | None = None
-        self._context_length_known = False
+        self._pending_endpoint: tuple[str, str, str] | None = None
+        # Last complete answer from the current endpoint about the configured model.
+        self._known_status: SplashStatus | None = None
+        self._rejected_efforts: set[str] = set()
 
     def _build_client(self) -> AsyncOpenAI:
         return AsyncOpenAI(
             base_url=self.base_url,
-            api_key="splash",
+            # The SDK requires a value even when the server doesn't.
+            api_key=self.api_key or "not-needed",
             timeout=self.timeout_seconds,
             max_retries=0,
         )
 
-    def set_endpoint(self, base_url: str, model: str) -> None:
+    def set_endpoint(self, base_url: str, model: str, api_key: str = "") -> None:
         """Request a new server and model, used once apply_pending_endpoint is called."""
-        self._pending_endpoint = (base_url, model)
+        self._pending_endpoint = (base_url, model, api_key)
 
     async def apply_pending_endpoint(self) -> None:
         """Switch to a requested endpoint. Call between turns so a turn never changes model."""
         if self._pending_endpoint is None:
             return
-        self.base_url, self.model = self._pending_endpoint
+        self.base_url, self.model, self.api_key = self._pending_endpoint
         self._pending_endpoint = None
-        self._context_length_known = False
+        self._known_status = None
+        self._rejected_efforts.clear()
         previous, self._client = self._client, self._build_client()
         await previous.close()
 
@@ -138,61 +191,94 @@ class SplashClient:
         await self._client.close()
 
     async def get_context_length(self) -> int | None:
-        """Return the model's context size in tokens, or None if the server doesn't say."""
-        if not self._context_length_known:
-            status = await self.check_health()
-            self._context_length = status.context_length
-            self._context_length_known = status.online
-        return self._context_length
+        """Return the model's context size in tokens, or None if it isn't known."""
+        status = self._known_status or await self.check_health()
+        return status.context_length
 
     async def check_health(self) -> SplashStatus:
-        """Query Splash /v1/models and return status without raising on failure."""
+        """Query /v1/models and return status without raising on failure."""
+        endpoint = self._client
+        status = await self._fetch_status()
+        # The endpoint may have changed while waiting.
+        if status.problem is None and endpoint is self._client:
+            self._known_status = status
+        return status
+
+    async def _fetch_status(self) -> SplashStatus:
+        model = self.model
+        overrides = self.settings.splash
+        vision = None if overrides.vision == "auto" else overrides.vision == "supported"
+        context_length = overrides.context_length or None
+
+        def failed(problem: Any, error: str, *, online: bool = False) -> SplashStatus:
+            return SplashStatus(
+                online=online,
+                model=model,
+                vision=vision,
+                context_length=context_length,
+                problem=problem,
+                error=error,
+            )
+
         models_url = f"{self.base_url.rstrip('/')}/models"
         timeout = min(self.timeout_seconds, 5.0)
         try:
             async with httpx.AsyncClient(timeout=timeout) as http:
-                response = await http.get(models_url)
+                response = await http.get(models_url, headers=auth_headers(self.api_key))
                 response.raise_for_status()
-                payload = response.json()
+                entries = response.json()["data"] or []
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (401, 403):
+                return failed("key_rejected", "The model server did not accept the API key.")
+            return failed("bad_response", str(exc))
+        except (ValueError, KeyError, TypeError):
+            return failed("bad_response", "This address is not a compatible model server.")
         except Exception as exc:
-            return SplashStatus(
-                online=False,
-                model=self.model,
-                vision=False,
-                reasoning_efforts=[],
-                error=str(exc),
-            )
+            return failed("unreachable", str(exc))
+        if not isinstance(entries, list):
+            return failed("bad_response", "This address is not a compatible model server.")
 
-        entries = payload.get("data") or []
-        if not isinstance(entries, list) or not entries:
-            return SplashStatus(
-                online=False,
-                model=self.model,
-                vision=False,
-                reasoning_efforts=[],
-                error="Splash returned no active models",
-            )
+        selected = find_model(entries, model)
+        if selected is None:
+            return failed("model_not_found", model_not_found_message(entries, model), online=True)
 
-        selected = next(
-            (item for item in entries if isinstance(item, dict) and item.get("id") == self.model),
-            entries[0] if isinstance(entries[0], dict) else {},
-        )
-        modalities = selected.get("input_modalities") or []
-        vision = bool(selected.get("vision", False)) or (
-            isinstance(modalities, list) and "image" in modalities
-        )
         reasoning = selected.get("reasoning") or {}
         raw_efforts = reasoning.get("efforts") if isinstance(reasoning, dict) else []
-        efforts = [str(e) for e in raw_efforts] if isinstance(raw_efforts, list) else []
-
         return SplashStatus(
             online=True,
-            model=str(selected.get("id") or self.model),
-            vision=vision,
-            reasoning_efforts=efforts,
-            context_length=_context_length(selected),
-            error=None,
+            model=model,
+            vision=_vision_support(selected) if vision is None else vision,
+            reasoning_efforts=[str(e) for e in raw_efforts] if isinstance(raw_efforts, list) else [],
+            context_length=context_length or _context_length(selected),
         )
+
+    async def _create(self, effort: str, **kwargs: Any) -> Any:
+        """Start a completion, lowering or dropping the effort if the server rejects it.
+
+        Many servers support reasoning_effort without saying so, and others refuse requests that
+        include it, so trying is the only way to find out.
+        """
+        offered = self._known_status.reasoning_efforts if self._known_status else []
+        choice = closest_effort(effort, offered)
+        attempts = [choice, "high"] if choice in ("xhigh", "max") else [choice]
+        rejected_efforts = self._rejected_efforts
+        rejected: list[str] = []
+        for attempt in attempts:
+            if attempt in rejected_efforts:
+                continue
+            try:
+                response = await self._client.chat.completions.create(
+                    **kwargs, extra_body={"reasoning_effort": attempt}
+                )
+            except (BadRequestError, UnprocessableEntityError):
+                rejected.append(attempt)
+                continue
+            rejected_efforts.update(rejected)
+            return response
+        response = await self._client.chat.completions.create(**kwargs)
+        # Only now is it clear that the effort was the problem, not the request itself.
+        rejected_efforts.update(rejected)
+        return response
 
     async def stream_chat(
         self,
@@ -208,14 +294,13 @@ class SplashClient:
             "model": self.model,
             "messages": messages,
             "stream": True,
-            "extra_body": {"reasoning_effort": effort},
         }
         if tools:
             kwargs["tools"] = tools
         if temperature is not None:
             kwargs["temperature"] = temperature
 
-        stream = await self._client.chat.completions.create(**kwargs)
+        stream = await self._create(effort, **kwargs)
         accumulators: dict[int, _ToolCallAccumulator] = {}
         finish_reason: str | None = None
 
@@ -275,6 +360,9 @@ class SplashClient:
         max_tokens: int | None = None,
     ) -> str:
         """Send one or more JPEG screenshots to Splash's multimodal chat endpoint."""
+        if self._known_status is not None and self._known_status.vision is False:
+            raise VisionUnsupportedError(f"The model {self.model!r} can't read images.")
+
         content_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
         for raw_jpeg in images_jpeg:
             encoded = base64.b64encode(raw_jpeg).decode("ascii")
@@ -294,12 +382,11 @@ class SplashClient:
             "model": self.model,
             "messages": messages,
             "stream": False,
-            "extra_body": {"reasoning_effort": effort},
         }
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
 
-        response = await self._client.chat.completions.create(**kwargs)
+        response = await self._create(effort, **kwargs)
         choices = getattr(response, "choices", None) or []
         if not choices:
             return ""
