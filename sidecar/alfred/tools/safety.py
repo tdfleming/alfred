@@ -245,6 +245,10 @@ class ConfirmRequest(BaseModel):
     destructive: bool = False
     expires_at: float
     options: tuple[ConfirmOption, ...] = ()
+    # A risk to mention with the request.
+    note: str = ""
+    # The details must be read in full, so a small popover should not offer approval.
+    needs_review: bool = False
 
 
 class SafetyGuard:
@@ -557,6 +561,8 @@ class ConfirmationManager:
         *,
         request_id: str | None = None,
         options: tuple[ConfirmOption, ...] = (),
+        note: str = "",
+        needs_review: bool = False,
     ) -> ConfirmDecision:
         """Register a pending confirmation, notify listeners, and wait for decision/timeout."""
         loop = asyncio.get_running_loop()
@@ -570,6 +576,8 @@ class ConfirmationManager:
             destructive=bool(destructive),
             expires_at=time.time() + self.timeout_seconds,
             options=options,
+            note=note,
+            needs_review=needs_review,
         )
         entry = _PendingEntry(future=future, request=req)
 

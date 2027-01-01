@@ -154,7 +154,9 @@ Each chat keeps two labels, set by tool results:
 - A URL the user typed in the current message does not ask.
 - **Allow for this chat** is available, so research that mixes files and web pages stays usable. The card explains the risk, because choosing it turns the check off for that tool.
 - Labels are stored with the chat, because earlier tool results are replayed in later turns. A new chat starts clear.
-- MCP servers get a **Public web** switch for services such as Firecrawl. Their results count as untrusted but not private, so plain web research does not prompt.
+- The Orb popover offers only Deny and **More…** for this check, because it is too small to show a whole link.
+- Chats from before this check are given both labels if they used any tool.
+- MCP servers get a **Uses the public web** switch for services such as Firecrawl, which is on by default for well-known ones. Their results count as untrusted but not private, so plain web research does not prompt.
 
 **Remaining risk:** saved memories are in every prompt and do not set the private label. A hostile web page could still try to extract them. Counting them would make almost every web request ask. Searchable memory in Phase B will reduce how much is exposed.
 

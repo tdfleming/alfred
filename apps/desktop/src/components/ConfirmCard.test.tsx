@@ -35,6 +35,11 @@ describe("ConfirmCard", () => {
     expect(onResolve.mock.calls).toEqual([["r1", true, "chat"]]);
   });
 
+  it("shows the risk note", () => {
+    render(<ConfirmCard request={{ ...request, note: "Check this." }} onResolve={vi.fn()} />);
+    expect(screen.getByText("Check this.")).toBeInTheDocument();
+  });
+
   it("allows once by default, and only that when nothing longer is offered", () => {
     const onResolve = vi.fn();
     const { rerender } = render(<ConfirmCard request={request} onResolve={onResolve} />);

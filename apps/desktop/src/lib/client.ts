@@ -6,7 +6,7 @@ import type {
   CodingJobRecord,
   CodingJobsResponse,
   EffortMode,
-  MCPSafetyMode,
+  MCPServerPatch,
   MCPServerStatus,
   MCPServersResponse,
   MCPServerUpsertPayload,
@@ -261,7 +261,7 @@ export class AlfredClient {
 
   updateMcpServer(
     name: string,
-    patch: { enabled?: boolean; safety?: MCPSafetyMode },
+    patch: MCPServerPatch,
   ): Promise<{ server: MCPServerStatus }> {
     return this.request(`/api/mcp/servers/${encodeURIComponent(name)}/update`, {
       method: "POST",

@@ -125,7 +125,8 @@ class MemoryStore:
                 CREATE TABLE IF NOT EXISTS sessions (
                     id TEXT PRIMARY KEY,
                     title TEXT,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    data_labels TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS messages (
@@ -188,6 +189,16 @@ class MemoryStore:
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(messages)")}
             if "tool_records" not in columns:
                 conn.execute("ALTER TABLE messages ADD COLUMN tool_records TEXT")
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
+            if "data_labels" not in columns:
+                conn.execute("ALTER TABLE sessions ADD COLUMN data_labels TEXT NOT NULL DEFAULT ''")
+                # What older chats read is unknown, so any that used a tool get every label.
+                conn.execute(
+                    """
+                    UPDATE sessions SET data_labels = 'private,untrusted'
+                    WHERE id IN (SELECT session_id FROM messages WHERE tool_records IS NOT NULL)
+                    """
+                )
 
     def add_memory(self, content: str) -> MemoryFact:
         """Persist a new memory fact and return it."""
@@ -230,6 +241,26 @@ class MemoryStore:
                 (session_id, title, now),
             )
         return session_id
+
+    def get_data_labels(self, session_id: str) -> frozenset[str]:
+        """Return the kinds of data tools have brought into a session."""
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT data_labels FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        return frozenset(filter(None, row["data_labels"].split(","))) if row else frozenset()
+
+    def add_data_labels(self, session_id: str, labels: frozenset[str]) -> None:
+        """Record more kinds of data in a session. Labels are never removed."""
+        with self._lock:
+            current = self.get_data_labels(session_id)
+            if labels <= current:
+                return
+            with closing(self._connect()) as conn, conn:
+                conn.execute(
+                    "UPDATE sessions SET data_labels = ? WHERE id = ?",
+                    (",".join(sorted(current | labels)), session_id),
+                )
 
     def append_message(
         self,

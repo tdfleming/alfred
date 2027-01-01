@@ -470,16 +470,16 @@ class _ScriptedRegistry:
     def __init__(self, *outputs: Any) -> None:
         self._outputs = list(outputs)
         self.calls: list[str] = []
-        self.session_ids: list[str | None] = []
+        self.context: list[tuple[str | None, str]] = []
 
     def openai_schemas(self) -> list[dict[str, Any]]:
         return []
 
     async def execute(
-        self, name: str, _args: dict[str, Any], *, session_id: str | None = None
+        self, name: str, _args: dict[str, Any], *, session_id: str | None, user_text: str
     ) -> str:
         self.calls.append(name)
-        self.session_ids.append(session_id)
+        self.context.append((session_id, user_text))
         return json.dumps(self._outputs.pop(0))
 
 
@@ -528,14 +528,14 @@ async def test_claims_made_before_a_tool_call_are_not_part_of_the_answer(
     assert agent.memory.get_messages(agent.session_id)[-1]["content"] == "Sorry, it failed."
 
 
-async def test_tool_calls_carry_their_chat(tmp_path: Path) -> None:
-    """Approvals given for one chat depend on this."""
+async def test_tool_calls_carry_their_chat_and_message(tmp_path: Path) -> None:
+    """Approvals for one chat, and links the user typed, depend on this."""
     registry = _ScriptedRegistry({"ok": True})
     client = _ScriptedClient([_call()], [ChatChunk(delta_text="Done.")])
     agent = _scripted_agent(tmp_path, client, registry)
     chat = agent.memory.create_session()
     await agent.run_turn("Go", session_id=chat)
-    assert registry.session_ids == [chat]
+    assert registry.context == [(chat, "Go")]
 
 
 async def test_reasoning_is_returned_within_the_turn(tmp_path: Path) -> None:

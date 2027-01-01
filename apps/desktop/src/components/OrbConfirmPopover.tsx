@@ -61,10 +61,16 @@ export function OrbConfirmPopover({ request, onResolve, onMore }: OrbConfirmPopo
             )}
           </div>
           <p className="mt-1 line-clamp-2 text-xs text-slate-200">{request.summary}</p>
-          {argsPreview && (
-            <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
-              {argsPreview}
+          {request.needs_review ? (
+            <p className="mt-0.5 text-[11px] text-amber-200">
+              This may send private data. Choose More… to review it.
             </p>
+          ) : request.note ? (
+            <p className="mt-0.5 text-[11px] text-amber-200">{request.note}</p>
+          ) : (
+            argsPreview && (
+              <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">{argsPreview}</p>
+            )
           )}
         </div>
         <span
@@ -83,7 +89,7 @@ export function OrbConfirmPopover({ request, onResolve, onMore }: OrbConfirmPopo
         >
           Deny
         </button>
-        {(request.options?.length ?? 0) > 0 && (
+        {(request.needs_review || (request.options?.length ?? 0) > 0) && (
           <button
             type="button"
             onClick={onMore}
@@ -92,17 +98,19 @@ export function OrbConfirmPopover({ request, onResolve, onMore }: OrbConfirmPopo
             More…
           </button>
         )}
-        <button
-          type="button"
-          onClick={() => void onResolve(request.request_id, true)}
-          className={`rounded-lg px-3 py-1 text-xs font-semibold text-white transition ${
-            request.destructive
-              ? "bg-rose-600 hover:bg-rose-500"
-              : "bg-emerald-600 hover:bg-emerald-500"
-          }`}
-        >
-          Allow once
-        </button>
+        {!request.needs_review && (
+          <button
+            type="button"
+            onClick={() => void onResolve(request.request_id, true)}
+            className={`rounded-lg px-3 py-1 text-xs font-semibold text-white transition ${
+              request.destructive
+                ? "bg-rose-600 hover:bg-rose-500"
+                : "bg-emerald-600 hover:bg-emerald-500"
+            }`}
+          >
+            Allow once
+          </button>
+        )}
       </div>
     </div>
   );

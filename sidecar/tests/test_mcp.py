@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
@@ -156,7 +157,8 @@ def test_classify_mcp_tool_modes_and_heuristics() -> None:
 
     assert classify_mcp_tool({"name": "list_emails"}, "confirm") == (SafetyTier.CONFIRM, False)
     assert classify_mcp_tool({"name": "delete_email"}, "confirm") == (SafetyTier.CONFIRM, True)
-    assert classify_mcp_tool({"name": "delete_email"}, "safe") == (SafetyTier.SAFE, False)
+    assert classify_mcp_tool({"name": "send_email"}, "safe") == (SafetyTier.SAFE, False)
+    assert classify_mcp_tool({"name": "delete_email"}, "safe") == (SafetyTier.CONFIRM, True)
 
 
 def test_parse_snippet_validation_and_secret_redaction() -> None:
@@ -271,6 +273,16 @@ async def test_mcp_manager_full_lifecycle_and_safety_gating(tmp_path: Path) -> N
     await registry.execute("mcp_hyperbox_list_emails", {"limit": 2})
     assert confirm_requests[-1] == ("mcp_hyperbox_list_emails", False)
 
+    # The public web setting is saved and applies live.
+    assert updated.public_web is False
+    assert registry.tools["mcp_hyperbox_list_emails"].sends_out is None
+    updated = await manager.update_server("hyperbox", public_web=True)
+    assert updated.public_web is True
+    tool = registry.tools["mcp_hyperbox_list_emails"]
+    assert tool.data_labels == {"untrusted"}
+    assert tool.sends_out is not None and tool.sends_out({}, "")
+    assert json.loads(settings.mcp_config_path.read_text())["mcpServers"]["hyperbox"]["public_web"]
+
     # Disabling unregisters all tools for the server.
     disabled = await manager.update_server("hyperbox", enabled=False)
     assert disabled.connected is False
@@ -328,3 +340,23 @@ async def test_call_tool_never_resends_after_failure(tmp_path: Path, failure: st
         assert await client.call_tool("list_emails", {}) == "ok"
     finally:
         await client.aclose()
+
+
+async def test_server_gets_only_basic_and_configured_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, str] = {}
+
+    async def _capture(*_args: object, env: dict[str, str], **_kwargs: object) -> None:
+        seen.update(env)
+        raise OSError("not started")
+
+    monkeypatch.setenv("ALFRED_AUTH_TOKEN", "secret")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _capture)
+    client = StdioMCPClient("demo", MCPServerConfig(command="demo", env={"API_KEY": "k"}))
+    with pytest.raises(ConnectionError):
+        await client.connect()
+    assert seen["API_KEY"] == "k"
+    assert seen["PATH"] == "/usr/bin"
+    assert "ALFRED_AUTH_TOKEN" not in seen

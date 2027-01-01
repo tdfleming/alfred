@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import quote_plus, urlparse
 
-from alfred.tools.approvals import ApprovalScope
+from alfred.tools.approvals import ApprovalScope, typed_by_user
 from alfred.tools.registry import Tool
 from alfred.tools.safety import SafetyTier
 
@@ -287,6 +287,7 @@ class SystemToolProvider:
                 },
                 safety_tier=SafetyTier.SAFE,
                 handler=self._open_url,
+                sends_out=lambda args, text: not typed_by_user(str(args.get("url", "")), text),
                 summary_builder=lambda args: f"Open URL {args.get('url', '')}",
             ),
             Tool(
@@ -304,6 +305,7 @@ class SystemToolProvider:
                 },
                 safety_tier=SafetyTier.SAFE,
                 handler=self._web_search,
+                sends_out=lambda _args, _text: True,
                 summary_builder=lambda args: f"Web search for '{args.get('query', '')}'",
             ),
             Tool(

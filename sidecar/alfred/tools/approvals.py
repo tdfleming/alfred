@@ -22,6 +22,16 @@ TOOL_SCOPE = "tool"
 CHAT_OPTION = "chat"
 ALWAYS_OPTION = "always"
 
+# Kinds of data a tool result can bring into a chat.
+PRIVATE = "private"
+UNTRUSTED = "untrusted"
+PRIVATE_AND_UNTRUSTED = frozenset({PRIVATE, UNTRUSTED})
+
+_PRIVATE_DATA_NOTE = (
+    "This chat has read private data and outside content, which can hide instructions. "
+    "Check that this does not send anything private."
+)
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS permission_rules (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,6 +76,10 @@ class ApprovalVerdict:
     action: Literal["run", "ask", "deny"]
     decision: str = ""
     options: tuple[ConfirmOption, ...] = ()
+    # What choosing one of the options saves.
+    scope: ApprovalScope | None = None
+    note: str = ""
+    needs_review: bool = False
 
 
 def display_path(path: str | Path) -> str:
@@ -97,6 +111,16 @@ def folder_scope(target: str | Path) -> ApprovalScope | None:
     return ApprovalScope(
         FOLDER_SCOPE, str(folder), f"write files in {display_path(folder)} and its subfolders"
     )
+
+
+def typed_by_user(url: str, user_text: str) -> bool:
+    """Return whether the user wrote this whole URL in their message, with or without https://."""
+
+    def bare(text: str) -> str:
+        return text.removeprefix("https://").removeprefix("http://").removesuffix("/")
+
+    words = (word.strip("<>()[]{}\"'`.,;:!?") for word in user_text.split())
+    return bool(bare(url)) and any(bare(word) == bare(url) for word in words)
 
 
 class ApprovalStore:
@@ -151,11 +175,15 @@ class ApprovalStore:
         tier: SafetyTier,
         scope: ApprovalScope | None,
         session_id: str | None = None,
+        *,
+        may_leak: bool = False,
     ) -> ApprovalVerdict:
         """Decide a call that already passed the built-in blocks.
 
-        Deny rules win, then ask rules, then allow rules, then the tool's own tier. A tool
-        that offers no scope for a call cannot be allowed in advance, so it always asks.
+        Deny rules win, then ask rules, then the private data check, then allow rules, then
+        the tool's own tier. A tool that offers no scope for a call cannot be allowed in
+        advance, so it always asks. may_leak means the call sends data out of a chat holding
+        both private data and outside content.
         """
         with self._lock, closing(self._connect()) as conn:
             rows = conn.execute(
@@ -168,7 +196,25 @@ class ApprovalStore:
                     self._record_use(row["id"])
                     action: Literal["ask", "deny"] = "deny" if effect == "deny" else "ask"
                     # No choices to offer: an ask rule would outrank any approval saved here.
-                    return ApprovalVerdict(action, f"rule:{row['id']}")
+                    return ApprovalVerdict(
+                        action,
+                        f"rule:{row['id']}",
+                        note=_PRIVATE_DATA_NOTE if may_leak else "",
+                        needs_review=may_leak,
+                    )
+
+        with self._lock:
+            chat_rules = tuple(self._chat_rules.get(session_id or "", ()))
+        leak_scope = ApprovalScope("private_data", "", f"use {tool_name} without this check")
+        if may_leak and (tool_name, leak_scope) not in chat_rules:
+            chat = ConfirmOption(id=CHAT_OPTION, label=f"For this chat, let Alfred {leak_scope.label}")
+            return ApprovalVerdict(
+                "ask",
+                options=(chat,) if session_id else (),
+                scope=leak_scope,
+                note=_PRIVATE_DATA_NOTE,
+                needs_review=True,
+            )
 
         if tier == SafetyTier.SAFE:
             return ApprovalVerdict("run", "auto_allowed")
@@ -179,15 +225,14 @@ class ApprovalStore:
             if row["effect"] == "allow" and self._row_scope(row).covers(scope):
                 self._record_use(row["id"])
                 return ApprovalVerdict("run", f"approved:rule:{row['id']}")
-        if session_id:
-            with self._lock:
-                chat_rules = tuple(self._chat_rules.get(session_id, ()))
-            if any(name == tool_name and rule.covers(scope) for name, rule in chat_rules):
-                return ApprovalVerdict("run", "approved:chat_rule")
+        if any(name == tool_name and rule.covers(scope) for name, rule in chat_rules):
+            return ApprovalVerdict("run", "approved:chat_rule")
 
         always = ConfirmOption(id=ALWAYS_OPTION, label=f"Always let Alfred {scope.label}")
         chat = ConfirmOption(id=CHAT_OPTION, label=f"For this chat, let Alfred {scope.label}")
-        return ApprovalVerdict("ask", options=(chat, always) if session_id else (always,))
+        return ApprovalVerdict(
+            "ask", options=(chat, always) if session_id else (always,), scope=scope
+        )
 
     @staticmethod
     def _row_scope(row: sqlite3.Row) -> ApprovalScope:

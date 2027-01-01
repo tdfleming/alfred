@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from alfred.tools.approvals import ApprovalScope
+from alfred.tools.approvals import PRIVATE_AND_UNTRUSTED, UNTRUSTED, ApprovalScope
 from alfred.tools.registry import Tool, ToolRegistry
 from alfred.tools.safety import SafetyGuard, SafetyTier
 
@@ -76,6 +76,15 @@ _READ_NAME_RE = re.compile(
 )
 
 
+# Well-known web search and page reading servers.
+_WEB_SERVICE_RE = re.compile(
+    r"firecrawl|tavily|brave-search|exa-mcp|perplexity|serpapi|duckduckgo|mcp-server-fetch",
+    re.IGNORECASE,
+)
+# Everything else in Alfred's environment stays private unless a server's config adds it.
+_SHARED_ENV_NAMES = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR")
+
+
 class MCPServerConfig(BaseModel):
     """Persisted configuration for a single stdio MCP server."""
 
@@ -86,6 +95,15 @@ class MCPServerConfig(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)
     enabled: bool = True
     safety: MCPSafetyMode = "smart"
+    # Whether this server works with public web content; None decides from its name and command.
+    public_web: bool | None = None
+
+    @property
+    def uses_public_web(self) -> bool:
+        """Return whether calls reach the open web and results come from it."""
+        if self.public_web is not None:
+            return self.public_web
+        return _WEB_SERVICE_RE.search(" ".join([self.command, *self.args])) is not None
 
     @field_validator("command")
     @classmethod
@@ -133,6 +151,7 @@ class MCPServerStatus(BaseModel):
     env_keys: list[str]
     enabled: bool
     safety: MCPSafetyMode
+    public_web: bool
     connected: bool
     error: str | None = None
     tools: list[MCPToolSummary] = Field(default_factory=list)
@@ -215,7 +234,7 @@ def classify_mcp_tool(
         destructive_hint is True or _DESTRUCTIVE_NAME_RE.search(normalized_name) is not None
     )
 
-    if safety_mode == "safe":
+    if safety_mode == "safe" and not is_destructive:
         return SafetyTier.SAFE, False
     if safety_mode == "confirm":
         return SafetyTier.CONFIRM, is_destructive
@@ -476,7 +495,7 @@ class StdioMCPClient:
         await self.aclose()
         self._stderr_lines.clear()
 
-        env = os.environ.copy()
+        env = {name: os.environ[name] for name in _SHARED_ENV_NAMES if name in os.environ}
         env.update(self.config.env)
 
         try:
@@ -670,6 +689,7 @@ class MCPManager:
             env_keys=sorted(cfg.env.keys()),
             enabled=cfg.enabled,
             safety=cfg.safety,
+            public_web=cfg.uses_public_web,
             connected=connected,
             error=_redact_text(error, self._safety_guard) if error else None,
             tools=tools or [],
@@ -740,6 +760,12 @@ class MCPManager:
                         handler=_make_handler(client, raw_tool_name),
                         summary_builder=_make_summary(server_name, raw_tool_name),
                         approval_scope=lambda _args, scope=scope: scope,
+                        data_labels=(
+                            frozenset({UNTRUSTED}) if cfg.uses_public_web else PRIVATE_AND_UNTRUSTED
+                        ),
+                        sends_out=(
+                            (lambda _args, _text: True) if cfg.uses_public_web else None
+                        ),
                     )
                 )
             registered_names.append(registered_name)
@@ -842,8 +868,9 @@ class MCPManager:
         *,
         enabled: bool | None = None,
         safety: MCPSafetyMode | None = None,
+        public_web: bool | None = None,
     ) -> MCPServerStatus:
-        """Update enabled state and/or safety mode for a server and apply live."""
+        """Update enabled state, safety mode or public web setting for a server and apply live."""
         async with self._get_lock():
             cfg = self._configs.get(name)
             if cfg is None:
@@ -854,6 +881,8 @@ class MCPManager:
                 updates["enabled"] = bool(enabled)
             if safety is not None:
                 updates["safety"] = safety
+            if public_web is not None:
+                updates["public_web"] = bool(public_web)
             new_cfg = cfg.model_copy(update=updates)
             self._configs[name] = new_cfg
             self.save_config()

@@ -20,6 +20,7 @@ from typing import Any, Protocol, runtime_checkable
 from PIL import Image
 
 from alfred.tools.input import ACCESSIBILITY_ERROR, InputToolProvider, is_accessibility_trusted
+from alfred.tools.approvals import PRIVATE_AND_UNTRUSTED
 from alfred.tools.registry import Tool
 from alfred.tools.safety import ConfirmationManager, SafetyGuard, SafetyTier
 
@@ -369,6 +370,7 @@ class EyesToolProvider:
                 },
                 safety_tier=SafetyTier.SAFE,
                 handler=self._take_screenshot,
+                data_labels=PRIVATE_AND_UNTRUSTED,
                 summary_builder=lambda _args: "Take screenshot of active display",
             ),
             Tool(
@@ -391,6 +393,7 @@ class EyesToolProvider:
                 # to avoid an uninformative pre-step confirmation prompt before step 1.
                 safety_tier=SafetyTier.SAFE,
                 handler=self._visual_click,
+                data_labels=PRIVATE_AND_UNTRUSTED,
                 summary_builder=lambda args: f"Visual click: {args.get('goal', '')}",
             ),
         ]

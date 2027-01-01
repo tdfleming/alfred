@@ -76,6 +76,9 @@ export function ConfirmCard({ request, onResolve }: ConfirmCardProps) {
         </span>
       </div>
 
+      {request.note && (
+        <p className="mt-2 text-xs font-medium text-amber-200">{request.note}</p>
+      )}
       {chosen && <p className="mt-2.5 break-words text-xs text-slate-100">{chosen.label}?</p>}
       <div className="mt-2.5 flex flex-wrap items-center justify-end gap-2">
         {chosen ? (

@@ -17,7 +17,7 @@ from typing import Any, Literal
 
 from alfred.brain.memory import CodingJobRecord, MemoryStore
 from alfred.config import Settings
-from alfred.tools.approvals import ApprovalScope, display_path
+from alfred.tools.approvals import PRIVATE_AND_UNTRUSTED, ApprovalScope, display_path
 from alfred.tools.registry import Tool
 from alfred.tools.rex import RexClient, RexError, build_tool_env
 from alfred.tools.safety import SafetyGuard, SafetyTier
@@ -31,6 +31,7 @@ _EMERGENCY_SETTLE_SECONDS = 0.75
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "timed_out"})
 _ACTIVE_PROJECT_KEY = "active_project"
 _VALID_AGENTS = frozenset({"agy", "claude"})
+_CLOUD_NOTE = "Files from this project may be sent to the agent's cloud service."
 
 JobUpdateCallback = Callable[[CodingJobRecord, bool], Awaitable[None] | None]
 
@@ -697,7 +698,8 @@ class CodingToolProvider:
                 name="ask_coding_agent",
                 description=(
                     "Ask agy or claude a read-only planning/analysis question (mode='plan'). "
-                    "Waits briefly inline and continues in the background if still running."
+                    "Waits briefly inline and continues in the background if still running. "
+                    "Requires user confirmation unless allowed for the project."
                 ),
                 parameters={
                     "type": "object",
@@ -722,8 +724,12 @@ class CodingToolProvider:
                     },
                     "required": ["prompt"],
                 },
-                safety_tier=SafetyTier.SAFE,
+                safety_tier=SafetyTier.CONFIRM,
                 handler=self._ask_coding_agent,
+                data_labels=PRIVATE_AND_UNTRUSTED,
+                pre_check=self._pre_check_project,
+                approval_scope=lambda args: self._project_scope(args, "ask {agent} about code"),
+                approval_note=_CLOUD_NOTE,
                 summary_builder=lambda args: (
                     f"Ask {args.get('agent') or self.settings.coding.default_agent} (plan)"
                 ),
@@ -759,7 +765,10 @@ class CodingToolProvider:
                 },
                 safety_tier=SafetyTier.CONFIRM,
                 handler=self._run_coding_task,
-                approval_scope=self._coding_task_scope,
+                data_labels=PRIVATE_AND_UNTRUSTED,
+                pre_check=self._pre_check_project,
+                approval_note=_CLOUD_NOTE,
+                approval_scope=lambda args: self._project_scope(args, "have {agent} edit code"),
                 summary_builder=lambda args: (
                     f"Run {args.get('agent') or self.settings.coding.default_agent} edit task"
                     + (f" in {args.get('project')}" if args.get("project") else "")
@@ -779,6 +788,7 @@ class CodingToolProvider:
                 },
                 safety_tier=SafetyTier.SAFE,
                 handler=self._list_coding_jobs,
+                data_labels=PRIVATE_AND_UNTRUSTED,
                 summary_builder=lambda _args: "List coding jobs",
             ),
             Tool(
@@ -796,6 +806,7 @@ class CodingToolProvider:
                 },
                 safety_tier=SafetyTier.SAFE,
                 handler=self._get_coding_job,
+                data_labels=PRIVATE_AND_UNTRUSTED,
                 summary_builder=lambda args: f"Get coding job {args.get('job_id', '')}",
             ),
             Tool(
@@ -928,14 +939,22 @@ class CodingToolProvider:
         payload["backgrounded"] = went_bg
         return payload
 
-    def _coding_task_scope(self, args: dict[str, Any]) -> ApprovalScope | None:
-        """Cover edits by one agent in one project."""
-        project, _err = resolve_project_path(
+    def _resolve_project(self, args: dict[str, Any]) -> tuple[str | None, str]:
+        return resolve_project_path(
             str(args["project"]) if args.get("project") else None,
             settings=self.settings,
             memory=self.memory,
             safety_guard=self.safety_guard,
         )
+
+    def _pre_check_project(self, args: dict[str, Any]) -> str | None:
+        """Report a missing project at once, rather than after the user approves."""
+        project, reason = self._resolve_project(args)
+        return None if project else reason
+
+    def _project_scope(self, args: dict[str, Any], action: str) -> ApprovalScope | None:
+        """Cover one kind of work by one agent in one project."""
+        project, _err = self._resolve_project(args)
         if project is None:
             return None
         agent = normalize_agent_name(
@@ -944,7 +963,7 @@ class CodingToolProvider:
         return ApprovalScope(
             "project",
             json.dumps([agent, project]),
-            f"have {agent} edit code in {display_path(project)}",
+            f"{action.format(agent=agent)} in {display_path(project)}",
         )
 
     async def _run_coding_task(self, args: dict[str, Any]) -> dict[str, Any]:
