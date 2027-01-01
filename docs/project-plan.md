@@ -221,11 +221,11 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 
 **Goal:** Let someone else install and use Alfred without help.
 
-1. **License, contributor guide and security policy.**
+1. **Contributor guide and security policy.** ✅ The license is MIT.
 2. **Other local model servers:** test and document Ollama, LM Studio, llama.cpp and MLX. ✅ Alfred already adapts to what a server supports; add named profiles if switching often proves useful.
 3. **First-run setup** for the model, vision, Kokoro voice files and macOS permissions; optional start at login.
 4. **Documented interfaces** for skills and plugins.
-5. **Notarized builds** with a bundled Python environment. ✅ Signed GitHub releases and in-app updates are done for this private repository; public downloads must work without a GitHub login.
+5. **Notarized builds** with a bundled Python environment. ✅ Signed GitHub releases and in-app updates are done, and work without a GitHub login.
 6. **Remote MCP servers** with OAuth, and tool search if evaluations show a need.
 
 **Exit Criteria:** A new user on a clean Apple Silicon Mac can install and complete a first task using only the documentation.

@@ -193,7 +193,7 @@ Start with read-only routines. Allow changes only after rules, sandboxing and un
 - **MCP update (M),** then remote servers with OAuth (**L**).
 - **Restart sidecar (S)** and **first-run checks (M)**, both already planned.
 - **Other local servers (M):** Ollama, LM Studio, llama.cpp, MLX. Alfred now adapts to what each server supports; testing against each one remains.
-- **Release basics (S–L):** choose a license (the repository has none), contributor and security guides, documented plugin interface, signed builds.
+- **Release basics (S–L):** contributor and security guides, documented plugin interface, signed builds.
 
 ## 5. Proposed phases
 
@@ -203,7 +203,7 @@ Start with read-only routines. Allow changes only after rules, sandboxing and un
 | **B. Teach and learn** | Skills; page reading and search; full-text search; better memory; MCP protocol update | A new workflow can be added with one `SKILL.md`, and research answers cite pages Alfred read |
 | **C. Daily work** | Email cards and calendar; live coding progress and review; Peekaboo trial, then element control; Shortcuts | Email, coding review and common app tasks work from start to finish by voice or HUD |
 | **D. Unattended** | Read-only routines and run inbox; then sandbox and undo; then routines that make changes | A morning briefing runs reliably, and an approved routine cannot exceed its limits |
-| **E. Open source** | License, other model servers, first-run setup, documentation, signed builds, tool search if evaluations call for it | Someone else can install and use Alfred without help |
+| **E. Open source** | Other model servers, first-run setup, documentation, signed builds, tool search if evaluations call for it | Someone else can install and use Alfred without help |
 
 ### Changes from the earlier plan
 
@@ -228,8 +228,7 @@ Start with read-only routines. Allow changes only after rules, sandboxing and un
 2. **`ask_coding_agent` needs approval once per project.**
 3. **Apple Mail is the default mail service,** and the user can choose another, such as Hyperbox over MCP. Calendar is assumed to follow the same approach, with Apple Calendar as the default.
 4. **The phase order is approved.**
-
-Still open: which license to use. This is not needed until Phase E.
+5. **The license is MIT.**
 
 ## 8. Sources and confidence
 
