@@ -40,7 +40,7 @@ Tick each one off, or note what went wrong. Update Alfred first, in **Settings �
 - [ ] Ask Alfred to save a note or remember something, then check that it was really saved.
 - [ ] Note anything Alfred gets wrong, so it can become a new evaluation case.
 
-## Other model servers (0.9.0)
+## Other model servers (0.9.0 and 0.9.1)
 
 - [ ] **Settings → Model → Test connection** still works with your usual server.
 - [ ] Enter a wrong model name and save. The HUD says "Model not found" rather than "Offline".

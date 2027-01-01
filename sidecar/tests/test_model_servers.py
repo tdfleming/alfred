@@ -15,8 +15,8 @@ from fastapi.testclient import TestClient
 
 from alfred.brain.agent import Agent
 from alfred.brain.client import (
-    SplashClient,
-    SplashStatus,
+    LLMClient,
+    LLMStatus,
     VisionUnsupportedError,
     closest_effort,
     find_model,
@@ -114,6 +114,7 @@ def server() -> Iterator[_Server]:
 @pytest.fixture
 def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("ALFRED_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ALFRED_LLM_URL", raising=False)
     monkeypatch.delenv("ALFRED_SPLASH_URL", raising=False)
     monkeypatch.delenv("ALFRED_MODEL", raising=False)
     return tmp_path
@@ -121,10 +122,10 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _agent(tmp_path: Path, server: _Server, *, key: str = "") -> Agent:
     settings = Settings(data_dir=str(tmp_path))
-    settings.splash.base_url = server.url
-    settings.splash.model = "m"
-    settings.splash.api_key = key
-    return Agent(SplashClient(settings), MemoryStore(settings.db_path), settings)
+    settings.llm.base_url = server.url
+    settings.llm.model = "m"
+    settings.llm.api_key = key
+    return Agent(LLMClient(settings), MemoryStore(settings.db_path), settings)
 
 
 async def test_strict_server_with_a_key_works_and_is_probed_once(
@@ -205,12 +206,12 @@ async def test_overrides_fill_in_what_the_server_leaves_out(
     tmp_path: Path, server: _Server
 ) -> None:
     client = _agent(tmp_path, server).client
-    client.settings.splash.vision = "unsupported"
-    client.settings.splash.context_length = 8_192
+    client.settings.llm.vision = "unsupported"
+    client.settings.llm.context_length = 8_192
     assert await client.get_context_length() == 8_192
     with pytest.raises(VisionUnsupportedError):
         await client.complete_vision("What is this?", [b"jpeg"])
-    client.settings.splash.vision = "supported"
+    client.settings.llm.vision = "supported"
     assert (await client.check_health()).vision is True
     assert await client.complete_vision("What is this?", [b"jpeg"]) == "A cat."
     await client.aclose()
@@ -230,15 +231,15 @@ def test_ollama_latest_tag_is_implied() -> None:
 
 def test_saved_key_is_used_but_never_returned(data_dir: Path, server: _Server) -> None:
     settings = load_settings()
-    client = SplashClient(settings)
+    client = LLMClient(settings)
     http = TestClient(create_app(settings, "t", start_voice=False, client=client))
     headers = {"Authorization": "Bearer t"}
     server.key = "secret-value"
-    changes = {"splash.base_url": server.url, "splash.api_key": "secret-value"}
+    changes = {"llm.base_url": server.url, "llm.api_key": "secret-value"}
     response = http.patch("/api/settings", headers=headers, json={"settings": changes})
     assert client.api_key == "secret-value"
     assert "secret-value" not in response.text and "secret-value" not in repr(settings)
-    assert response.json()["settings"]["splash.api_key"]["value"] == SECRET_MASK
+    assert response.json()["settings"]["llm.api_key"]["value"] == SECRET_MASK
 
     def check(**key: str) -> dict[str, Any]:
         body = {"base_url": server.url, "model": "m", **key}
@@ -249,9 +250,9 @@ def test_saved_key_is_used_but_never_returned(data_dir: Path, server: _Server) -
     assert "requires an API key" in check(api_key="")["message"]
 
     with pytest.raises(SettingsError):
-        SettingsStore(load_settings()).update({"splash.api_key": SECRET_MASK + "x"})
-    http.patch("/api/settings", headers=headers, json={"settings": {"splash.api_key": ""}})
-    assert "splash.api_key" not in json.loads((data_dir / "settings.json").read_text())
+        SettingsStore(load_settings()).update({"llm.api_key": SECRET_MASK + "x"})
+    http.patch("/api/settings", headers=headers, json={"settings": {"llm.api_key": ""}})
+    assert "llm.api_key" not in json.loads((data_dir / "settings.json").read_text())
 
 
 @pytest.mark.parametrize("source", ["environment", "file"])
@@ -261,9 +262,9 @@ def test_address_must_be_local_however_it_is_set(
     config = data_dir / "config.yaml"
     config.write_text("{}")
     if source == "environment":
-        monkeypatch.setenv("ALFRED_SPLASH_URL", "https://api.example.com/v1")
+        monkeypatch.setenv("ALFRED_LLM_URL", "https://api.example.com/v1")
     else:
-        config.write_text('splash: {base_url: "https://api.example.com/v1"}')
+        config.write_text('llm: {base_url: "https://api.example.com/v1"}')
     with pytest.raises(ValueError, match="on this Mac"):
         load_settings(config)
 
@@ -275,4 +276,4 @@ async def test_connection_check_handles_malformed_lists() -> None:
 
 
 def test_status_defaults_to_unknown_vision() -> None:
-    assert SplashStatus(online=True, model="m").vision is None
+    assert LLMStatus(online=True, model="m").vision is None

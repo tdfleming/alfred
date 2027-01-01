@@ -18,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from alfred.brain.client import ChatChunk, SplashClient, SplashStatus, ToolCallRequest
+from alfred.brain.client import ChatChunk, LLMClient, LLMStatus, ToolCallRequest
 from alfred.brain.memory import MemoryStore
 from alfred.config import Settings
 from alfred.server import create_app
@@ -34,11 +34,11 @@ def _auth_headers(token: str = _TEST_TOKEN) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _make_settings(tmp_path: Path, *, splash_url: str | None = None) -> Settings:
+def _make_settings(tmp_path: Path, *, llm_url: str | None = None) -> Settings:
     settings = Settings(data_dir=str(tmp_path / "alfred_data"))
-    if splash_url is not None:
-        settings.splash.base_url = splash_url
-        settings.splash.timeout_seconds = 1.0
+    if llm_url is not None:
+        settings.llm.base_url = llm_url
+        settings.llm.timeout_seconds = 1.0
     return settings
 
 
@@ -71,19 +71,19 @@ def _wait_until(predicate: Callable[[], bool], timeout: float = 3.0) -> None:
     raise AssertionError("Timed out waiting for condition")
 
 
-class _StubSplashClient:
-    """Deterministic SplashClient double recording chat/vision invocations."""
+class _StubLLMClient:
+    """Deterministic LLMClient double recording chat/vision invocations."""
 
     def __init__(
         self,
         *,
         chat_handler: Callable[[dict[str, Any]], list[ChatChunk]] | None = None,
         vision_handler: Callable[[dict[str, Any]], str] | None = None,
-        status: SplashStatus | None = None,
+        status: LLMStatus | None = None,
     ) -> None:
         self._chat_handler = chat_handler
         self._vision_handler = vision_handler
-        self.status = status or SplashStatus(
+        self.status = status or LLMStatus(
             online=True,
             model="Qwen4-35B-A3B",
             vision=True,
@@ -93,7 +93,7 @@ class _StubSplashClient:
         self.vision_calls: list[dict[str, Any]] = []
         self.closed = False
 
-    async def check_health(self) -> SplashStatus:
+    async def check_health(self) -> LLMStatus:
         return self.status
 
     async def aclose(self) -> None:
@@ -215,11 +215,11 @@ class _FakeTTS:
         self._cancel_event.set()
 
 
-def test_01_splash_online_vision_and_graceful_offline_status(
+def test_01_llm_online_vision_and_graceful_offline_status(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Behavior 1: Splash online/vision badge and graceful HTTP 200 offline status."""
-    splash_online = True
+    """Behavior 1: model server online/vision badge and graceful HTTP 200 offline status."""
+    llm_online = True
     models_payload = {
         "object": "list",
         "data": [
@@ -233,7 +233,7 @@ def test_01_splash_online_vision_and_graceful_offline_status(
     }
 
     def _transport_handler(request: httpx.Request) -> httpx.Response:
-        if not splash_online:
+        if not llm_online:
             raise httpx.ConnectError("Connection refused", request=request)
         if request.url.path == "/v1/models":
             return httpx.Response(200, json=models_payload)
@@ -252,7 +252,7 @@ def test_01_splash_online_vision_and_graceful_offline_status(
         sock.bind(("127.0.0.1", 0))
         unused_port = int(sock.getsockname()[1])
 
-    settings = _make_settings(tmp_path, splash_url=f"http://127.0.0.1:{unused_port}/v1")
+    settings = _make_settings(tmp_path, llm_url=f"http://127.0.0.1:{unused_port}/v1")
     app = create_app(settings, auth_token=_TEST_TOKEN, start_voice=False)
 
     with TestClient(app) as client:
@@ -260,28 +260,28 @@ def test_01_splash_online_vision_and_graceful_offline_status(
             online_resp = client.get("/api/status", headers=_auth_headers())
             assert online_resp.status_code == 200
             online_body = online_resp.json()
-            assert online_body["splash"]["online"] is True
-            assert online_body["splash"]["model"] == "Qwen4-35B-A3B"
-            assert online_body["splash"]["vision"] is True
-            assert online_body["splash"]["reasoning_efforts"] == ["low", "high", "xhigh"]
+            assert online_body["llm"]["online"] is True
+            assert online_body["llm"]["model"] == "Qwen4-35B-A3B"
+            assert online_body["llm"]["vision"] is True
+            assert online_body["llm"]["reasoning_efforts"] == ["low", "high", "xhigh"]
 
             ws_online = ws.receive_json()
-            assert ws_online["type"] == "splash_status"
+            assert ws_online["type"] == "llm_status"
             assert ws_online["payload"]["online"] is True
             assert ws_online["payload"]["vision"] is True
 
-            # Simulate Splash stopping and confirm Alfred reports offline cleanly.
-            splash_online = False
+            # Simulate the server stopping and confirm Alfred reports offline cleanly.
+            llm_online = False
 
             offline_resp = client.get("/api/status", headers=_auth_headers())
             assert offline_resp.status_code == 200
             offline_body = offline_resp.json()
-            assert offline_body["splash"]["online"] is False
-            assert offline_body["splash"]["vision"] is None
-            assert offline_body["splash"]["error"]
+            assert offline_body["llm"]["online"] is False
+            assert offline_body["llm"]["vision"] is None
+            assert offline_body["llm"]["error"]
 
             ws_offline = ws.receive_json()
-            assert ws_offline["type"] == "splash_status"
+            assert ws_offline["type"] == "llm_status"
             assert ws_offline["payload"]["online"] is False
 
             chat_offline = client.post(
@@ -316,8 +316,8 @@ def test_02_persona_streaming_and_memory_persistence_across_restart(tmp_path: Pa
             ChatChunk(delta_text="I will remember that you prefer dark mode."),
         ]
 
-    splash_1 = _StubSplashClient(chat_handler=_chat_turn_1)
-    app_1 = create_app(settings, auth_token=_TEST_TOKEN, start_voice=False, client=splash_1)
+    llm_1 = _StubLLMClient(chat_handler=_chat_turn_1)
+    app_1 = create_app(settings, auth_token=_TEST_TOKEN, start_voice=False, client=llm_1)
 
     with TestClient(app_1) as client_1:
         with client_1.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
@@ -342,7 +342,7 @@ def test_02_persona_streaming_and_memory_persistence_across_restart(tmp_path: Pa
             assert events[1]["payload"]["delta"] == "Certainly, sir. "
             assert events[2]["payload"]["delta"] == "I will remember that you prefer dark mode."
 
-        system_msg_1 = splash_1.chat_calls[0]["messages"][0]["content"]
+        system_msg_1 = llm_1.chat_calls[0]["messages"][0]["content"]
         assert settings.persona.strip() in system_msg_1
         mems_1 = client_1.get("/api/memory", headers=_auth_headers()).json()["memories"]
         assert [m["content"] for m in mems_1] == ["Prefers dark mode"]
@@ -352,14 +352,14 @@ def test_02_persona_streaming_and_memory_persistence_across_restart(tmp_path: Pa
     assert [m.content for m in reopened_memory.list_memories()] == ["Prefers dark mode"]
     assert len(reopened_memory.get_messages(session_id)) == 2
 
-    splash_2 = _StubSplashClient(
+    llm_2 = _StubLLMClient(
         chat_handler=lambda _call: [ChatChunk(delta_text="You prefer dark mode, sir.")]
     )
     app_2 = create_app(
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=splash_2,
+        client=llm_2,
         memory=reopened_memory,
     )
 
@@ -375,7 +375,7 @@ def test_02_persona_streaming_and_memory_persistence_across_restart(tmp_path: Pa
         assert resp_2.status_code == 200
         assert resp_2.json()["reply"] == "You prefer dark mode, sir."
 
-        prompt_msgs = splash_2.chat_calls[0]["messages"]
+        prompt_msgs = llm_2.chat_calls[0]["messages"]
         assert prompt_msgs[0]["role"] == "system"
         assert "Prefers dark mode" in prompt_msgs[0]["content"]
         assert any(
@@ -384,11 +384,11 @@ def test_02_persona_streaming_and_memory_persistence_across_restart(tmp_path: Pa
         )
 
 
-def test_03_effort_switch_reflected_in_splash_requests(tmp_path: Path) -> None:
-    """Behavior 3: Reasoning effort routing and manual mode switches reach SplashClient."""
+def test_03_effort_switch_reflected_in_llm_requests(tmp_path: Path) -> None:
+    """Behavior 3: Reasoning effort routing and manual mode switches reach LLMClient."""
     settings = _make_settings(tmp_path)
-    splash = _StubSplashClient(chat_handler=lambda _call: [ChatChunk(delta_text="Acknowledged.")])
-    app = create_app(settings, auth_token=_TEST_TOKEN, start_voice=False, client=splash)
+    llm = _StubLLMClient(chat_handler=lambda _call: [ChatChunk(delta_text="Acknowledged.")])
+    app = create_app(settings, auth_token=_TEST_TOKEN, start_voice=False, client=llm)
 
     with TestClient(app) as client:
         # Auto mode: simple text -> low; deep/coding text -> high; voice -> low.
@@ -408,7 +408,7 @@ def test_03_effort_switch_reflected_in_splash_requests(tmp_path: Path) -> None:
                 "input_source": "voice",
             },
         ).status_code == 200
-        assert [c["effort"] for c in splash.chat_calls] == ["low", "high", "low"]
+        assert [c["effort"] for c in llm.chat_calls] == ["low", "high", "low"]
 
         for mode in ("low", "high", "xhigh"):
             res = client.post(
@@ -423,7 +423,7 @@ def test_03_effort_switch_reflected_in_splash_requests(tmp_path: Path) -> None:
                 json={"message": "Please refactor this Python module."},
             ).status_code == 200
 
-        assert [c["effort"] for c in splash.chat_calls[3:]] == ["low", "high", "xhigh"]
+        assert [c["effort"] for c in llm.chat_calls[3:]] == ["low", "high", "xhigh"]
 
         assert client.post(
             "/api/config/effort", headers=_auth_headers(), json={"mode": "auto"}
@@ -451,12 +451,12 @@ def test_04_fuzzy_wake_word_followup_window_and_voice_listen_trigger(tmp_path: P
         seen_turns.append(call["messages"][-1]["content"].split("\n\n(Spoken request:")[0])
         return [ChatChunk(delta_text="Very good, sir.")]
 
-    splash = _StubSplashClient(chat_handler=_chat_handler)
+    llm = _StubLLMClient(chat_handler=_chat_handler)
     app = create_app(
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=True,
-        client=splash,
+        client=llm,
         audio_io=audio,
         stt=stt,
         tts=tts,
@@ -514,12 +514,12 @@ def test_05_aec_barge_in_ignores_short_noise_and_interrupts_on_sustained_speech(
             return [ChatChunk(delta_text="Once upon a time in London, ")]
         return [ChatChunk(delta_text="Understood.")]
 
-    splash = _StubSplashClient(chat_handler=_chat_handler)
+    llm = _StubLLMClient(chat_handler=_chat_handler)
     app = create_app(
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=True,
-        client=splash,
+        client=llm,
         audio_io=audio,
         stt=stt,
         tts=tts,
@@ -621,7 +621,7 @@ def test_06_safe_tool_auto_exec_and_audit_log(tmp_path: Path) -> None:
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_StubSplashClient(chat_handler=_chat_handler),
+        client=_StubLLMClient(chat_handler=_chat_handler),
     )
 
     with TestClient(app) as client:
@@ -686,7 +686,7 @@ def test_07_confirm_tool_ui_click_and_voice_first_writer_wins(tmp_path: Path) ->
         settings_a,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_StubSplashClient(chat_handler=_note_chat("meeting", "Action items")),
+        client=_StubLLMClient(chat_handler=_note_chat("meeting", "Action items")),
     )
 
     with TestClient(app_a) as client_a:
@@ -750,7 +750,7 @@ def test_07_confirm_tool_ui_click_and_voice_first_writer_wins(tmp_path: Path) ->
         settings_b,
         auth_token=_TEST_TOKEN,
         start_voice=True,
-        client=_StubSplashClient(chat_handler=_note_chat("voice-note", "Confirmed via voice")),
+        client=_StubLLMClient(chat_handler=_note_chat("voice-note", "Confirmed via voice")),
         audio_io=audio_b,
         stt=stt_b,
         tts=tts_b,
@@ -863,7 +863,7 @@ def test_08_blocked_tier_refuses_credentials_secret_paths_symlinks_and_sudo(
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_StubSplashClient(chat_handler=_chat_handler),
+        client=_StubLLMClient(chat_handler=_chat_handler),
     )
 
     with TestClient(app) as client:
@@ -922,7 +922,7 @@ def test_09_emergency_stop_aborts_chat_tts_and_pending_confirmations(tmp_path: P
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=True,
-        client=_StubSplashClient(chat_handler=_chat_handler),
+        client=_StubLLMClient(chat_handler=_chat_handler),
         audio_io=audio,
         stt=stt,
         tts=tts,
@@ -1014,11 +1014,11 @@ def test_10_eyes_inspect_hide_ack_capture_restore(tmp_path: Path) -> None:
         tool_result = json.loads(last_msg["content"])
         return [ChatChunk(delta_text=f"Screen check: {tool_result['description']}")]
 
-    splash = _StubSplashClient(
+    llm = _StubLLMClient(
         chat_handler=_chat_handler,
         vision_handler=lambda _call: "VS Code with pytest output.",
     )
-    app = create_app(settings, auth_token=_TEST_TOKEN, start_voice=False, client=splash)
+    app = create_app(settings, auth_token=_TEST_TOKEN, start_voice=False, client=llm)
 
     eyes_provider = app.state.agent.registry.tools["take_screenshot"].handler.__self__
     eyes_provider.hide_delay_seconds = 0.0
@@ -1064,8 +1064,8 @@ def test_10_eyes_inspect_hide_ack_capture_restore(tmp_path: Path) -> None:
             assert chat_holder["resp"].status_code == 200
             assert chat_holder["resp"].json()["reply"] == "Screen check: VS Code with pytest output."
             assert timeline == ["hide_ws", "capture", "restore_ws"]
-            assert len(splash.vision_calls) == 1
-            assert splash.vision_calls[0]["images_jpeg"] == [jpeg_bytes]
+            assert len(llm.vision_calls) == 1
+            assert llm.vision_calls[0]["images_jpeg"] == [jpeg_bytes]
 
 
 def test_11_eyes_visual_act_retina_negative_origin_confirm_and_5_step_cap(
@@ -1094,13 +1094,13 @@ def test_11_eyes_visual_act_retina_negative_origin_confirm_and_5_step_cap(
         tool_results.append(payload)
         return [ChatChunk(delta_text=f"Stopped with status {payload['status']}.")]
 
-    splash = _StubSplashClient(
+    llm = _StubLLMClient(
         chat_handler=_chat_handler,
         vision_handler=lambda _call: json.dumps(
             {"action": "click", "x": 500, "y": 250, "label": "Submit"}
         ),
     )
-    app = create_app(settings, auth_token=_TEST_TOKEN, start_voice=False, client=splash)
+    app = create_app(settings, auth_token=_TEST_TOKEN, start_voice=False, client=llm)
 
     eyes_provider = app.state.agent.registry.tools["visual_click"].handler.__self__
     eyes_provider.hide_delay_seconds = 0.0
@@ -1161,7 +1161,7 @@ def test_11_eyes_visual_act_retina_negative_origin_confirm_and_5_step_cap(
 
 
 def test_12_clean_sidecar_lifespan_teardown(tmp_path: Path) -> None:
-    """Behavior 12: FastAPI lifespan teardown stops voice pipeline, audio I/O, and SplashClient cleanly."""
+    """Behavior 12: FastAPI lifespan teardown stops voice pipeline, audio I/O, and LLMClient cleanly."""
     settings = _make_settings(tmp_path)
     audio = _FakeAudioIO(aec_active=True)
     stt = _FakeSTT([])
@@ -1190,26 +1190,26 @@ def test_12_clean_sidecar_lifespan_teardown(tmp_path: Path) -> None:
     assert app.state.client._client.is_closed() is True
 
 
-@pytest.mark.live_splash
-async def test_live_splash_health_and_chat_roundtrip(tmp_path: Path) -> None:
-    """Optional live check against local Splash at http://127.0.0.1:8001/v1 (skips if stopped)."""
+@pytest.mark.live_llm
+async def test_live_llm_health_and_chat_roundtrip(tmp_path: Path) -> None:
+    """Optional live check against a model server at http://127.0.0.1:8001/v1 (skips if stopped)."""
     settings = _make_settings(tmp_path)
-    probe = SplashClient(settings)
+    probe = LLMClient(settings)
     try:
         status = await probe.check_health()
     finally:
         await probe.aclose()
 
     if not status.online:
-        pytest.skip("Local Splash server at http://127.0.0.1:8001/v1 is not running")
+        pytest.skip("A model server at http://127.0.0.1:8001/v1 is not running")
 
     app = create_app(settings, auth_token=_TEST_TOKEN, start_voice=False)
     with TestClient(app) as client:
         resp = client.get("/api/status", headers=_auth_headers())
         assert resp.status_code == 200
         body = resp.json()
-        assert body["splash"]["online"] is True
-        assert body["splash"]["vision"] is True
+        assert body["llm"]["online"] is True
+        assert body["llm"]["vision"] is True
 
         chat = client.post(
             "/api/chat",

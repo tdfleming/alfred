@@ -120,7 +120,7 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     audioLevel: 0.4,
     transcript: "Listening, sir...",
     status: null,
-    splash: {
+    llm: {
       online: true,
       model: "Qwen4-35B-A3B",
       vision: true,
@@ -273,10 +273,10 @@ describe("HudWindow", () => {
     expect(invokeMock).toHaveBeenCalledWith("set_window_mode", { mode: "orb" });
   });
 
-  it("shows Offline badge in HudHeader when Splash is offline", async () => {
+  it("shows Offline badge in HudHeader when the model server is offline", async () => {
     useAlfredMock.mockReturnValue(
       makeAlfredState({
-        splash: {
+        llm: {
           online: false,
           model: "Qwen4-35B-A3B",
           vision: false,
@@ -302,7 +302,7 @@ describe("HudWindow", () => {
   ])("shows what is known about the model server: %o", async (status, label) => {
     useAlfredMock.mockReturnValue(
       makeAlfredState({
-        splash: { model: "m", vision: null, reasoning_efforts: [], error: null, ...status },
+        llm: { model: "m", vision: null, reasoning_efforts: [], error: null, ...status },
       }),
     );
     render(<HudWindow />);

@@ -80,7 +80,7 @@ describe("useAlfred session management", () => {
         return {
           ok: true,
           json: async () => ({
-            splash: {
+            llm: {
               online: true,
               model: "Qwen4-35B-A3B",
               vision: true,
@@ -274,7 +274,7 @@ describe("useAlfred session management", () => {
       return {
         ok: true,
         json: async () => ({
-          splash: {
+          llm: {
             online: true,
             model: "Qwen4-35B-A3B",
             vision: true,

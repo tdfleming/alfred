@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from alfred.brain.client import SplashClient
+from alfred.brain.client import LLMClient
 from alfred.config import Settings, load_settings
 from alfred.server import create_app
 from alfred.server.settings_routes import check_model_server
@@ -27,6 +27,7 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "data"
     path.mkdir()
     monkeypatch.setenv("ALFRED_DATA_DIR", str(path))
+    monkeypatch.delenv("ALFRED_LLM_URL", raising=False)
     monkeypatch.delenv("ALFRED_SPLASH_URL", raising=False)
     monkeypatch.delenv("ALFRED_MODEL", raising=False)
     return path
@@ -73,12 +74,12 @@ def test_one_invalid_change_rejects_the_whole_update(data_dir: Path) -> None:
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        ("splash.base_url", "https://api.example.com/v1"),
-        ("splash.base_url", "http://127.0.0.1.example.com/v1"),
-        ("splash.base_url", "http://127.0.0.1@example.com/v1"),
-        ("splash.base_url", "http://user:pw@localhost:8001/v1"),
-        ("splash.base_url", "file:///etc/passwd"),
-        ("splash.base_url", "http://localhost:99999/v1"),
+        ("llm.base_url", "https://api.example.com/v1"),
+        ("llm.base_url", "http://127.0.0.1.example.com/v1"),
+        ("llm.base_url", "http://127.0.0.1@example.com/v1"),
+        ("llm.base_url", "http://user:pw@localhost:8001/v1"),
+        ("llm.base_url", "file:///etc/passwd"),
+        ("llm.base_url", "http://localhost:99999/v1"),
         ("persona", "   "),
         ("voice.tts_speed", True),
         ("voice.tts_speed", float("nan")),
@@ -96,14 +97,14 @@ def test_unsafe_or_malformed_values_are_rejected(data_dir: Path, key: str, value
 def test_environment_variables_win_and_cannot_be_changed(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (data_dir / "settings.json").write_text(json.dumps({"splash.model": "Saved"}))
+    (data_dir / "settings.json").write_text(json.dumps({"llm.model": "Saved"}))
     monkeypatch.setenv("ALFRED_MODEL", "FromEnv")
     store = SettingsStore(load_settings())
-    entry = store.describe()["settings"]["splash.model"]
+    entry = store.describe()["settings"]["llm.model"]
     assert (entry["value"], entry["source"]) == ("FromEnv", "environment")
     assert entry["default"] == "Qwen4-35B-A3B"
     with pytest.raises(SettingsError):
-        store.update({"splash.model": "Other"})
+        store.update({"llm.model": "Other"})
 
 
 def test_invalid_and_unknown_entries_are_reported_and_kept(data_dir: Path) -> None:
@@ -206,7 +207,7 @@ class _FakePipeline:
 
 def test_settings_api_requires_auth_and_applies_changes_live(data_dir: Path) -> None:
     settings = load_settings()
-    client = SplashClient(settings)
+    client = LLMClient(settings)
     pipeline = _FakePipeline(settings)
     app = create_app(
         settings, "test-token", start_voice=False, client=client, voice_pipeline=pipeline
@@ -228,8 +229,8 @@ def test_settings_api_requires_auth_and_applies_changes_live(data_dir: Path) -> 
                 "voice.tts_voice": "bm_daniel",
                 "voice.wake_word": "jeeves",
                 "voice.stt_model": "other/model",
-                "splash.base_url": "http://localhost:9001/v1",
-                "splash.model": "New",
+                "llm.base_url": "http://localhost:9001/v1",
+                "llm.model": "New",
             }
         },
     )
@@ -254,12 +255,12 @@ def test_model_change_waits_for_the_active_turn(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings = load_settings()
-    client = SplashClient(settings)
+    client = LLMClient(settings)
     app = create_app(settings, "test-token", start_voice=False, client=client)
     http = TestClient(app)
     active = object()
     app.state.runtime.register_chat_task(active)
-    http.patch("/api/settings", headers=_HEADERS, json={"settings": {"splash.model": "New"}})
+    http.patch("/api/settings", headers=_HEADERS, json={"settings": {"llm.model": "New"}})
     assert client.model == "Qwen4-35B-A3B"
 
     app.state.runtime.unregister_chat_task(active)
@@ -321,4 +322,32 @@ def test_model_check_only_contacts_this_mac(data_dir: Path) -> None:
     assert http.post("/api/settings/test-model", json=body).status_code == 401
     response = http.post("/api/settings/test-model", headers=_HEADERS, json=body)
     assert response.status_code == 422
-    assert "splash.base_url" in response.json()["detail"]
+    assert "llm.base_url" in response.json()["detail"]
+
+
+def test_settings_saved_under_the_old_name_still_apply(data_dir: Path) -> None:
+    path = data_dir / "settings.json"
+    path.write_text(json.dumps({"splash.model": "Mine", "splash.base_url": "http://localhost:1/v1"}))
+    store = SettingsStore(load_settings())
+    assert (store.settings.llm.model, store.describe()["problems"]) == ("Mine", {})
+    store.update({"llm.model": "Newer"})
+    assert _saved(data_dir) == {"llm.model": "Newer", "llm.base_url": "http://localhost:1/v1"}
+
+    path.write_text(json.dumps({"llm.model": "New", "splash.model": "Old"}))
+    assert load_settings().llm.model == "New"
+
+
+def test_old_config_section_and_variable_still_work(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = data_dir / "config.yaml"
+    config.write_text("splash: {model: Mine, timeout_seconds: 5}\nllm: {timeout_seconds: 9}")
+    settings = load_settings(config)
+    assert (settings.llm.model, settings.llm.timeout_seconds) == ("Mine", 9)
+
+    monkeypatch.setenv("ALFRED_SPLASH_URL", "http://localhost:1/v1")
+    settings = load_settings(config)
+    assert settings.llm.base_url == "http://localhost:1/v1"
+    assert "llm.base_url" in settings.environment_keys
+    monkeypatch.setenv("ALFRED_LLM_URL", "http://localhost:2/v1")
+    assert load_settings(config).llm.base_url == "http://localhost:2/v1"

@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAIError
 
-from alfred.brain.client import SplashClient, ToolCallRequest
+from alfred.brain.client import LLMClient, ToolCallRequest
 from alfred.brain.history import OMITTED_NOTE, history_budget, select_history
 from alfred.brain.memory import MemoryStore
 from alfred.config import Settings
@@ -127,7 +127,7 @@ def match_direct_window_mode(user_text: str) -> str | None:
 
 
 def resolve_effort(mode: str, user_text: str, input_source: str = "text") -> str:
-    """Resolve Splash reasoning_effort from configured mode, prompt, and input source."""
+    """Resolve the reasoning effort from configured mode, prompt, and input source."""
     normalized_mode = (mode or "auto").strip().lower()
     if normalized_mode in VALID_EFFORTS:
         return normalized_mode
@@ -269,13 +269,13 @@ def _replay_history(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 class Agent:
-    """Orchestrates memory-injected, effort-routed turns against SplashClient."""
+    """Orchestrates memory-injected, effort-routed turns against LLMClient."""
 
     MAX_TOOL_ROUNDS = 8
 
     def __init__(
         self,
-        client: SplashClient,
+        client: LLMClient,
         memory: MemoryStore,
         settings: Settings,
         registry: Any | None = None,
@@ -356,7 +356,7 @@ class Agent:
             async with self._get_turn_lock():
                 if cancel_event.is_set():
                     return ""
-                if isinstance(self.client, SplashClient):
+                if isinstance(self.client, LLMClient):
                     await self.client.apply_pending_endpoint()
 
                 sid = session_id or self.session_id
@@ -366,7 +366,7 @@ class Agent:
                 turn.session_id = sid
 
                 context_length = None
-                if isinstance(self.client, SplashClient):
+                if isinstance(self.client, LLMClient):
                     context_length = await self.client.get_context_length()
                 history, omitted = select_history(
                     self.memory.get_messages(sid, include_tool_records=True),

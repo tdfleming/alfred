@@ -14,17 +14,8 @@ from alfred.user_settings import SETTING_SPECS, apply_user_settings
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "settings.yaml"
 
 
-class SplashProfile(BaseModel):
-    """Named secondary LLM endpoint profile."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    base_url: str
-    model: str
-
-
-class SplashSettings(BaseModel):
-    """Local Splash OpenAI-compatible server configuration."""
+class LLMSettings(BaseModel):
+    """The local model server: any OpenAI-compatible one with streaming and tool calling."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -36,7 +27,6 @@ class SplashSettings(BaseModel):
     vision: Literal["auto", "supported", "unsupported"] = "auto"
     context_length: int = 0
     timeout_seconds: float = 120.0
-    profiles: dict[str, SplashProfile] = Field(default_factory=dict)
 
 
 class VoiceSettings(BaseModel):
@@ -84,7 +74,7 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     data_dir: str = "~/.alfred"
-    splash: SplashSettings = Field(default_factory=SplashSettings)
+    llm: LLMSettings = Field(default_factory=LLMSettings)
     effort_mode: Literal["auto", "low", "high", "xhigh"] = "auto"
     persona: str = (
         "You are Alfred, a sharp-witted, calm, and deeply capable personal AI assistant "
@@ -163,6 +153,10 @@ def load_settings(config_path: Path | None = None) -> Settings:
         with DEFAULT_CONFIG_PATH.open("r", encoding="utf-8") as handle:
             raw = yaml.safe_load(handle) or {}
 
+    # This section was named after one particular server until 0.9.1.
+    if isinstance(old := raw.pop("splash", None), dict):
+        raw["llm"] = {**old, **(raw.get("llm") or {})}
+
     settings = Settings.model_validate(raw)
 
     if env_data_dir := os.environ.get("ALFRED_DATA_DIR"):
@@ -172,18 +166,18 @@ def load_settings(config_path: Path | None = None) -> Settings:
     apply_user_settings(settings)
 
     environment_keys: set[str] = set()
-    if env_splash_url := os.environ.get("ALFRED_SPLASH_URL"):
-        settings.splash.base_url = env_splash_url
-        environment_keys.add("splash.base_url")
+    if env_llm_url := os.environ.get("ALFRED_LLM_URL") or os.environ.get("ALFRED_SPLASH_URL"):
+        settings.llm.base_url = env_llm_url
+        environment_keys.add("llm.base_url")
     if env_model := os.environ.get("ALFRED_MODEL"):
-        settings.splash.model = env_model
-        environment_keys.add("splash.model")
+        settings.llm.model = env_model
+        environment_keys.add("llm.model")
     settings._environment_keys = frozenset(environment_keys)
 
     # The config file and environment must follow the same local-only rule as saved settings.
     try:
-        settings.splash.base_url = SETTING_SPECS["splash.base_url"].validate(
-            settings.splash.base_url
+        settings.llm.base_url = SETTING_SPECS["llm.base_url"].validate(
+            settings.llm.base_url
         )
     except ValueError as exc:
         raise ValueError(f"The model server address {exc}") from exc

@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from alfred.brain.agent import Agent
-from alfred.brain.client import SplashClient, ToolCallRequest
+from alfred.brain.client import LLMClient, ToolCallRequest
 from alfred.brain.memory import CodingJobRecord, MemoryStore
 from alfred.cli import build_tool_registry
 from alfred.config import Settings
@@ -94,7 +94,7 @@ def create_app(
     start_voice: bool = True,
     *,
     resume: bool = False,
-    client: SplashClient | None = None,
+    client: LLMClient | None = None,
     memory: MemoryStore | None = None,
     agent: Agent | None = None,
     voice_pipeline: Any | None = None,
@@ -116,7 +116,7 @@ def create_app(
     bus = event_bus or EventBus(capture_ack_timeout=capture_ack_timeout)
     resolved_memory = memory or MemoryStore(settings.db_path)
     owns_client = client is None
-    resolved_client = client or SplashClient(settings)
+    resolved_client = client or LLMClient(settings)
     resolved_confirm = confirm_mgr or ConfirmationManager(
         timeout_seconds=float(settings.safety.confirm_timeout_seconds)
     )
@@ -269,7 +269,7 @@ def create_app(
                 try:
                     await resolved_client.aclose()
                 except Exception:
-                    logger.debug("Ignoring SplashClient.aclose error on shutdown", exc_info=True)
+                    logger.debug("Ignoring LLMClient.aclose error on shutdown", exc_info=True)
 
     app = FastAPI(title="Alfred Sidecar", lifespan=lifespan)
     app.add_middleware(
@@ -309,9 +309,9 @@ def create_app(
 
     @app.get("/api/status", dependencies=[Depends(require_auth)])
     async def get_status() -> dict[str, Any]:
-        splash_status = await resolved_client.check_health()
-        splash_dump = splash_status.model_dump()
-        await bus.broadcast("splash_status", splash_dump)
+        llm_status = await resolved_client.check_health()
+        llm_dump = llm_status.model_dump()
+        await bus.broadcast("llm_status", llm_dump)
 
         perms = check_macos_permissions()
         perm_dump = _serialize_permissions(perms)
@@ -336,7 +336,7 @@ def create_app(
         else:
             available_voices = [dict(entry) for entry in KOKORO_VOICE_CATALOG]
         return {
-            "splash": splash_dump,
+            "llm": llm_dump,
             "permissions": perm_dump,
             "effort_mode": resolved_agent.effort_mode,
             "voice_state": voice_state,

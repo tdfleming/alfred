@@ -36,7 +36,7 @@ export function HudWindow() {
     state,
     audioLevel,
     transcript,
-    splash,
+    llm,
     permissions,
     voiceEnabled,
     ttsEngine,
@@ -260,7 +260,7 @@ export function HudWindow() {
         <HudHeader
           connected={connected}
           state={state}
-          splash={splash}
+          llm={llm}
           onCollapseToOrb={collapseToOrb}
           onNewChat={startNewChat}
           newChatDisabled={isBusy}

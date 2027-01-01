@@ -2,21 +2,30 @@
 
 ![Alfred: local macOS assistant](images/alfred-logo.jpeg)
 
-Alfred is a 100% local, privacy-preserving macOS (Apple Silicon) desktop assistant powered by a local multimodal LLM served via Splash (`http://127.0.0.1:8001/v1`), on-device speech (`mlx-whisper` + `kokoro-onnx` / macOS `say` + `VoiceProcessingIO` AEC), safety-gated macOS control, multi-monitor Retina vision, and a Tauri v2 (Rust + React/TypeScript) Floating Orb & HUD.
+Alfred is a 100% local, privacy-preserving macOS (Apple Silicon) desktop assistant powered by a local multimodal LLM on any OpenAI-compatible server, on-device speech (`mlx-whisper` + `kokoro-onnx` / macOS `say` + `VoiceProcessingIO` AEC), safety-gated macOS control, multi-monitor Retina vision, and a Tauri v2 (Rust + React/TypeScript) Floating Orb & HUD.
 
 ## Prerequisites
 
 - **macOS on Apple Silicon**
-- **Splash** running locally at `http://127.0.0.1:8001/v1` with `Qwen4-35B-A3B` and **vision enabled**
+- **A local model server** with an OpenAI-compatible API, streaming and **tool calling**. Reading the screen also needs a model that accepts images. Alfred is developed with Splash and `Qwen4-35B-A3B`, and expects them at `http://127.0.0.1:8001/v1` unless you [change it](#using-another-model-server).
 - **Toolchains:** `uv` (Python 3.12), `pnpm`, and `cargo` / Rust (`rustc`)
 
-Verify Splash is reachable and reports vision support:
+Check that the server is reachable and lists your model:
 
 ```bash
 curl -s http://127.0.0.1:8001/v1/models
 ```
 
-Default configuration lives in [`config/settings.yaml`](config/settings.yaml) (persona, Splash URL/model profiles, wake word, effort defaults, and safety denylists/blocklists). Change common settings in the app with the **Settings** button in the HUD or **Alfred → Settings…** (`⌘,`). Your own changes are saved separately in `~/.alfred/settings.json`, which takes priority over the defaults. Persistent memory (`alfred.db`), notes (`notes/`), and the JSONL audit log (`actions.log`) are stored under `~/.alfred/` by default.
+Default configuration lives in [`config/settings.yaml`](config/settings.yaml) (persona, model server, wake word, effort defaults, and safety denylists/blocklists). Change common settings in the app with the **Settings** button in the HUD or **Alfred → Settings…** (`⌘,`). Your own changes are saved separately in `~/.alfred/settings.json`, which takes priority over the defaults. Persistent memory (`alfred.db`), notes (`notes/`), and the JSONL audit log (`actions.log`) are stored under `~/.alfred/` by default.
+
+### Using another model server
+
+Set the address, model name and, if needed, API key in **Settings → Model**, then choose **Test connection**. You can also set `llm.base_url` and `llm.model` in `config/settings.yaml`, or `ALFRED_LLM_URL` and `ALFRED_MODEL` in the environment. The server must be on this Mac.
+
+Servers differ in what they report about a model:
+
+- **Image support and context size** are used if reported. Otherwise, set them in **Settings → Model**. An unknown context size makes Alfred keep less of a long chat.
+- **Reasoning effort** is matched to the levels the server lists. If it lists none, Alfred tries the setting and stops sending it if the server refuses.
 
 ## Quick Start
 

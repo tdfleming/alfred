@@ -13,13 +13,14 @@ def test_load_settings_defaults_and_env_override(tmp_path: Path, monkeypatch) ->
     # Keep the developer's own ~/.alfred settings from overriding the defaults.
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("ALFRED_DATA_DIR", raising=False)
+    monkeypatch.delenv("ALFRED_LLM_URL", raising=False)
     monkeypatch.delenv("ALFRED_SPLASH_URL", raising=False)
     monkeypatch.delenv("ALFRED_MODEL", raising=False)
 
     settings = load_settings()
     assert isinstance(settings, Settings)
-    assert settings.splash.base_url == "http://127.0.0.1:8001/v1"
-    assert settings.splash.model == "Qwen4-35B-A3B"
+    assert settings.llm.base_url == "http://127.0.0.1:8001/v1"
+    assert settings.llm.model == "Qwen4-35B-A3B"
     assert settings.effort_mode == "auto"
     assert "Alfred" in settings.persona
     assert settings.voice.wake_word == "alfred"
@@ -35,12 +36,12 @@ def test_load_settings_defaults_and_env_override(tmp_path: Path, monkeypatch) ->
 
     custom_dir = tmp_path / "custom-alfred"
     monkeypatch.setenv("ALFRED_DATA_DIR", str(custom_dir))
-    monkeypatch.setenv("ALFRED_SPLASH_URL", "http://127.0.0.1:9009/v1")
+    monkeypatch.setenv("ALFRED_LLM_URL", "http://127.0.0.1:9009/v1")
     monkeypatch.setenv("ALFRED_MODEL", "Qwen-Test")
 
     overridden = load_settings()
-    assert overridden.splash.base_url == "http://127.0.0.1:9009/v1"
-    assert overridden.splash.model == "Qwen-Test"
+    assert overridden.llm.base_url == "http://127.0.0.1:9009/v1"
+    assert overridden.llm.model == "Qwen-Test"
     assert overridden.db_path == custom_dir.resolve() / "alfred.db"
     assert overridden.actions_log_path == custom_dir.resolve() / "actions.log"
     assert overridden.notes_dir == custom_dir.resolve() / "notes"

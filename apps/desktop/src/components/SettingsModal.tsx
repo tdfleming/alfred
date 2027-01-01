@@ -83,14 +83,14 @@ const SECTIONS: Section[] = [
     label: "Model",
     fields: [
       {
-        key: "splash.base_url",
+        key: "llm.base_url",
         label: "Server address",
         help: "Must be a model server on this Mac.",
         kind: "text",
       },
-      { key: "splash.model", label: "Model name", kind: "text" },
+      { key: "llm.model", label: "Model name", kind: "text" },
       {
-        key: "splash.api_key",
+        key: "llm.api_key",
         label: "API key",
         help: "Only if the server requires one.",
         kind: "secret",
@@ -103,14 +103,14 @@ const SECTIONS: Section[] = [
         options: EFFORT_CHOICES,
       },
       {
-        key: "splash.vision",
+        key: "llm.vision",
         label: "Image support",
         help: "Auto uses what the server reports. Change it if that is wrong or missing.",
         kind: "choice",
         options: VISION_CHOICES,
       },
       {
-        key: "splash.context_length",
+        key: "llm.context_length",
         label: "Context size (tokens)",
         help: "How much the model can read at once. 0 uses what the server reports.",
         kind: "number",
@@ -369,7 +369,7 @@ export function SettingsModal({
     setErrors(({ [key]: _removed, ...rest }) => rest);
     setSaved(false);
     setConfirmDiscard(false);
-    if (key.startsWith("splash.")) {
+    if (key.startsWith("llm.")) {
       setModelTest(null);
     }
   };
@@ -458,9 +458,9 @@ export function SettingsModal({
   };
 
   const testModel = async () => {
-    const url = draftFor("splash.base_url");
-    const model = draftFor("splash.model");
-    const apiKey = draftFor("splash.api_key");
+    const url = draftFor("llm.base_url");
+    const model = draftFor("llm.model");
+    const apiKey = draftFor("llm.api_key");
     setModelTest("running");
     try {
       setModelTest(await onTestModel(url, model, apiKey));

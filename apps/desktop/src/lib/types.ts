@@ -24,7 +24,7 @@ export interface TelemetrySnapshot {
   battery_percent: number | null;
 }
 
-export interface SplashStatus {
+export interface LLMStatus {
   online: boolean;
   model: string;
   /** Null when the server doesn't say. */
@@ -67,7 +67,7 @@ export interface ModelTestResult {
 }
 
 export interface StatusResponse {
-  splash: SplashStatus;
+  llm: LLMStatus;
   permissions: PermissionsStatus;
   effort_mode: EffortMode;
   voice_state: AlfredState;
@@ -286,7 +286,7 @@ export type WsEvent =
       type: "set_window_mode";
       payload: { mode: "orb" | "hud"; request_id?: string };
     }
-  | { type: "splash_status"; payload: SplashStatus }
+  | { type: "llm_status"; payload: LLMStatus }
   | { type: "session_changed"; payload: { session_id: string | null } }
   | {
       type: "coding_job_updated";
