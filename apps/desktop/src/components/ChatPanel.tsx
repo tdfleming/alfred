@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import emblemUrl from "../assets/alfred-emblem.webp";
-import type { AlfredState, ChatMessage, ConfirmRequest } from "../lib/types";
+import type { AlfredState, ChatMessage, ConfirmRequest, SidecarStatus } from "../lib/types";
 import type { ResolveConfirm } from "../lib/confirm";
 import { ConfirmCard } from "./ConfirmCard";
 import { MarkdownContent } from "./MarkdownContent";
@@ -15,6 +15,8 @@ export interface ChatPanelProps {
   pendingConfirm: ConfirmRequest | null;
   sending: boolean;
   sidecarError: string | null;
+  sidecarPhase: SidecarStatus["phase"];
+  onRestartSidecar: () => void | Promise<void>;
   lastError: string | null;
   onSendMessage: (text: string) => void | Promise<void>;
   onResolveConfirm: ResolveConfirm;
@@ -41,6 +43,8 @@ export function ChatPanel({
   pendingConfirm,
   sending,
   sidecarError,
+  sidecarPhase,
+  onRestartSidecar,
   lastError,
   onSendMessage,
   onResolveConfirm,
@@ -80,13 +84,33 @@ export function ChatPanel({
         </p>
       </div>
 
+      {sidecarPhase === "restarting" && (
+        <p
+          role="status"
+          className="mx-4 mt-2.5 rounded-lg border border-sky-500/40 bg-sky-950/40 px-3 py-1.5 text-xs text-sky-200"
+        >
+          Restarting Alfred&apos;s backend…
+        </p>
+      )}
+
       {/* Error banner */}
       {activeError && (
         <div
           role="alert"
           className="mx-4 mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-950/50 px-3 py-1.5 text-xs text-rose-200"
         >
-          <span className="truncate">{activeError}</span>
+          <span className="truncate" title={activeError}>
+            {activeError}
+          </span>
+          {sidecarPhase === "failed" && (
+            <button
+              type="button"
+              onClick={() => void onRestartSidecar()}
+              className="shrink-0 rounded-md border border-rose-400/50 px-2 py-0.5 text-[11px] font-medium text-rose-100 hover:bg-rose-900"
+            >
+              Restart
+            </button>
+          )}
           {lastError && (
             <button
               type="button"

@@ -377,4 +377,68 @@ describe("useAlfred session management", () => {
     expect(result.current.messages[0].content).toBe("It failed.");
     expect(result.current.messages[0].toolCalls).toHaveLength(1);
   });
+
+  it("explains a lost reply and stays on the same chat when the backend restarts", async () => {
+    const handlers: Record<string, (ev: { payload: unknown }) => void> = {};
+    listenMock.mockImplementation((name: string, handler: (ev: { payload: unknown }) => void) => {
+      handlers[name] = handler;
+      return Promise.resolve(() => {});
+    });
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const { port, pathname } = new URL(url);
+        calls.push(`${init?.method ?? "GET"} ${port}${pathname}`);
+        if (pathname === "/api/chat") {
+          return new Promise(() => {});
+        }
+        const body =
+          pathname === "/api/sessions"
+            ? { active_session_id: "s1", sessions: [{ id: "s1" }] }
+            : { session_id: "s1", messages: [] };
+        return { ok: true, json: async () => body };
+      }),
+    );
+    const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+
+    const { result } = renderHook(() => useAlfred());
+    await flush();
+    await act(async () => result.current.refreshSessions({ hydrateIfEmpty: true }));
+    act(() => void result.current.sendMessage("Write the report"));
+    act(() =>
+      MockWebSocket.instances[0].emitMessage({
+        type: "token_delta",
+        payload: { delta: "Working on", session_id: "s1" },
+      } as WsEvent),
+    );
+    expect(result.current.sending).toBe(true);
+
+    act(() => handlers.sidecar_status({ payload: { phase: "restarting", message: null } }));
+    expect(result.current.sidecarPhase).toBe("restarting");
+    expect(result.current.sending).toBe(false);
+    expect(result.current.messages.map((m) => m.content)).toEqual([
+      "Write the report",
+      "Working on",
+      expect.stringContaining("I lost that reply"),
+    ]);
+    expect(result.current.messages.some((m) => m.streaming)).toBe(false);
+
+    act(() => {
+      handlers.sidecar_status({ payload: { phase: "ready", message: null } });
+      handlers.sidecar_ready({
+        payload: { base_url: "http://127.0.0.1:50001", ws_url: "ws://127.0.0.1:50001/ws", token: "b" },
+      });
+    });
+    await flush();
+    expect(result.current.sidecarPhase).toBe("ready");
+    expect(calls).toContain("POST 50001/api/sessions/s1/select");
+
+    // With nothing in progress, a restart adds no message.
+    const count = result.current.messages.length;
+    act(() => handlers.sidecar_status({ payload: { phase: "restarting", message: null } }));
+    expect(result.current.messages).toHaveLength(count);
+    act(() => handlers.sidecar_status({ payload: { phase: "failed", message: "It broke." } }));
+    expect(result.current.sidecarError).toBe("It broke.");
+  });
 });

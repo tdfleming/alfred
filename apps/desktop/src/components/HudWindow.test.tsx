@@ -113,6 +113,8 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
   return {
     connected: true,
     sidecarError: null,
+    sidecarPhase: "ready",
+    restartSidecar: vi.fn().mockResolvedValue(undefined),
     lastError: null,
     state: "listening",
     audioLevel: 0.4,
@@ -186,6 +188,22 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
 }
 
 describe("HudWindow", () => {
+  it("offers a restart when the backend has failed", async () => {
+    const restartSidecar = vi.fn().mockResolvedValue(undefined);
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        connected: false,
+        sidecarError: "Alfred's backend keeps stopping unexpectedly.",
+        sidecarPhase: "failed",
+        restartSidecar,
+      }),
+    );
+    render(<HudWindow />);
+    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    await act(async () => Promise.resolve());
+    expect(restartSidecar).toHaveBeenCalledOnce();
+  });
+
   it("closes a dialog opened from settings before settings itself", async () => {
     render(<HudWindow />);
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));

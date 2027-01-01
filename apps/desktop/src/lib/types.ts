@@ -249,6 +249,12 @@ export interface ToolCallEvent {
   session_id: string | null;
 }
 
+/** Whether the sidecar process is running, as reported by the desktop shell. */
+export interface SidecarStatus {
+  phase: "starting" | "ready" | "restarting" | "failed";
+  message: string | null;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
