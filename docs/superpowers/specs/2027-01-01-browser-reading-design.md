@@ -45,7 +45,7 @@ Also confirmed: no downloads, pop-ups or access to files; nothing keeps running 
 
 Pages that **refuse** Alfred are not retried. He still identifies himself as Alfred.
 
-The usual text extraction dropped the key fact on 6 of the 10 problem pages, because it expects articles. For pages loaded this way, Alfred gets all the visible text, with `find` for long pages.
+The usual text extraction dropped the key fact on 5 of the 10 problem pages, because it expects articles. For pages loaded this way, Alfred gets all the visible text, with `find` for long pages.
 
 ## Safety
 
