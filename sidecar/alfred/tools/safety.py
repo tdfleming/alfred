@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from alfred.brain.memory import ActionLogEntry, MemoryStore
 from alfred.config import Settings
+from alfred.tools.deletes import outside_user_folders, parse_rm
 
 logger = logging.getLogger(__name__)
 
@@ -51,12 +52,19 @@ DEFAULT_BLOCKED_SHELL_PATTERNS: tuple[str, ...] = (
     r"(?i)\bsudo\b",
     r"(?i)\bdoas\b",
     r"(?i)\bsu\b",
-    r"rm\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*[rR][a-zA-Z]*(?:\s+-[a-zA-Z]+)*\s+[\"']?(?:/|~|\$HOME|\$\{HOME\})",
-    r"rm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+[\"']?(?:/|~|\$HOME|\$\{HOME\})",
     r"(?i)diskutil\s+erase",
     r"(?i)\bmkfs(?:\.\w+)?\b",
     r"(?i)\bdd\s+if=",
     r"(?i)\b(curl|wget)\b[^;&\n]*\|\s*(?:/\S*/)?(sh|bash|zsh)\b",
+)
+
+# Deletes of absolute or home paths, refused unless the command is plain enough to judge.
+_DELETE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"rm\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*[rR][a-zA-Z]*(?:\s+-[a-zA-Z]+)*\s+[\"']?(?:/|~|\$HOME|\$\{HOME\})",
+        r"rm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+[\"']?(?:/|~|\$HOME|\$\{HOME\})",
+    )
 )
 
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -325,14 +333,65 @@ class SafetyGuard:
 
         return True, ""
 
-    def check_shell_command(self, command: str) -> tuple[bool, str]:
-        """Return (allowed, reason) against configured and baseline shell blocklists."""
+    def _could_contain_protected(self, path: Path) -> bool:
+        """Return whether a protected path could be inside this folder."""
+        parts = _lower_parts(path)
+        for rule in self._path_rules:
+            for glob in (rule.raw_glob, rule.resolved_glob):
+                glob_parts = Path(glob).parts
+                if glob and len(parts) <= len(glob_parts) and all(
+                    fnmatch.fnmatchcase(part, pattern)
+                    for part, pattern in zip(parts, glob_parts, strict=False)
+                ):
+                    return True
+        return False
+
+    def _check_delete(self, command: str, cwd: str | None) -> tuple[bool | None, str]:
+        """Judge a plain `rm` by what it removes: True is acceptable, None is uncertain."""
+        rm = parse_rm(command)
+        if rm is None:
+            return None, ""
+        certain = len(rm.targets) == 1
+        for target in rm.targets:
+            if not os.path.isabs(target) and cwd is None:
+                certain = False
+                continue
+            lexical = Path(os.path.abspath(os.path.join(cwd or "/", target)))
+            for path in (lexical, lexical.resolve(strict=False)):
+                allowed, reason = self.check_path_access(path)
+                if not allowed:
+                    return False, f"Not deleting {target}: {reason}"
+                problem = outside_user_folders(path)
+                if problem is None and self._could_contain_protected(path):
+                    problem = "it can contain protected files"
+                if problem and rm.recursive:
+                    return False, f"Not deleting {target}: {problem}."
+                certain = certain and problem is None
+        return (True if certain else None), ""
+
+    def check_shell_command(self, command: str, cwd: str | None = None) -> tuple[bool, str]:
+        """Return (allowed, reason) against configured and baseline shell blocklists.
+
+        Pass cwd only for a command that runs on this Mac in that folder. Without it, as for
+        text sent to a terminal, deletes of absolute and home paths are always refused.
+        """
         if not command:
             return True, ""
         collapsed = re.sub(r"\\\r?\n", "", command)
         for pattern_text, compiled in self._shell_rules:
             if compiled.search(command) or compiled.search(collapsed):
                 return False, f"Shell command blocked by safety rule: {pattern_text}"
+
+        acceptable, reason = self._check_delete(command, cwd)
+        if acceptable is False:
+            return False, reason
+        if (acceptable is None or cwd is None) and any(
+            pattern.search(text) for pattern in _DELETE_PATTERNS for text in (command, collapsed)
+        ):
+            return False, (
+                "This delete is blocked. With run_shell, a plain command naming one folder, "
+                "without wildcards or other commands, can be approved."
+            )
         return True, ""
 
     def check_text_for_secrets(self, text: str) -> list[str]:

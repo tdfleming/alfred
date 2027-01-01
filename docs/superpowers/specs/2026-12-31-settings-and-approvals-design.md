@@ -166,11 +166,15 @@ It currently allows everything, including tools marked destructive. Change it so
 
 ### Recursive delete commands
 
-This replaces the earlier "Ask-Before-Block" request. Today any `rm -rf` on a path starting with `/`, `~` or `$HOME` is blocked.
+This replaces the earlier "Ask-Before-Block" request. Before this change, any `rm -rf` on a path starting with `/`, `~` or `$HOME` was blocked.
 
 - **Still blocked:** `/`, the home folder itself, everything in it (`~/*`), system folders and denied paths.
 - **Now asks,** as destructive with no save option: one simple command on another folder, such as `rm -rf ~/Downloads`.
-- **Still blocked:** anything Alfred cannot parse with certainty, including chained commands, substitutions and other variables.
+- **Still blocked:** anything Alfred cannot parse with certainty, including chained commands, wildcards, substitutions and other variables.
+- **Judged by target, not spelling.** Spellings the old patterns missed, such as `rm -rf -- ~`, are now blocked, as is a folder that can contain protected files, such as `~/Library`. Symlinks are followed.
+- **Outside the home folder,** only folders inside a temporary folder or on another disk can be approved.
+- **Text sent to a Rex terminal keeps the old block,** because the terminal may be connected to another computer.
+- **Chained deletes of relative paths,** such as `npm run build && rm -rf dist`, still ask as before. No command that deletes files can be saved.
 
 `shutdown` and `reboot` need no change. They are not blocked today and already ask, like every shell command. `sudo` stays blocked.
 

@@ -44,7 +44,6 @@ safety:
     - "(?i)\\bsudo\\b"
     - "(?i)\\bdoas\\b"
     - "(?i)\\bsu\\b"
-    - "rm\\s+-[a-zA-Z]*[rf][a-zA-Z]*\\s+(/|~|\\$HOME)"
     - "(?i)diskutil\\s+erase"
     - "(?i)\\bmkfs\\b"
     - "(?i)\\bdd\\s+if="
