@@ -110,6 +110,9 @@ def resolve_project_path(
                 if ci_match is None and child.name.lower() == target_lower:
                     ci_match = child.resolve(strict=False)
             match = exact_match or ci_match
+        stored = memory.get_kv(_ACTIVE_PROJECT_KEY)
+        if match is None and raw.lower() == "active" and stored:
+            match = Path(stored).expanduser().resolve(strict=False)
         if match is None:
             return (None, f"Project '{raw}' was not found under {root}.")
         candidate = match
@@ -697,7 +700,8 @@ class CodingToolProvider:
             Tool(
                 name="ask_coding_agent",
                 description=(
-                    "Ask agy or claude a read-only planning/analysis question (mode='plan'). "
+                    "Ask agy or claude a question about a project's code. It cannot change files; "
+                    "use run_coding_task for that. "
                     "Waits briefly inline and continues in the background if still running. "
                     "Requires user confirmation unless allowed for the project."
                 ),
@@ -716,8 +720,8 @@ class CodingToolProvider:
                         "project": {
                             "type": "string",
                             "description": (
-                                "Project name or path. Always pass it if the user names one; "
-                                "without it, the active project is used."
+                                "Project name or path: the one the user names, otherwise the "
+                                "active project."
                             ),
                         },
                         "resume_session_id": {
@@ -725,7 +729,7 @@ class CodingToolProvider:
                             "description": "Optional CLI session/conversation ID to resume.",
                         },
                     },
-                    "required": ["prompt"],
+                    "required": ["prompt", "project"],
                 },
                 safety_tier=SafetyTier.CONFIRM,
                 handler=self._ask_coding_agent,
@@ -733,9 +737,7 @@ class CodingToolProvider:
                 pre_check=self._pre_check_project,
                 approval_scope=lambda args: self._project_scope(args, "ask {agent} about code"),
                 approval_note=_CLOUD_NOTE,
-                summary_builder=lambda args: (
-                    f"Ask {args.get('agent') or self.settings.coding.default_agent} (plan)"
-                ),
+                summary_builder=lambda args: self._summary(args, "Ask {agent} about code"),
             ),
             Tool(
                 name="run_coding_task",
@@ -758,8 +760,8 @@ class CodingToolProvider:
                         "project": {
                             "type": "string",
                             "description": (
-                                "Project name or path. Always pass it if the user names one; "
-                                "without it, the active project is used."
+                                "Project name or path: the one the user names, otherwise the "
+                                "active project."
                             ),
                         },
                         "resume_session_id": {
@@ -767,7 +769,7 @@ class CodingToolProvider:
                             "description": "Optional CLI session/conversation ID to resume.",
                         },
                     },
-                    "required": ["prompt"],
+                    "required": ["prompt", "project"],
                 },
                 safety_tier=SafetyTier.CONFIRM,
                 handler=self._run_coding_task,
@@ -775,10 +777,7 @@ class CodingToolProvider:
                 pre_check=self._pre_check_project,
                 approval_note=_CLOUD_NOTE,
                 approval_scope=lambda args: self._project_scope(args, "have {agent} edit code"),
-                summary_builder=lambda args: (
-                    f"Run {args.get('agent') or self.settings.coding.default_agent} edit task"
-                    + (f" in {args.get('project')}" if args.get("project") else "")
-                ),
+                summary_builder=lambda args: self._summary(args, "Have {agent} edit code"),
             ),
             Tool(
                 name="list_coding_jobs",
@@ -952,6 +951,13 @@ class CodingToolProvider:
             memory=self.memory,
             safety_guard=self.safety_guard,
         )
+
+    def _summary(self, args: dict[str, Any], action: str) -> str:
+        """Describe a request, naming the folder it will really use."""
+        project, _err = self._resolve_project(args)
+        agent = args.get("agent") or self.settings.coding.default_agent
+        where = display_path(project) if project else args.get("project")
+        return f"{action.format(agent=agent)} in {where}"
 
     def _pre_check_project(self, args: dict[str, Any]) -> str | None:
         """Report a missing project at once, rather than after the user approves."""
