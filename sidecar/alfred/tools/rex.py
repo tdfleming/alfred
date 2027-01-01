@@ -439,9 +439,11 @@ class RexToolProvider:
                             "description": "Split direction when split_block_id is provided.",
                         },
                         "command": {
-                            "type": "array",
+                            "type": ["array", "string"],
                             "items": {"type": "string"},
-                            "description": "Optional command and arguments (argv list) to run.",
+                            "description": (
+                                "Optional command to run, as a list of arguments or one line."
+                            ),
                         },
                         "focus_app": {
                             "type": "boolean",

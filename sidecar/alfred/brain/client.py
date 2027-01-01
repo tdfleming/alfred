@@ -23,6 +23,7 @@ class SplashStatus(BaseModel):
     model: str
     vision: bool = False
     reasoning_efforts: list[str] = Field(default_factory=list)
+    context_length: int | None = None
     error: str | None = None
 
 
@@ -74,6 +75,15 @@ def _extract_reasoning_delta(delta: Any) -> str:
     return ""
 
 
+def _context_length(model: dict[str, Any]) -> int | None:
+    """Read the context size from a model entry, whichever common name the server uses."""
+    for key in ("context_length", "max_model_len", "max_context_length"):
+        value = model.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return None
+
+
 async def _close_stream(stream: Any) -> None:
     """Best-effort close of an async OpenAI stream."""
     close_fn = getattr(stream, "close", None)
@@ -98,6 +108,8 @@ class SplashClient:
         self.timeout_seconds = settings.splash.timeout_seconds
         self._client = self._build_client()
         self._pending_endpoint: tuple[str, str] | None = None
+        self._context_length: int | None = None
+        self._context_length_known = False
 
     def _build_client(self) -> AsyncOpenAI:
         return AsyncOpenAI(
@@ -117,12 +129,21 @@ class SplashClient:
             return
         self.base_url, self.model = self._pending_endpoint
         self._pending_endpoint = None
+        self._context_length_known = False
         previous, self._client = self._client, self._build_client()
         await previous.close()
 
     async def aclose(self) -> None:
         """Close underlying HTTP connections."""
         await self._client.close()
+
+    async def get_context_length(self) -> int | None:
+        """Return the model's context size in tokens, or None if the server doesn't say."""
+        if not self._context_length_known:
+            status = await self.check_health()
+            self._context_length = status.context_length
+            self._context_length_known = status.online
+        return self._context_length
 
     async def check_health(self) -> SplashStatus:
         """Query Splash /v1/models and return status without raising on failure."""
@@ -169,6 +190,7 @@ class SplashClient:
             model=str(selected.get("id") or self.model),
             vision=vision,
             reasoning_efforts=efforts,
+            context_length=_context_length(selected),
             error=None,
         )
 

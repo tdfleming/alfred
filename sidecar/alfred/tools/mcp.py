@@ -757,6 +757,7 @@ class MCPManager:
                         parameters=parameters,
                         safety_tier=tier,
                         destructive=destructive,
+                        allow_unknown_args=True,
                         handler=_make_handler(client, raw_tool_name),
                         summary_builder=_make_summary(server_name, raw_tool_name),
                         approval_scope=lambda _args, scope=scope: scope,

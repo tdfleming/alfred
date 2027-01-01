@@ -15,6 +15,7 @@ import httpx
 from openai import OpenAIError
 
 from alfred.brain.client import SplashClient, ToolCallRequest
+from alfred.brain.history import OMITTED_NOTE, history_budget, select_history
 from alfred.brain.memory import MemoryStore
 from alfred.config import Settings
 
@@ -318,7 +319,13 @@ class Agent:
                 self.session_id = sid
                 turn.session_id = sid
 
-                history = self.memory.get_messages(sid, limit=30, include_tool_records=True)
+                context_length = None
+                if isinstance(self.client, SplashClient):
+                    context_length = await self.client.get_context_length()
+                history, omitted = select_history(
+                    self.memory.get_messages(sid, include_tool_records=True),
+                    history_budget(context_length),
+                )
                 self.memory.append_message(sid, "user", user_text)
 
                 direct_mode = match_direct_window_mode(user_text)
@@ -357,8 +364,11 @@ class Agent:
                     )
                     return reply
 
+                system_prompt = self.build_system_prompt()
+                if omitted:
+                    system_prompt += f"\n\n{OMITTED_NOTE}"
                 messages: list[dict[str, Any]] = [
-                    {"role": "system", "content": self.build_system_prompt()},
+                    {"role": "system", "content": system_prompt},
                     *_replay_history(history),
                     {"role": "user", "content": user_text},
                 ]
@@ -567,10 +577,10 @@ class Agent:
             return json.dumps({"error": "No tool registry configured"})
         try:
             args = json.loads(tc.arguments_json) if tc.arguments_json else {}
-            if not isinstance(args, dict):
-                args = {}
         except json.JSONDecodeError as exc:
             return json.dumps({"error": f"Invalid tool arguments JSON: {exc}"})
+        if not isinstance(args, dict):
+            return json.dumps({"error": "Tool arguments must be a JSON object."})
 
         result = self.registry.execute(
             tc.name, args, session_id=turn.session_id, user_text=turn.user_text
