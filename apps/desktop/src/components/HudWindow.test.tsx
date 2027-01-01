@@ -295,6 +295,23 @@ describe("HudWindow", () => {
     expect(screen.queryByText(/Vision ✓/)).not.toBeInTheDocument();
   });
 
+  it.each([
+    [{ online: true, problem: "model_not_found" as const }, "Model not found"],
+    [{ online: false, problem: "key_rejected" as const }, "API key rejected"],
+    [{ online: true }, "[Vision ?]"],
+  ])("shows what is known about the model server: %o", async (status, label) => {
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({
+        splash: { model: "m", vision: null, reasoning_efforts: [], error: null, ...status },
+      }),
+    );
+    render(<HudWindow />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText(label)).toBeInTheDocument();
+  });
+
   it("polls get_system_telemetry every 2s, shows TCC pills with System Settings guidance on missing permissions, and wires Voice/Stop", async () => {
     const toggleVoice = vi.fn().mockResolvedValue(undefined);
     const emergencyStop = vi.fn().mockResolvedValue(undefined);

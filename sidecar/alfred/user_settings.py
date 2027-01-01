@@ -26,6 +26,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Stands in for a saved secret. Not ASCII, so it can never be saved as one.
+SECRET_MASK = "•" * 8
+
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -60,6 +63,13 @@ def _loopback_url(value: str) -> str:
     return cleaned
 
 
+def _api_key(value: str) -> str:
+    cleaned = value.strip()
+    if not all("!" <= ch <= "~" for ch in cleaned):
+        raise ValueError("must contain only letters, numbers and symbols, without spaces")
+    return cleaned
+
+
 def _regex(value: str) -> str:
     if not value.strip():
         raise ValueError("must not be blank")
@@ -89,6 +99,8 @@ class SettingSpec:
     applies: Literal["now", "next_use", "next_turn", "restart"]
     # Users can add to the default list but not remove from it.
     additive: bool = False
+    # Never returned to callers; describe() shows a mask instead.
+    secret: bool = False
 
     def validate(self, value: Any) -> Any:
         """Return the cleaned value or raise ValueError with a readable message."""
@@ -114,6 +126,14 @@ SETTING_SPECS: dict[str, SettingSpec] = {
             "next_turn",
         ),
         SettingSpec("splash.model", _Text, "next_turn"),
+        SettingSpec(
+            "splash.api_key",
+            Annotated[str, Field(max_length=500), AfterValidator(_api_key)],
+            "next_turn",
+            secret=True,
+        ),
+        SettingSpec("splash.vision", Literal["auto", "supported", "unsupported"], "next_turn"),
+        SettingSpec("splash.context_length", Annotated[int, Field(ge=0, le=100_000_000)], "next_turn"),
         SettingSpec("voice.tts_voice", _Text, "now"),
         SettingSpec("voice.tts_speed", _number(0.75, 1.4), "now"),
         SettingSpec("voice.wake_word", _Spoken, "now"),
@@ -377,11 +397,15 @@ class SettingsStore:
 
     def describe(self) -> dict[str, Any]:
         """Return every setting with its value, default, source, and when changes apply."""
+
+        def shown(key: str, value: Any) -> Any:
+            return SECRET_MASK if SETTING_SPECS[key].secret and value else copy.deepcopy(value)
+
         with self._lock:
             entries = {
                 key: {
-                    "value": copy.deepcopy(get_value(self.settings, key)),
-                    "default": self._default(key),
+                    "value": shown(key, get_value(self.settings, key)),
+                    "default": shown(key, self._default(key)),
                     "source": (
                         "environment"
                         if key in self._env_keys

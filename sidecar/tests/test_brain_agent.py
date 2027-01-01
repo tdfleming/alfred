@@ -146,7 +146,7 @@ async def test_splash_unreachable_returns_graceful_status_and_reply(tmp_path: Pa
     status = await client.check_health()
     assert isinstance(status, SplashStatus)
     assert status.online is False
-    assert status.vision is False
+    assert status.vision is None
     assert status.error
 
     deltas: list[str] = []

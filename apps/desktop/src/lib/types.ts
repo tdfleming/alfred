@@ -27,8 +27,10 @@ export interface TelemetrySnapshot {
 export interface SplashStatus {
   online: boolean;
   model: string;
-  vision: boolean;
+  /** Null when the server doesn't say. */
+  vision: boolean | null;
   reasoning_efforts: string[];
+  problem?: "unreachable" | "key_rejected" | "bad_response" | "model_not_found" | null;
   error: string | null;
 }
 

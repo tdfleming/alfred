@@ -11,6 +11,7 @@ from pathlib import Path
 
 from alfred.brain.client import SplashClient
 from alfred.config import load_settings
+from alfred.user_settings import SETTING_SPECS
 from evals.cases import all_cases
 from evals.runner import CONFIG, Outcome, judge, run_case
 
@@ -19,12 +20,17 @@ BASELINE = Path(__file__).with_name("baseline.json")
 
 async def _run(args: argparse.Namespace) -> int:
     settings = load_settings(CONFIG)
-    settings.splash.base_url = args.base_url or settings.splash.base_url
+    if args.base_url:
+        try:
+            settings.splash.base_url = SETTING_SPECS["splash.base_url"].validate(args.base_url)
+        except ValueError as exc:
+            print(f"--base-url {exc}", file=sys.stderr)
+            return 2
     settings.splash.model = args.model or settings.splash.model
     client = SplashClient(settings)
     status = await client.check_health()
-    if not status.online:
-        print(f"The model server is not available: {status.error}", file=sys.stderr)
+    if status.error:
+        print(f"The model server is not ready: {status.error}", file=sys.stderr)
         return 2
 
     passes: dict[str, int] = {}

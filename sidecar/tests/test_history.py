@@ -73,7 +73,7 @@ async def test_context_length_is_asked_once_per_server(monkeypatch: pytest.Monke
         {"data": [{"id": "n"}]},
     ]
 
-    async def _get(_self: Any, url: str) -> httpx.Response:
+    async def _get(_self: Any, url: str, **_kwargs: Any) -> httpx.Response:
         reply = replies.pop(0)
         if isinstance(reply, Exception):
             raise reply

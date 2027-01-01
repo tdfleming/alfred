@@ -37,7 +37,8 @@ export function useSettingsActions(
     [requireClient],
   );
   const testModel = useCallback(
-    async (baseUrl: string, model: string) => requireClient().testModel(baseUrl, model),
+    async (baseUrl: string, model: string, apiKey: string) =>
+      requireClient().testModel(baseUrl, model, apiKey),
     [requireClient],
   );
 

@@ -23,7 +23,7 @@ export interface SettingsModalProps {
   covered: boolean;
   onLoad: () => Promise<SettingsSnapshot>;
   onSave: (changes: Record<string, unknown>) => Promise<SettingsSnapshot>;
-  onTestModel: (baseUrl: string, model: string) => Promise<ModelTestResult>;
+  onTestModel: (baseUrl: string, model: string, apiKey: string) => Promise<ModelTestResult>;
   onPreviewVoice: (sample: { voice?: string; speed?: number }) => Promise<void>;
   onOpenMcp: () => void;
   onOpenUpdates: () => void;
@@ -34,7 +34,7 @@ interface Field {
   key: string;
   label: string;
   help?: string;
-  kind: "text" | "long_text" | "number" | "choice" | "lines" | "added_lines";
+  kind: "text" | "secret" | "long_text" | "number" | "choice" | "lines" | "added_lines";
   step?: number;
   options?: { value: string; label: string }[];
 }
@@ -50,6 +50,12 @@ const EFFORT_CHOICES = [
   { value: "low", label: "Low (fastest)" },
   { value: "high", label: "High" },
   { value: "xhigh", label: "Extra high (slowest)" },
+];
+
+const VISION_CHOICES = [
+  { value: "auto", label: "Auto" },
+  { value: "supported", label: "Can read images" },
+  { value: "unsupported", label: "Text only" },
 ];
 
 const SECTIONS: Section[] = [
@@ -84,11 +90,31 @@ const SECTIONS: Section[] = [
       },
       { key: "splash.model", label: "Model name", kind: "text" },
       {
+        key: "splash.api_key",
+        label: "API key",
+        help: "Only if the server requires one.",
+        kind: "secret",
+      },
+      {
         key: "effort_mode",
         label: "Reasoning effort",
         help: "Auto uses more effort for longer or harder requests.",
         kind: "choice",
         options: EFFORT_CHOICES,
+      },
+      {
+        key: "splash.vision",
+        label: "Image support",
+        help: "Auto uses what the server reports. Change it if that is wrong or missing.",
+        kind: "choice",
+        options: VISION_CHOICES,
+      },
+      {
+        key: "splash.context_length",
+        label: "Context size (tokens)",
+        help: "How much the model can read at once. 0 uses what the server reports.",
+        kind: "number",
+        step: 1024,
       },
     ],
   },
@@ -434,13 +460,19 @@ export function SettingsModal({
   const testModel = async () => {
     const url = draftFor("splash.base_url");
     const model = draftFor("splash.model");
+    const apiKey = draftFor("splash.api_key");
     setModelTest("running");
     try {
-      setModelTest(await onTestModel(url, model));
+      setModelTest(await onTestModel(url, model, apiKey));
     } catch (err) {
       const reason =
         err instanceof SidecarRequestError && err.fieldErrors
-          ? `Server address ${Object.values(err.fieldErrors)[0]}.`
+          ? Object.entries(err.fieldErrors)
+              .map(([key, message]) => {
+                const field = ALL_FIELDS.find((item) => item.key === key);
+                return `${field?.label ?? key} ${message}.`;
+              })
+              .join(" ")
           : errorMessage(err);
       setModelTest({ ok: false, message: reason });
     }
@@ -485,7 +517,9 @@ export function SettingsModal({
     return (
       <input
         {...shared}
-        type={field.kind === "number" ? "number" : "text"}
+        type={{ number: "number", secret: "password" }[field.kind as string] ?? "text"}
+        // A saved secret is shown masked, so typing should replace it rather than add to it.
+        onFocus={field.kind === "secret" ? (event) => event.target.select() : undefined}
         step={field.step}
         spellCheck={false}
         autoComplete="off"

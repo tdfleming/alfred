@@ -757,11 +757,14 @@ async def _run_cli(args: argparse.Namespace) -> int:
         hotkey_active = hotkey.start()
         status = await client.check_health()
         if status.online:
-            vision_badge = "vision=yes" if status.vision else "vision=no"
+            vision = {True: "yes", False: "no", None: "unknown"}[status.vision]
+            vision_badge = f"vision={vision}"
             print(
                 f"Alfred CLI ready | Splash: online ({status.model}, {vision_badge}) "
                 f"| effort={agent.effort_mode} | tools={len(registry.tools)}"
             )
+            if status.error:
+                print(f"Warning: {status.error}")
         else:
             print(
                 f"Alfred CLI ready | Splash: offline ({status.error or 'unreachable'}) "
