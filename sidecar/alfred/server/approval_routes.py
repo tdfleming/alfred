@@ -28,7 +28,7 @@ def register_approval_routes(
 
     @app.get("/api/approvals", dependencies=[Depends(require_auth)])
     async def get_approvals() -> dict[str, Any]:
-        return {"rules": store.list_rules()}
+        return {"rules": store.list_rules(), "tools": sorted(registry.tools)}
 
     @app.post("/api/approvals", dependencies=[Depends(require_auth)])
     async def post_approval(body: ToolRuleBody) -> dict[str, Any]:

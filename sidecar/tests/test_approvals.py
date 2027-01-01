@@ -412,7 +412,9 @@ def test_approval_routes(settings: Settings) -> None:
         rule_id = add("run_shell", "deny").json()["id"]
         assert add("run_shell", "deny").json()["id"] == rule_id
 
-        rules = client.get("/api/approvals", headers=headers).json()["rules"]
+        listing = client.get("/api/approvals", headers=headers).json()
+        assert "run_shell" in listing["tools"]
+        rules = listing["rules"]
         assert [(r["tool_name"], r["effect"]) for r in rules] == [("run_shell", "deny")]
         url = f"/api/approvals/{rule_id}"
         assert client.delete(url, headers=headers).status_code == 200

@@ -20,7 +20,15 @@ export function ConfirmWindow() {
 
   return (
     <div className="h-screen w-screen bg-transparent p-1">
-      <OrbConfirmPopover request={pendingConfirm} onResolve={resolveConfirm} />
+      <OrbConfirmPopover
+        request={pendingConfirm}
+        onResolve={resolveConfirm}
+        onMore={() => {
+          if (isTauriRuntime()) {
+            void invoke("set_window_mode", { mode: "hud" });
+          }
+        }}
+      />
     </div>
   );
 }

@@ -1,5 +1,12 @@
 /** Shared helpers for confirmation countdowns and redacted argument previews. */
 
+/** Answers a request. Without an option, approval covers only this one action. */
+export type ResolveConfirm = (
+  requestId: string,
+  approved: boolean,
+  optionId?: string,
+) => void | Promise<void>;
+
 export function computeRemainingSeconds(expiresAt: number): number {
   return Math.max(0, Math.ceil(expiresAt - Date.now() / 1000));
 }

@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ApprovalActions } from "../components/ApprovalsSection";
 import { AlfredClient, isTauriRuntime } from "../lib/client";
+import type { ResolveConfirm } from "../lib/confirm";
 import type {
   ActionLogEntry,
   AlfredState,
@@ -97,7 +99,8 @@ export interface UseAlfredResult {
   refreshCodingJobs: (limit?: number) => Promise<void>;
   cancelCodingJob: (jobId: string) => Promise<void>;
   openCodingJobInRex: (jobId: string) => Promise<void>;
-  resolveConfirm: (requestId: string, approved: boolean) => Promise<void>;
+  resolveConfirm: ResolveConfirm;
+  approvals: ApprovalActions;
   toggleVoice: (enabled?: boolean) => Promise<void>;
   triggerListen: () => Promise<void>;
   /** Speak a sample, optionally with a voice and speed that are not saved yet. */
@@ -711,13 +714,13 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     [setActiveSession],
   );
 
-  const resolveConfirm = useCallback(async (requestId: string, approved: boolean) => {
+  const resolveConfirm = useCallback<ResolveConfirm>(async (requestId, approved, optionId) => {
     const client = clientRef.current;
     if (!client || !client.hasValidToken) {
       return;
     }
     try {
-      await client.resolveConfirm(requestId, approved);
+      await client.resolveConfirm(requestId, approved, optionId);
       setPendingConfirm((prev) => (prev && prev.request_id === requestId ? null : prev));
     } catch (err) {
       setLastError(err instanceof Error ? err.message : String(err));
@@ -939,6 +942,18 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     }
     return client;
   }, []);
+  const approvals = useMemo<ApprovalActions>(
+    () => ({
+      load: async () => requireClient().getApprovals(),
+      add: async (toolName, effect) => {
+        await requireClient().addApprovalRule(toolName, effect);
+      },
+      remove: async (ruleId) => {
+        await requireClient().deleteApprovalRule(ruleId);
+      },
+    }),
+    [requireClient],
+  );
   const loadSettings = useCallback(async () => requireClient().getSettings(), [requireClient]);
   const saveSettings = useCallback(
     async (changes: Record<string, unknown>) => requireClient().updateSettings(changes),
@@ -996,6 +1011,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     cancelCodingJob,
     openCodingJobInRex,
     resolveConfirm,
+    approvals,
     toggleVoice,
     triggerListen,
     previewVoice,

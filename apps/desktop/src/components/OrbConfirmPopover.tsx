@@ -1,14 +1,16 @@
 import { useEffect, useState } from "react";
-import { computeRemainingSeconds, formatArgsPreview } from "../lib/confirm";
+import { computeRemainingSeconds, formatArgsPreview, type ResolveConfirm } from "../lib/confirm";
 import type { ConfirmRequest } from "../lib/types";
 
 export interface OrbConfirmPopoverProps {
   request: ConfirmRequest | null;
-  onResolve: (requestId: string, approved: boolean) => void | Promise<void>;
+  onResolve: ResolveConfirm;
+  /** Opens the HUD, whose larger card has room for longer-lasting choices. */
+  onMore: () => void;
 }
 
 /** Compact floating Allow/Deny popover displayed beside the Orb for CONFIRM-tier tools. */
-export function OrbConfirmPopover({ request, onResolve }: OrbConfirmPopoverProps) {
+export function OrbConfirmPopover({ request, onResolve, onMore }: OrbConfirmPopoverProps) {
   const [remainingSeconds, setRemainingSeconds] = useState<number>(() =>
     request ? computeRemainingSeconds(request.expires_at) : 0,
   );
@@ -81,6 +83,15 @@ export function OrbConfirmPopover({ request, onResolve }: OrbConfirmPopoverProps
         >
           Deny
         </button>
+        {(request.options?.length ?? 0) > 0 && (
+          <button
+            type="button"
+            onClick={onMore}
+            className="rounded-lg border border-slate-700 bg-slate-800/90 px-3 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
+          >
+            More…
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void onResolve(request.request_id, true)}
@@ -90,7 +101,7 @@ export function OrbConfirmPopover({ request, onResolve }: OrbConfirmPopoverProps
               : "bg-emerald-600 hover:bg-emerald-500"
           }`}
         >
-          Allow
+          Allow once
         </button>
       </div>
     </div>

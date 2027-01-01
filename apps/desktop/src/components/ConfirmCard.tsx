@@ -1,17 +1,27 @@
 import { useEffect, useState } from "react";
-import { computeRemainingSeconds, formatArgsPreview } from "../lib/confirm";
-import type { ConfirmRequest } from "../lib/types";
+import { computeRemainingSeconds, formatArgsPreview, type ResolveConfirm } from "../lib/confirm";
+import type { ConfirmOption, ConfirmRequest } from "../lib/types";
 
 export interface ConfirmCardProps {
   request: ConfirmRequest;
-  onResolve: (requestId: string, approved: boolean) => void | Promise<void>;
+  onResolve: ResolveConfirm;
 }
+
+const SECONDARY_BUTTON_CLASS =
+  "rounded-lg border border-slate-700 bg-slate-800/90 px-3 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-700";
+
+/** Short button text by option ID; the full label is shown before it is confirmed. */
+const OPTION_BUTTONS: Record<string, string> = {
+  chat: "Allow for this chat…",
+  always: "Always allow…",
+};
 
 /** Inline confirmation card displayed inside the HUD chat panel for CONFIRM-tier tools. */
 export function ConfirmCard({ request, onResolve }: ConfirmCardProps) {
   const [remainingSeconds, setRemainingSeconds] = useState<number>(() =>
     computeRemainingSeconds(request.expires_at),
   );
+  const [chosen, setChosen] = useState<ConfirmOption | null>(null);
 
   useEffect(() => {
     setRemainingSeconds(computeRemainingSeconds(request.expires_at));
@@ -66,24 +76,53 @@ export function ConfirmCard({ request, onResolve }: ConfirmCardProps) {
         </span>
       </div>
 
-      <div className="mt-2.5 flex items-center justify-end gap-2">
+      {chosen && <p className="mt-2.5 break-words text-xs text-slate-100">{chosen.label}?</p>}
+      <div className="mt-2.5 flex flex-wrap items-center justify-end gap-2">
+        {chosen ? (
+          <button
+            type="button"
+            onClick={() => setChosen(null)}
+            className={SECONDARY_BUTTON_CLASS}
+          >
+            Back
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => void onResolve(request.request_id, false)}
+              className={SECONDARY_BUTTON_CLASS}
+            >
+              Deny
+            </button>
+            {request.options?.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => setChosen(option)}
+                className={SECONDARY_BUTTON_CLASS}
+              >
+                {OPTION_BUTTONS[option.id] ?? option.label}
+              </button>
+            ))}
+          </>
+        )}
         <button
+          // A new element, so a double-click on one choice can't also confirm the next.
+          key={chosen?.id ?? "once"}
           type="button"
-          onClick={() => void onResolve(request.request_id, false)}
-          className="rounded-lg border border-slate-700 bg-slate-800/90 px-3 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
-        >
-          Deny
-        </button>
-        <button
-          type="button"
-          onClick={() => void onResolve(request.request_id, true)}
+          onClick={() =>
+            void (chosen
+              ? onResolve(request.request_id, true, chosen.id)
+              : onResolve(request.request_id, true))
+          }
           className={`rounded-lg px-3 py-1 text-xs font-semibold text-white transition ${
             request.destructive
               ? "bg-rose-600 hover:bg-rose-500"
               : "bg-emerald-600 hover:bg-emerald-500"
           }`}
         >
-          Allow
+          {chosen ? "Yes, allow" : "Allow once"}
         </button>
       </div>
     </div>

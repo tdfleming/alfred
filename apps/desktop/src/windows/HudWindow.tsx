@@ -65,6 +65,7 @@ export function HudWindow() {
     cancelCodingJob,
     openCodingJobInRex,
     resolveConfirm,
+    approvals,
     toggleVoice,
     triggerListen,
     previewVoice,
@@ -327,6 +328,7 @@ export function HudWindow() {
           ttsEngine={ttsEngine}
           mcpServers={mcpServers}
           updateStatus={updater.status}
+          approvals={approvals}
           covered={mcpOpen || updatesOpen}
           onLoad={loadSettings}
           onSave={saveSettings}

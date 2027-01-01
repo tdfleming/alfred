@@ -175,6 +175,7 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     deleteMemory: vi.fn().mockResolvedValue(undefined),
     refreshLogs: vi.fn().mockResolvedValue(undefined),
     clearError: vi.fn(),
+    approvals: { load: vi.fn(), add: vi.fn(), remove: vi.fn() },
     settingsRevision: 0,
     loadSettings: vi.fn().mockResolvedValue({ settings: {}, restart_required: [], problems: {} }),
     saveSettings: vi.fn(),
