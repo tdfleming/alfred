@@ -104,7 +104,7 @@ Results need a search service. These facts were read on the services' own pages 
 
 **4. Better memory.** [Designed separately](2026-12-31-better-memory-design.md). Every saved memory is in every prompt today. Instead, keep a short profile that is always loaded and search the rest. Each memory records when and from which chat it came, and can be edited. Alfred asks before saving something that came from outside content, because a false memory would affect every later chat.
 
-**5. Skills.** Folders with a [`SKILL.md`](https://agentskills.io/specification) file. Only names and descriptions are in the prompt until a skill is used. Skills **never grant permission:** the format's `allowed-tools` field is ignored. Installed from a local folder or a fixed Git commit after showing the contents, with no marketplace.
+**5. Skills.** [Designed separately](2027-01-01-skills-design.md). Folders with a [`SKILL.md`](https://agentskills.io/specification) file. Only names and descriptions are in the prompt until a skill is used. Skills **never grant permission:** the format's `allowed-tools` field is ignored. Installed from a local folder or a fixed Git commit after showing the contents, with no marketplace.
 
 **6. Folder search.** Only folders the user picks. Full-text search first, with citations to the file and page. Protected files are never indexed.
 
