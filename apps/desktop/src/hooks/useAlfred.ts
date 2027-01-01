@@ -140,6 +140,7 @@ function toChatMessages(stored: StoredMessage[]): ChatMessage[] {
     role: msg.role,
     content: msg.content,
     streaming: false,
+    sources: msg.sources,
     createdAt: msg.created_at,
   }));
 }
@@ -370,6 +371,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
                 content: event.payload.reply || updated[idx].content,
                 streaming: false,
                 cancelled: event.payload.cancelled,
+                sources: event.payload.sources,
               };
               return updated;
             }
@@ -385,6 +387,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
               content: event.payload.reply,
               streaming: false,
               cancelled: event.payload.cancelled,
+              sources: event.payload.sources,
               createdAt: new Date().toISOString(),
             },
           ];

@@ -396,6 +396,9 @@ class ServerRuntime:
                     "reply": reply,
                     "session_id": self.agent.session_id or session_id,
                     "cancelled": interrupted,
+                    "sources": self.agent.memory.get_last_sources(
+                        self.agent.session_id or session_id
+                    ),
                 },
             )
 

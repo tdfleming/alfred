@@ -370,12 +370,18 @@ describe("useAlfred session management", () => {
     await emit({ type: "token_delta", payload: { delta: "It failed.", session_id: "s1" } });
     await emit({
       type: "turn_complete",
-      payload: { reply: "It failed.", session_id: "s1", cancelled: false },
+      payload: {
+        reply: "It failed.",
+        session_id: "s1",
+        cancelled: false,
+        sources: [{ title: "Bridge opens", url: "https://example.com/a" }],
+      },
     });
 
     expect(result.current.messages).toHaveLength(1);
     expect(result.current.messages[0].content).toBe("It failed.");
     expect(result.current.messages[0].toolCalls).toHaveLength(1);
+    expect(result.current.messages[0].sources?.[0].title).toBe("Bridge opens");
   });
 
   it("explains a lost reply and stays on the same chat when the backend restarts", async () => {

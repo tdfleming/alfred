@@ -308,7 +308,10 @@ class MemoryStore:
     def get_messages(
         self, session_id: str, limit: int | None = None, *, include_tool_records: bool = False
     ) -> list[dict[str, Any]]:
-        """Return messages for a session in chronological order."""
+        """Return messages for a session in chronological order.
+
+        A reply that used web pages has `sources`, the pages that were really opened for it.
+        """
         with self._lock, closing(self._connect()) as conn:
             if limit is not None:
                 rows = conn.execute(
@@ -335,20 +338,22 @@ class MemoryStore:
                     """,
                     (session_id,),
                 ).fetchall()
-        return [
-            {
-                "id": str(row["id"]),
-                "role": row["role"],
-                "content": row["content"],
-                "created_at": row["created_at"],
-                **(
-                    {"tool_records": json.loads(row["tool_records"] or "[]")}
-                    if include_tool_records
-                    else {}
-                ),
-            }
-            for row in rows
-        ]
+        messages: list[dict[str, Any]] = []
+        for row in rows:
+            message = {key: row[key] for key in ("role", "content", "created_at")}
+            message["id"] = str(row["id"])
+            records = json.loads(row["tool_records"] or "[]")
+            if include_tool_records:
+                message["tool_records"] = records
+            if sources := {r["source"]["url"]: r["source"] for r in records if "source" in r}:
+                message["sources"] = list(sources.values())
+            messages.append(message)
+        return messages
+
+    def get_last_sources(self, session_id: str | None) -> list[dict[str, str]]:
+        """Return the sources of a session's latest message, if it is a reply that has any."""
+        latest = self.get_messages(session_id, limit=1) if session_id else []
+        return latest[0].get("sources", []) if latest else []
 
     @staticmethod
     def _row_to_session_summary(row: sqlite3.Row) -> SessionSummary:

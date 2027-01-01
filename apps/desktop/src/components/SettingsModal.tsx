@@ -304,6 +304,10 @@ function PrivacySection({
             </li>
           )}
           <li>
+            <strong>Web pages</strong> Alfred reads are fetched straight from their sites, without
+            cookies or signing in. Each site sees your internet address and the page requested.
+          </li>
+          <li>
             <strong>Web searches and links</strong> open in your browser. Searches go to
             DuckDuckGo.
           </li>
