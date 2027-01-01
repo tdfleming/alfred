@@ -5,12 +5,14 @@ import type {
   ModelTestResult,
   SettingEntry,
   SettingsSnapshot,
+  FolderActions,
   SkillActions,
   SkillInfo,
   UpdateStatus,
   VoiceOption,
 } from "../lib/types";
 import { ApprovalsSection, type ApprovalActions } from "./ApprovalsSection";
+import { FoldersSection } from "./FoldersSection";
 import { SkillsSection } from "./SkillsSection";
 import { BUTTON_CLASS, INPUT_CLASS } from "./settingsStyles";
 
@@ -24,6 +26,7 @@ export interface SettingsModalProps {
   approvals: ApprovalActions;
   skills: SkillInfo[];
   skillActions: SkillActions;
+  folderActions: FolderActions;
   /** True while another dialog is open on top, which then owns the Escape key. */
   covered: boolean;
   onLoad: () => Promise<SettingsSnapshot>;
@@ -239,6 +242,7 @@ const SECTIONS: Section[] = [
     ],
   },
   { id: "skills", label: "Skills", fields: [] },
+  { id: "folders", label: "Folders", fields: [] },
   { id: "approvals", label: "Approvals", fields: [] },
   { id: "privacy", label: "Privacy", fields: [] },
   { id: "about", label: "About", fields: [] },
@@ -330,7 +334,7 @@ function PrivacySection({
             <li>
               <strong>The model server</strong> at <code className="text-sky-300">{modelHost}</code>{" "}
               receives your messages and everything Alfred gives the model to work with, including
-              memories, screenshots, and the contents of files and emails it reads.
+              memories, screenshots, and the contents of files and emails it reads or searches.
             </li>
           )}
           <li>
@@ -381,6 +385,7 @@ export function SettingsModal({
   approvals,
   skills,
   skillActions,
+  folderActions,
   covered,
   onLoad,
   onSave,
@@ -781,6 +786,12 @@ export function SettingsModal({
               </div>
             )}
             {section.id === "skills" && <SkillsSection skills={skills} actions={skillActions} />}
+            {section.id === "folders" && (
+              <FoldersSection
+                actions={folderActions}
+                modelHost={remoteHost(String(snapshot?.settings["llm.base_url"]?.value ?? ""))}
+              />
+            )}
             {section.id === "approvals" && <ApprovalsSection actions={approvals} />}
             {section.id === "privacy" && (
               <PrivacySection

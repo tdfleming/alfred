@@ -20,8 +20,16 @@ from alfred.tools.approvals import (
     folder_scope,
 )
 from alfred.tools.deletes import deletes_files
+from alfred.tools.documents import (
+    DOCUMENT_TYPES,
+    MAX_DOCUMENT_BYTES,
+    extract_documents,
+    is_searchable,
+    redact_document,
+)
 from alfred.tools.registry import Tool
 from alfred.tools.safety import SafetyGuard, SafetyTier
+from alfred.tools.web import MAX_TEXT_CHARS, select_text
 
 DEFAULT_SHELL_TIMEOUT_SECONDS = 30.0
 MAX_READ_BYTES = 200_000
@@ -145,14 +153,22 @@ class FilesToolProvider:
             Tool(
                 name="read_file",
                 description=(
-                    "Read a UTF-8 text file subject to the SafetyGuard path denylist. Detected "
+                    "Read a text, PDF, Word, RTF or OpenDocument file. Protected files are refused. "
+                    "Detected "
                     "secrets are replaced with [REDACTED]; if 'redacted' is true, do not write "
                     "the returned content back over the original file."
                 ),
                 parameters={
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "File path to read."}
+                        "path": {"type": "string", "description": "File path to read."},
+                        "find": {
+                            "type": "string",
+                            "description": (
+                                "Words to look for. In a long document, returns the parts about "
+                                "them instead of the beginning."
+                            ),
+                        },
                     },
                     "required": ["path"],
                 },
@@ -160,6 +176,7 @@ class FilesToolProvider:
                 handler=self._read_file,
                 data_labels=PRIVATE_AND_UNTRUSTED,
                 pre_check=self._pre_check_path,
+                sources=self._file_sources,
                 summary_builder=lambda args: f"Read file '{args.get('path', '')}'",
             ),
             Tool(
@@ -305,7 +322,35 @@ class FilesToolProvider:
             "appended": append,
         }
 
-    def _read_file(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _file_sources(self, result: dict[str, Any]) -> list[dict[str, str]]:
+        """List a file from the user's search folders. Others, such as code, are not sources."""
+        path = Path(result["path"])
+        if not is_searchable(path, self.settings):
+            return []
+        return [{"title": path.name, "path": str(path)}]
+
+    async def _read_document(self, target: Path, find: str) -> dict[str, Any]:
+        if target.stat().st_size > MAX_DOCUMENT_BYTES:
+            return {"error": f"This is larger than {MAX_DOCUMENT_BYTES // 1_000_000} MB."}
+        (document,) = await extract_documents([target])
+        if document.problem:
+            return {"error": document.problem}
+        blocks = redact_document(document, self.safety_guard).blocks
+        text, searched = select_text(blocks, find)
+        total = sum(len(block) + 2 for block in blocks) - 2
+        result: dict[str, Any] = {
+            "path": str(target),
+            "truncated": total > len(text),
+            "redacted": blocks != document.blocks,
+        }
+        if total > MAX_TEXT_CHARS:
+            shown = f"The parts about '{find}' are" if searched else "Only the beginning is"
+            result["note"] = f"{shown} shown, of {total:,} characters. Use `find` for another part."
+            if find and not searched:
+                result["note"] = f"Nothing matched '{find}'. {result['note']}"
+        return {**result, "content": text}
+
+    async def _read_file(self, args: dict[str, Any]) -> dict[str, Any]:
         if reason := self._pre_check_path(args):
             return {"error": reason, "status": "blocked"}
         target = Path(str(args["path"])).expanduser().resolve(strict=False)
@@ -313,6 +358,9 @@ class FilesToolProvider:
             return {"error": f"File not found: {target}"}
         if not target.is_file():
             return {"error": f"Path is not a regular file: {target}"}
+        find = str(args.get("find") or "")
+        if target.suffix.lower() in DOCUMENT_TYPES or find:
+            return await self._read_document(target, find)
         with target.open("rb") as handle:
             data = handle.read(MAX_READ_BYTES + 1)
         truncated = len(data) > MAX_READ_BYTES

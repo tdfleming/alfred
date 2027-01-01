@@ -223,6 +223,29 @@ def _shorten(value: Any, limit: int) -> Any:
     return value
 
 
+def _choose_sources(records: list[dict[str, Any]], reply: str) -> None:
+    """Of the files a search returned, keep those the reply names, or else the best match.
+
+    A page number is added only if the reply gives it. Only things tools really returned can be
+    listed, whatever the reply says.
+    """
+    said = reply.casefold()
+    for record in records:
+        found = record.pop("sources", [])
+        if any("name" in item for item in found):
+            found = [item for item in found if item["name"].casefold() in said] or found[:1]
+        kept: dict[str, dict[str, str]] = {}
+        for item in found:
+            where = item.get("url") or item["path"]
+            source = {key: item[key] for key in ("title", "url", "path") if key in item}
+            page = item.get("page")
+            if page and re.search(rf"\bpage {page}\b", said):
+                kept[where] = {**source, "title": f"{item['title']}, page {page}"}
+            kept.setdefault(where, source)
+        if kept:
+            record["sources"] = list(kept.values())
+
+
 def _tool_status(output: str) -> str:
     """Classify a raw tool result as 'ok' or a failure status."""
     try:
@@ -475,6 +498,7 @@ class Agent:
                     reply = await self._run_rounds(messages, effort, tools, turn, io, records)
                 finally:
                     # Also on cancellation: tools that ran must be remembered.
+                    _choose_sources(records, reply)
                     if reply or records:
                         self.memory.append_message(
                             sid, "assistant", reply or STOPPED_NOTE, tool_records=records
@@ -683,10 +707,10 @@ class Agent:
         tool = getattr(self.registry, "tools", {}).get(tc.name)
         if record["status"] == "ok" and not getattr(tool, "keep_result", True):
             record["result"] = _NOT_KEPT
-        if record["status"] == "ok" and getattr(tool, "gives_source", False):
-            page = json.loads(output)
-            source = {"title": str(page["title"]), "url": str(page["url"])}
-            record["source"] = guard.redact_args(source) if guard is not None else source
+        find_sources = getattr(tool, "sources", None)
+        if record["status"] == "ok" and find_sources is not None:
+            sources = find_sources(json.loads(output))
+            record["sources"] = guard.redact_args(sources) if guard is not None else sources
         return record
 
     async def _execute_tool_call(self, tc: ToolCallRequest, turn: _TurnState) -> str:

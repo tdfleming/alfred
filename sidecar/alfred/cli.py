@@ -18,6 +18,7 @@ from alfred.brain.memory import MemoryStore
 from alfred.config import Settings, load_settings
 from alfred.tools.approvals import ApprovalStore
 from alfred.tools.coding import CodingJobManager, CodingToolProvider
+from alfred.tools.documents import DocumentToolProvider
 from alfred.tools.eyes import EyesToolProvider, WindowVisibilityHook
 from alfred.tools.files import FilesToolProvider
 from alfred.tools.history import HistoryToolProvider
@@ -77,6 +78,7 @@ def build_tool_registry(
     registry.register_provider(FilesToolProvider(settings, guard))
     registry.register_provider(WebToolProvider())
     registry.register_provider(SearchToolProvider(settings))
+    registry.register_provider(DocumentToolProvider(settings, guard))
     registry.register_provider(MemoryToolProvider(memory))
     registry.register_provider(HistoryToolProvider(settings, memory, guard))
     registry.register_provider(SkillToolProvider(SkillStore(settings, memory)))

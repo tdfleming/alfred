@@ -206,11 +206,25 @@ export interface HistoryActions {
   updateMemory: (factId: number, patch: MemoryPatch) => Promise<void>;
 }
 
-/** A web page Alfred really opened while working on a reply. */
-export interface PageSource {
-  title: string;
-  url: string;
+/** A folder Alfred may search. */
+export interface SearchFolder {
+  path: string;
+  /** Why it can't be searched, or "". */
+  problem: string;
 }
+
+export interface FolderActions {
+  list: () => Promise<SearchFolder[]>;
+  /** Opens the Mac's folder chooser. */
+  add: () => Promise<SearchFolder[]>;
+  remove: (path: string) => Promise<SearchFolder[]>;
+}
+
+/** A web page Alfred opened, or one of the user's files he read, for a reply. */
+export type PageSource = { title: string } & (
+  | { url: string; path?: undefined }
+  | { path: string; url?: undefined }
+);
 
 export interface StoredMessage {
   id: string;

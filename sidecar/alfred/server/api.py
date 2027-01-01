@@ -21,6 +21,7 @@ from alfred.cli import build_tool_registry
 from alfred.config import Settings
 from alfred.server.approval_routes import register_approval_routes
 from alfred.server.coding_routes import register_coding_routes
+from alfred.server.folder_routes import register_folder_routes
 from alfred.server.mcp_routes import register_mcp_routes
 from alfred.server.runtime import ServerRuntime, build_server_voice_pipeline
 from alfred.server.session_routes import register_session_routes
@@ -468,6 +469,7 @@ def create_app(
     register_settings_routes(app, settings_service, require_auth)
     register_approval_routes(app, registry, require_auth)
     register_skill_routes(app, SkillStore(settings, resolved_memory), require_auth)
+    register_folder_routes(app, settings_service, registry.safety_guard, require_auth)
     register_voice_routes(app, runtime, settings_service, resolved_memory, require_auth)
     register_session_routes(app, runtime, resolved_memory, registry.safety_guard, require_auth)
     register_mcp_routes(app, resolved_mcp, require_auth)

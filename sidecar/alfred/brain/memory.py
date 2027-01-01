@@ -442,7 +442,12 @@ class MemoryStore:
             records = json.loads(row["tool_records"] or "[]")
             if include_tool_records:
                 message["tool_records"] = records
-            if sources := {r["source"]["url"]: r["source"] for r in records if "source" in r}:
+            sources: dict[tuple[str | None, str | None], dict[str, str]] = {}
+            for record in records:
+                # Replies saved before 0.15.0 have one source for each record.
+                for item in [*record.get("sources", []), *filter(None, [record.get("source")])]:
+                    sources.setdefault((item.get("url"), item.get("path")), item)
+            if sources:
                 message["sources"] = list(sources.values())
             messages.append(message)
         return messages

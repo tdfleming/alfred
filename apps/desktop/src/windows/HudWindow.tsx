@@ -59,6 +59,8 @@ export function HudWindow() {
     history,
     skills,
     skillActions,
+    folderActions,
+    openFile,
     refreshMcpServers,
     addMcpServers,
     reloadMcpServer,
@@ -312,6 +314,7 @@ export function HudWindow() {
             lastError={lastError}
             skills={skills}
             onSendMessage={sendMessage}
+            onOpenFile={(path) => void openFile(path)}
             onResolveConfirm={resolveConfirm}
             onClearError={clearError}
           />
@@ -343,6 +346,7 @@ export function HudWindow() {
           approvals={approvals}
           skills={skills}
           skillActions={skillActions}
+          folderActions={folderActions}
           covered={mcpOpen || updatesOpen}
           onLoad={loadSettings}
           onSave={saveSettings}

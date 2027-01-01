@@ -4,19 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel
 
+from alfred.server.choose import choose_folder
 from alfred.tools.skills import SkillError, SkillStore
-
-# macOS's own folder chooser, which also lets Alfred read the folder the user picks.
-_CHOOSE_FOLDER = (
-    "tell current application to activate",
-    'POSIX path of (choose folder with prompt "Choose a skill folder, which contains SKILL.md")',
-)
 
 
 class SkillBody(BaseModel):
@@ -30,18 +24,6 @@ class SkillSwitchBody(SkillBody):
 
     on: bool
     digest: str = ""
-
-
-async def choose_folder() -> Path | None:
-    """Ask the user for a folder, returning None if they cancel."""
-    script = [part for line in _CHOOSE_FOLDER for part in ("-e", line)]
-    process = await asyncio.create_subprocess_exec(
-        "/usr/bin/osascript", *script,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-    )
-    output, _ = await process.communicate()
-    chosen = output.decode("utf-8", errors="replace").strip()
-    return Path(chosen) if process.returncode == 0 and chosen else None
 
 
 def register_skill_routes(
@@ -77,7 +59,7 @@ def register_skill_routes(
     @app.post("/api/skills/add", dependencies=[Depends(require_auth)])
     async def post_add() -> dict[str, Any]:
         """Let the user choose a folder on this Mac, and copy it in turned off."""
-        folder = await choose_folder()
+        folder = await choose_folder("Choose a skill folder, which contains SKILL.md")
         if folder is None:
             return {"added": None, **listing()}
         try:

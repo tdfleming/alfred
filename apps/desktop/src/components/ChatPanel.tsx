@@ -20,6 +20,7 @@ export interface ChatPanelProps {
   onRestartSidecar: () => void | Promise<void>;
   lastError: string | null;
   onSendMessage: (text: string) => void | Promise<void>;
+  onOpenFile: (path: string) => void;
   onResolveConfirm: ResolveConfirm;
   onClearError: () => void;
 }
@@ -46,26 +47,46 @@ function toolLabel({ name, arguments_json }: ToolCallEvent): string {
   return `⚙ ${name}`;
 }
 
-/** Pages Alfred opened for a reply. The list comes from his tools, never from the model's text. */
-function Sources({ pages }: { pages: PageSource[] }) {
+/** Pages and files Alfred used for a reply. The list comes from his tools, never from the model's text. */
+function Sources({
+  pages,
+  onOpenFile,
+}: {
+  pages: PageSource[];
+  onOpenFile: (path: string) => void;
+}) {
   return (
     <div className="mt-2 border-t border-slate-700/80 pt-1.5 text-[11px]">
       <h4 className="font-semibold text-slate-400">Sources</h4>
       <ul aria-label="Sources">
-        {pages.map(({ title, url }) => (
-          <li key={url} className="truncate">
-            <a
-              href={url}
-              title={url}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="text-sky-300 hover:underline"
-            >
-              {title}
-            </a>{" "}
-            {title !== url && <span className="text-slate-500">{new URL(url).hostname}</span>}
-          </li>
-        ))}
+        {pages.map(({ title, url, path }) =>
+          path !== undefined ? (
+            <li key={`${path} ${title}`} className="truncate">
+              <button
+                type="button"
+                title={path}
+                onClick={() => onOpenFile(path)}
+                className="text-sky-300 hover:underline"
+              >
+                {title}
+              </button>{" "}
+              <span className="text-slate-500">{path.split("/").at(-2)}</span>
+            </li>
+          ) : (
+            <li key={url} className="truncate">
+              <a
+                href={url}
+                title={url}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="text-sky-300 hover:underline"
+              >
+                {title}
+              </a>{" "}
+              {title !== url && <span className="text-slate-500">{new URL(url).hostname}</span>}
+            </li>
+          ),
+        )}
       </ul>
     </div>
   );
@@ -86,6 +107,7 @@ export function ChatPanel({
   onRestartSidecar,
   lastError,
   onSendMessage,
+  onOpenFile,
   onResolveConfirm,
   onClearError,
 }: ChatPanelProps) {
@@ -231,7 +253,9 @@ export function ChatPanel({
                   <p className="whitespace-pre-wrap break-words">{msg.content}</p>
                 )}
 
-                {msg.sources && msg.sources.length > 0 && <Sources pages={msg.sources} />}
+                {msg.sources && msg.sources.length > 0 && (
+                  <Sources pages={msg.sources} onOpenFile={onOpenFile} />
+                )}
               </div>
             </div>
           ))

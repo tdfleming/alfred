@@ -66,8 +66,10 @@ class Tool:
     approval_note: str = ""
     # Kinds of data this tool's results bring into the chat.
     data_labels: frozenset[str] = frozenset()
-    # Whether a successful result is a page to list as a source, by its `title` and `url`.
-    gives_source: bool = False
+    # Lists the pages or files behind a successful result: a `title` with a `url` or `path`.
+    # One with a `name` is listed only if the reply mentions it, or if it is the first. Its `page`
+    # is shown if the reply gives it.
+    sources: Callable[[dict[str, Any]], list[dict[str, str]]] | None = None
     # Whether the chat keeps a shortened copy of the result for later turns.
     keep_result: bool = True
     # Whether the model is told about this tool now. None means always.

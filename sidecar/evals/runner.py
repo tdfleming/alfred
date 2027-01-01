@@ -94,6 +94,8 @@ class Case:
     earlier: tuple[tuple[str, str], ...] = ()
     # Extra skills that are turned on, as SKILL.md text by name.
     skills: dict[str, str] = field(default_factory=dict)
+    # Whether the user has chosen a folder to search.
+    folders: bool = False
 
 
 def called(name: str, /, **patterns: str) -> Check:
@@ -202,6 +204,7 @@ def _replace_every_tool(registry: Any, results: dict[str, Any]) -> None:
                 # These look at real files and projects, which the stand-ins do not have.
                 pre_check=None,
                 approval_scope=None,
+                sources=None,
             )
         )
 
@@ -225,6 +228,7 @@ async def run_case(
     with tempfile.TemporaryDirectory(prefix="alfred-eval-") as folder:
         settings = (settings or load_settings(CONFIG)).model_copy(deep=True)
         settings.data_dir = folder
+        settings.files.search_folders = ["/Users/sam/Documents/Home"] if case.folders else []
         memory = MemoryStore(settings.db_path)
         for fact in case.memories:
             memory.add_memory(fact)
