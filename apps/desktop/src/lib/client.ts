@@ -139,10 +139,11 @@ export class AlfredClient {
     requestId: string,
     approved: boolean,
     optionId?: string,
+    edits?: Record<string, string>,
   ): Promise<{ request_id: string; approved: boolean; resolved: boolean }> {
     return this.request("/api/confirm", {
       method: "POST",
-      body: JSON.stringify({ request_id: requestId, approved, option_id: optionId }),
+      body: JSON.stringify({ request_id: requestId, approved, option_id: optionId, edits }),
     });
   }
 

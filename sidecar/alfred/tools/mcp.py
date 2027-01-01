@@ -17,6 +17,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from alfred.tools.approvals import PRIVATE_AND_UNTRUSTED, UNTRUSTED, ApprovalScope
+from alfred.tools.outgoing import sends_message
 from alfred.tools.registry import Tool, ToolRegistry
 from alfred.tools.safety import SafetyGuard, SafetyTier
 
@@ -859,6 +860,7 @@ class MCPManager:
                         data_labels=(
                             frozenset({UNTRUSTED}) if cfg.uses_public_web else PRIVATE_AND_UNTRUSTED
                         ),
+                        sends_message=sends_message(raw_tool_name),
                         sends_out=(
                             (lambda _args, _text: True) if cfg.uses_public_web else None
                         ),

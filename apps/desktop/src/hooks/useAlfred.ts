@@ -848,13 +848,13 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
   const { folderActions, openFile } = useFolders(clientRef, setLastError);
   const history = useHistoryActions(clientRef, refreshSessions, refreshMemory);
 
-  const resolveConfirm = useCallback<ResolveConfirm>(async (requestId, approved, optionId) => {
+  const resolveConfirm = useCallback<ResolveConfirm>(async (requestId, approved, optionId, edits) => {
     const client = clientRef.current;
     if (!client || !client.hasValidToken) {
       return;
     }
     try {
-      await client.resolveConfirm(requestId, approved, optionId);
+      await client.resolveConfirm(requestId, approved, optionId, edits);
       setPendingConfirm((prev) => (prev && prev.request_id === requestId ? null : prev));
     } catch (err) {
       setLastError(err instanceof Error ? err.message : String(err));

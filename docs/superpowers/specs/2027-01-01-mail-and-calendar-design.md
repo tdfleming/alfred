@@ -1,6 +1,6 @@
 # Phase C, steps 1 and 2: Mail and Calendar
 
-**Status:** proposed.
+**Status:** part 1 built in 0.18.0. Parts 2 and 3 are not started.
 
 ## Goal
 
@@ -35,7 +35,7 @@ For any tool that sends a message:
 - **To, Cc, Bcc, subject and the whole text,** laid out like an email, with attachments listed by name. Any other field is listed below, so nothing is hidden.
 - **Exactly what will be sent.** A detected secret is shown and marked with a warning.
 - **You can edit it** before choosing **Send**. Alfred is told what was really sent.
-- **New recipients stand out:** an address that was not in the email being answered is marked.
+- **New recipients stand out:** an address Alfred has not sent to before is marked. (This was to compare with the email being answered, but a hostile email could simply include the address.)
 - It waits 10 minutes, then closes without sending.
 
 If a tool sends a saved draft by its number, the card can't show the text. It says so, and asks you to check the draft first.

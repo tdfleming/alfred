@@ -208,9 +208,11 @@ async def test_mcp_manager_full_lifecycle_and_safety_gating(tmp_path: Path) -> N
     audit = AuditLogger(settings.actions_log_path, memory, guard)
 
     confirm_requests: list[tuple[str, bool]] = []
+    shown_in_full: dict[str, bool] = {}
 
     async def _auto_approve(req) -> None:
         confirm_requests.append((req.tool_name, req.destructive))
+        shown_in_full[req.tool_name] = req.message is not None
         confirm_mgr.resolve(req.request_id, True, "test")
 
     confirm_mgr = ConfirmationManager(timeout_seconds=5.0, on_request=_auto_approve)
@@ -260,6 +262,7 @@ async def test_mcp_manager_full_lifecycle_and_safety_gating(tmp_path: Path) -> N
     )
     assert res_send == "sent to alice@example.com"
     assert confirm_requests == [("mcp_hyperbox_send_email", False)]
+    assert shown_in_full == {"mcp_hyperbox_send_email": True}
 
     # Destructive tool marks destructive=True and formats isError.
     res_del = await registry.execute("mcp_hyperbox_delete_email", {"id": "42"})

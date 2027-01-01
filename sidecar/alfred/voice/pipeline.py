@@ -30,6 +30,7 @@ _PLAYBACK_POLL_SECONDS = 0.025
 _MAX_CONFIRM_REPROMPTS = 2
 _CONFIRM_REPROMPT_COOLDOWN_S = 2.5
 _CONFIRM_REPROMPT_TEXT = "Didn't catch that. Please say allow, deny, or click the button."
+_REVIEW_REPROMPT_TEXT = "I can't take a yes for this one by voice. Please check it on the screen, or say no."
 _DESTRUCTIVE_CONFIRM_REPROMPT_TEXT = (
     "Didn't catch that. Please say yes confirm, no cancel, or click the button."
 )
@@ -117,6 +118,7 @@ class VoicePipeline:
 
         self._confirm_request_id: str | None = None
         self._confirm_destructive = False
+        self._confirm_can_approve = True
         self._confirm_reprompt_count = 0
         self._last_confirm_reprompt_at = float("-inf")
 
@@ -392,14 +394,19 @@ class VoicePipeline:
         prompt: str,
         *,
         destructive: bool = False,
+        can_approve: bool = True,
     ) -> None:
-        """Speak a confirmation prompt (if TTS available) and await a strict voice decision."""
+        """Speak a confirmation prompt (if TTS available) and await a strict voice decision.
+
+        Without `can_approve`, voice can only refuse, because the details have to be read.
+        """
         with self._lock:
             if not self._enabled:
                 return
             self._loop = asyncio.get_running_loop()
             self._confirm_request_id = request_id
             self._confirm_destructive = bool(destructive)
+            self._confirm_can_approve = can_approve
             self._confirm_reprompt_count = 0
             self._last_confirm_reprompt_at = float("-inf")
             self._speak_generation += 1
@@ -825,7 +832,9 @@ class VoicePipeline:
                 {"text": text, "command_text": text, "source": "confirmation"},
             )
             decision = parse_voice_confirmation(text, destructive=confirm_destructive)
-            if decision is None:
+            with self._lock:
+                can_approve = self._confirm_can_approve
+            if decision is None or (decision and not can_approve):
                 await self._maybe_reprompt_confirmation(
                     confirm_request_id, text, destructive=confirm_destructive
                 )
@@ -916,6 +925,8 @@ class VoicePipeline:
         prompt = _DESTRUCTIVE_CONFIRM_REPROMPT_TEXT if destructive else _CONFIRM_REPROMPT_TEXT
 
         with self._lock:
+            if not self._confirm_can_approve:
+                prompt = _REVIEW_REPROMPT_TEXT
             if (
                 not self._enabled
                 or self._state != VoiceState.AWAITING_CONFIRMATION

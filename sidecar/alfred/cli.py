@@ -32,6 +32,7 @@ from alfred.tools.safety import (
     ConfirmRequest,
     ConfirmationManager,
     SafetyGuard,
+    confirmation_speech,
 )
 from alfred.tools.search import SearchToolProvider
 from alfred.tools.skills import SkillStore, SkillToolProvider
@@ -179,6 +180,11 @@ def _handle_slash_command(
 
     print(f"Unknown command: {cmd}. Type /help for available commands.")
     return None
+
+
+def _visible(text: str) -> str:
+    """Return text that can't move the cursor or hide itself in a terminal."""
+    return "".join(char if char.isprintable() or char in "\n\t" else "\N{REPLACEMENT CHARACTER}" for char in text)
 
 
 def _parse_cli_confirm_answer(text: str) -> bool | None:
@@ -595,7 +601,9 @@ class _CLIRuntimeCoordinator:
         for task in tasks:
             _cancel_task_threadsafe(task)
 
-    async def _enter_voice_confirm(self, request_id: str, speech: str, destructive: bool) -> None:
+    async def _enter_voice_confirm(
+        self, request_id: str, speech: str, destructive: bool, needs_review: bool = False
+    ) -> None:
         current = asyncio.current_task()
         try:
             with self._lock:
@@ -604,7 +612,10 @@ class _CLIRuntimeCoordinator:
                 pipeline = self.pipeline
             if pipeline is None:
                 return
-            await pipeline.enter_confirmation(request_id, speech, destructive=destructive)
+            review = {"can_approve": False} if needs_review else {}
+            await pipeline.enter_confirmation(
+                request_id, speech, destructive=destructive, **review
+            )
         except asyncio.CancelledError:
             return
         finally:
@@ -632,6 +643,11 @@ class _CLIRuntimeCoordinator:
     async def on_confirm_request(self, req: ConfirmRequest) -> None:
         tag = "CONFIRM - DESTRUCTIVE" if req.destructive else "CONFIRM"
         print(f"\n[{tag}] {req.tool_name}: {req.summary}", flush=True)
+        if req.message is not None:
+            for item in req.message.fields:
+                print(f"{item.label}: {_visible(item.value)}")
+            for warning in req.message.warnings:
+                print(f"! {warning}", flush=True)
         stop_ev = threading.Event()
         with self._lock:
             self._active_id = req.request_id
@@ -641,13 +657,11 @@ class _CLIRuntimeCoordinator:
 
         prompt_hint = "[y/N] " if req.destructive else "[y/n] "
         if pipeline is not None:
-            speech = (
-                f"Confirm destructive action: {req.summary}. Say yes confirm or no cancel."
-                if req.destructive
-                else f"Confirm {req.summary}. Say allow or deny."
-            )
+            speech = confirmation_speech(req)
             enter_task = asyncio.create_task(
-                self._enter_voice_confirm(req.request_id, speech, req.destructive)
+                self._enter_voice_confirm(
+                    req.request_id, speech, req.destructive, req.needs_review
+                )
             )
             should_cancel = False
             with self._lock:
@@ -659,7 +673,8 @@ class _CLIRuntimeCoordinator:
                 enter_task.cancel()
             else:
                 self._track_bg(enter_task)
-            print(f"Approve via voice or type {prompt_hint}", end="", flush=True)
+            how = "Type" if req.needs_review else "Approve via voice or type"
+            print(f"{how} {prompt_hint}", end="", flush=True)
         else:
             print(f"Approve? {prompt_hint}", end="", flush=True)
 

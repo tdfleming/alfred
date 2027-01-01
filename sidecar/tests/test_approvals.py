@@ -361,12 +361,12 @@ async def test_only_an_offered_option_from_the_winning_response_counts() -> None
     # The rejected responses left the request open; a spoken yes then wins, once only.
     assert mgr.resolve("one", True, "voice") is True
     assert mgr.resolve("one", True, "ui_click", "always") is False
-    assert await first == (True, "voice", None)
+    assert await first == (True, "voice", None, None)
 
     second = await ask("two")
     assert mgr.resolve("two", True, "ui_click", "always") is True
     assert mgr.resolve("two", False, "voice") is False
-    assert await second == (True, "ui_click", "always")
+    assert await second == (True, "ui_click", "always", None)
 
 
 async def test_denied_card_saves_nothing(registry: ToolRegistry, user: _User) -> None:
@@ -441,7 +441,7 @@ def test_approval_routes(settings: Settings) -> None:
         assert bad.status_code == 422
         good = client.post("/api/confirm", json={**body, "option_id": "always"}, headers=headers)
         assert good.json()["resolved"] is True
-        assert pending.result(timeout=5) == (True, "ui_click", "always")
+        assert pending.result(timeout=5) == (True, "ui_click", "always", None)
 
 
 # --- Private data check -------------------------------------------------------------------

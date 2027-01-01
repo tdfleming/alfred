@@ -3,6 +3,13 @@
 Automated tests cover the logic behind these, but nobody has tried them in the installed app yet.
 Tick each one off, or note what went wrong. Update Alfred first, in **Settings → About**.
 
+## Reading a message before it is sent (0.18.0)
+
+- [ ] Ask Alfred to email yourself. The HUD shows the whole message, laid out like an email.
+- [ ] Change the text and choose **Send with changes**. The changed text arrives, and Alfred reports it.
+- [ ] From the Orb, the same request offers only **Deny** and **Review…**.
+- [ ] By voice, say "allow". Alfred asks you to check the screen. Saying "no" cancels it.
+
 ## MCP update (0.17.0)
 
 - [ ] Open the MCP window. Every server is connected, with as many tools as before.

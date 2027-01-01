@@ -5,6 +5,8 @@ export type ResolveConfirm = (
   requestId: string,
   approved: boolean,
   optionId?: string,
+  /** Changes to a message, by field. */
+  edits?: Record<string, string>,
 ) => void | Promise<void>;
 
 export function computeRemainingSeconds(expiresAt: number): number {

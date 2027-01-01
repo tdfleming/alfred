@@ -97,6 +97,23 @@ export interface ConfirmRequest {
   note?: string;
   /** The details must be read in full, so the small popover should not offer approval. */
   needs_review?: boolean;
+  /** What a tool is about to send, exactly as it will be sent. */
+  message?: OutgoingMessage | null;
+}
+
+export interface MessageField {
+  key: string;
+  label: string;
+  kind: "recipients" | "line" | "text" | "other";
+  /** A list of recipients has one on each line. */
+  value: string;
+  editable: boolean;
+}
+
+export interface OutgoingMessage {
+  headline: string;
+  fields: MessageField[];
+  warnings: string[];
 }
 
 export interface ApprovalRule {

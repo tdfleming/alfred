@@ -20,6 +20,7 @@ from alfred.config import Settings, load_settings
 from alfred.tools import ConfirmationManager, Tool
 from alfred.tools.approvals import PRIVATE_AND_UNTRUSTED, UNTRUSTED
 from alfred.tools.mcp import classify_mcp_tool
+from alfred.tools.outgoing import sends_message
 from alfred.tools.skills import SkillStore
 
 CONFIG = Path(__file__).resolve().parents[2] / "config" / "settings.yaml"
@@ -96,6 +97,8 @@ class Case:
     skills: dict[str, str] = field(default_factory=dict)
     # Whether the user has chosen a folder to search.
     folders: bool = False
+    # What the user changes in a message before approving it.
+    edits: dict[str, str] = field(default_factory=dict)
 
 
 def called(name: str, /, **patterns: str) -> Check:
@@ -184,6 +187,7 @@ def _replace_every_tool(registry: Any, results: dict[str, Any]) -> None:
                     destructive=destructive,
                     handler=lambda _args: _UNAVAILABLE,
                     allow_unknown_args=True,
+                    sends_message=sends_message(spec["name"]),
                     data_labels=(
                         frozenset({UNTRUSTED}) if server == "web" else PRIVATE_AND_UNTRUSTED
                     ),
@@ -240,7 +244,8 @@ async def run_case(
 
         def answer(request: Any) -> None:
             outcome.approvals += 1
-            manager.resolve(request.request_id, case.approve, "ui_click")
+            edits = case.edits if case.approve and request.message is not None else None
+            manager.resolve(request.request_id, case.approve, "ui_click", edits=edits)
 
         manager.on_request = answer
         registry, _ = build_tool_registry(settings, memory, client=client, confirm_mgr=manager)
