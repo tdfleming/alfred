@@ -834,7 +834,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     [setActiveSession],
   );
 
-  const history = useHistoryActions(clientRef, refreshSessions);
+  const history = useHistoryActions(clientRef, refreshSessions, refreshMemory);
 
   const resolveConfirm = useCallback<ResolveConfirm>(async (requestId, approved, optionId) => {
     const client = clientRef.current;

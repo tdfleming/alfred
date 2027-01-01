@@ -9,7 +9,7 @@ from alfred.brain.memory import MemoryStore
 from alfred.brain.search import MARK_END, MARK_START, Match, build_query, search_notes
 from alfred.config import Settings
 from alfred.tools.approvals import PRIVATE
-from alfred.tools.registry import Tool, current_session
+from alfred.tools.registry import Tool, current_call
 from alfred.tools.safety import SafetyGuard, SafetyTier
 
 MAX_RESULTS = 8
@@ -105,7 +105,7 @@ class HistoryToolProvider:
     def _search(self, args: dict[str, Any]) -> dict[str, Any]:
         text = str(args["query"])
         where = args.get("where")
-        session_id = current_session.get()
+        session_id = current_call.get().session_id
         results: list[dict[str, str]] = []
         labels: frozenset[str] = frozenset()
         # Every word first. Any word only if that finds nothing.
@@ -129,9 +129,18 @@ class HistoryToolProvider:
         """Return results within the size limit, and the marks of the data in them."""
         found: list[tuple[dict[str, str], frozenset[str]]] = []
         if where in (None, "memories"):
-            # Memories are in every prompt already, so they bring no new marks.
+            private = {str(fact.id) for fact in self.memory.list_memories() if fact.private}
             found += [
-                ({"from": "memory", "date": item.date[:10], "text": _plain(item.snippet)}, frozenset())
+                (
+                    {
+                        "from": "memory",
+                        "id": item.id,
+                        "date": item.date[:10],
+                        "text": _plain(item.snippet),
+                    },
+                    # Others can be in every prompt already, so they bring no new marks.
+                    frozenset({PRIVATE}) if item.id in private else frozenset(),
+                )
                 for item in self.memory.search_memories(query, MAX_RESULTS)
             ]
         if where in (None, "notes"):

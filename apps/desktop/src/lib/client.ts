@@ -11,6 +11,7 @@ import type {
   MCPServersResponse,
   MCPServerUpsertPayload,
   MemoryFact,
+  MemoryPatch,
   ModelTestResult,
   PermissionKind,
   PermissionsStatus,
@@ -350,6 +351,13 @@ export class AlfredClient {
   ): Promise<{ deleted: boolean; id: string; active_session_id: string | null }> {
     return this.request(`/api/sessions/${encodeURIComponent(sessionId)}`, {
       method: "DELETE",
+    });
+  }
+
+  updateMemory(factId: number, patch: MemoryPatch): Promise<{ memory: MemoryFact }> {
+    return this.request(`/api/memory/${factId}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
     });
   }
 

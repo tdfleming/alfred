@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { ActionLogEntry, HistoryActions, MemoryFact, SessionSummary } from "../lib/types";
 import { ChatsTab } from "./ChatsTab";
+import { MemoryTab } from "./MemoryTab";
 
 export interface SideDrawerProps {
   logs: ActionLogEntry[];
@@ -168,51 +169,14 @@ export function SideDrawer({
           )}
         </div>
       ) : activeTab === "memory" ? (
-        <div
-          role="tabpanel"
-          aria-label="Memory"
-          className="min-h-0 flex-1 overflow-y-auto p-3"
-        >
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">
-              Saved Facts
-            </span>
-            <button
-              type="button"
-              onClick={() => void onRefreshMemory()}
-              className="text-[11px] text-slate-400 hover:text-slate-200"
-            >
-              Refresh
-            </button>
-          </div>
-          {memories.length === 0 ? (
-            <p className="text-xs text-slate-500">No saved facts yet.</p>
-          ) : (
-            <ul className="space-y-2">
-              {memories.map((fact) => (
-                <li
-                  key={fact.id}
-                  className="flex items-start justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/60 p-2 text-xs"
-                >
-                  <span className="flex min-w-0 flex-1 items-start gap-1.5 break-words text-slate-200">
-                    <span aria-hidden="true" className="text-sky-400">
-                      •
-                    </span>
-                    <span>{fact.content}</span>
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={`Delete fact: ${fact.content}`}
-                    onClick={() => void onDeleteMemory(fact.id)}
-                    className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-slate-400 transition hover:bg-rose-500/20 hover:text-rose-300"
-                  >
-                    ✕
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        <MemoryTab
+          memories={memories}
+          busy={busy}
+          onRefresh={onRefreshMemory}
+          onDelete={onDeleteMemory}
+          onOpenChat={onSelectSession}
+          onUpdate={history.updateMemory}
+        />
       ) : (
         <ChatsTab
           sessions={sessions}

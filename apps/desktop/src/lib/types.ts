@@ -129,7 +129,17 @@ export interface MemoryFact {
   id: number;
   content: string;
   created_at: string;
+  /** The chat it was saved in. The title is null if that chat was deleted. */
+  session_id?: string | null;
+  session_title?: string | null;
+  /** Never in the prompt; Alfred finds it only by searching. */
+  private?: boolean;
+  pinned?: boolean;
+  /** Whether it is in every prompt now. */
+  loaded?: boolean;
 }
+
+export type MemoryPatch = Partial<Pick<MemoryFact, "content" | "private" | "pinned">>;
 
 export interface SessionSummary {
   id: string;
@@ -155,11 +165,12 @@ export interface SearchResults {
   notes: SearchMatch[];
 }
 
-/** Things the Chats tab can do besides opening and deleting chats. */
+/** Things the Chats and Memory tabs can do besides opening and deleting. */
 export interface HistoryActions {
   search: (text: string) => Promise<SearchResults>;
   updateChat: (sessionId: string, patch: { title?: string; pinned?: boolean }) => Promise<void>;
   openNote: (name: string) => Promise<void>;
+  updateMemory: (factId: number, patch: MemoryPatch) => Promise<void>;
 }
 
 /** A web page Alfred really opened while working on a reply. */

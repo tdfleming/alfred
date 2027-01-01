@@ -1,6 +1,6 @@
 # Phase B, step 4: Better Memory
 
-**Status:** proposed.
+**Status:** built in 0.13.0.
 
 ## Goal
 

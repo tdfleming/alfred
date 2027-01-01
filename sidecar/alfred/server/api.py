@@ -8,15 +8,15 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from alfred.brain.agent import Agent
 from alfred.brain.client import LLMClient, ToolCallRequest
-from alfred.brain.memory import CodingJobRecord, MemoryStore
+from alfred.brain.memory import CodingJobRecord, MemoryStore, loaded_memories
 from alfred.cli import build_tool_registry
 from alfred.config import Settings
 from alfred.server.approval_routes import register_approval_routes
@@ -28,6 +28,7 @@ from alfred.server.settings_routes import SettingsService, register_settings_rou
 from alfred.server.voice_routes import VOICE_ENABLED_KEY, register_voice_routes
 from alfred.server.ws import EventBus
 from alfred.tools.coding import CodingJobManager
+from alfred.tools.memory_tools import MAX_MEMORY_CHARS
 from alfred.tools.mcp import MCPManager
 from alfred.tools.rex import RexClient
 from alfred.tools.safety import ConfirmationManager, SafetyGuard, UnknownConfirmOption
@@ -65,6 +66,17 @@ class PermissionRequestBody(BaseModel):
     """Request body for POST /api/permissions/request."""
 
     permission: Literal["microphone", "accessibility", "screen_recording"]
+
+
+class MemoryPatchBody(BaseModel):
+    """Request body for PATCH /api/memory/{id}; anything left out stays as it is."""
+
+    content: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_MEMORY_CHARS),
+    ] | None = None
+    private: bool | None = None
+    pinned: bool | None = None
 
 
 class WindowModeAckBody(BaseModel):
@@ -475,7 +487,18 @@ def create_app(
 
     @app.get("/api/memory", dependencies=[Depends(require_auth)])
     async def get_memory() -> dict[str, list[dict[str, Any]]]:
-        return {"memories": [fact.model_dump() for fact in resolved_memory.list_memories()]}
+        facts = resolved_memory.list_memories()
+        loaded = {fact.id for fact in loaded_memories(facts)}
+        return {"memories": [{**fact.model_dump(), "loaded": fact.id in loaded} for fact in facts]}
+
+    @app.patch("/api/memory/{fact_id}", dependencies=[Depends(require_auth)])
+    async def patch_memory(fact_id: int, body: MemoryPatchBody) -> dict[str, Any]:
+        fact = resolved_memory.update_memory(
+            fact_id, content=body.content, private=body.private, pinned=body.pinned
+        )
+        if fact is None:
+            raise HTTPException(status_code=404, detail=f"Memory {fact_id} not found")
+        return {"memory": fact.model_dump()}
 
     @app.delete("/api/memory/{fact_id}", dependencies=[Depends(require_auth)])
     async def delete_memory(fact_id: int) -> dict[str, Any]:

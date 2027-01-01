@@ -40,6 +40,16 @@ Tick each one off, or note what went wrong. Update Alfred first, in **Settings â
 - [ ] Ask Alfred to save a note or remember something, then check that it was really saved.
 - [ ] Note anything Alfred gets wrong, so it can become a new evaluation case.
 
+## Better memory (0.13.0)
+
+- [ ] Ask Alfred to remember something. The **Memory** tab shows it with the chat's name, which
+      opens that chat.
+- [ ] Say that it has changed. The memory is replaced, not added twice.
+- [ ] Edit a memory in the Memory tab, then ask about it in a new chat.
+- [ ] Have Alfred read a web page, then ask him to remember something from it. He asks first and
+      shows the full text.
+- [ ] Mark a memory as private. In a new chat, ask about it. Alfred looks it up.
+
 ## Searching chats, notes and memories (0.12.0)
 
 - [ ] In the HUD's Chats tab, search for a word from an old chat. The word is highlighted, and

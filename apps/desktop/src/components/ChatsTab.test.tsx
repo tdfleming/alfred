@@ -25,6 +25,7 @@ function open(overrides: Partial<ChatsTabProps> = {}) {
       search: vi.fn().mockResolvedValue(FOUND),
       updateChat: vi.fn().mockResolvedValue(undefined),
       openNote: vi.fn().mockResolvedValue(undefined),
+      updateMemory: vi.fn(),
     },
     ...overrides,
   };
@@ -62,6 +63,7 @@ describe("ChatsTab", () => {
         .mockRejectedValueOnce(new Error("Alfred is not connected.")),
       updateChat: vi.fn(),
       openNote: vi.fn(),
+      updateMemory: vi.fn(),
     };
     open({ actions });
     search("zebra");
