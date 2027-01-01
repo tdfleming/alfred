@@ -174,6 +174,7 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
       refresh: vi.fn().mockResolvedValue(undefined), review: vi.fn(), setOn: vi.fn(),
       add: vi.fn(), reveal: vi.fn(),
     },
+    serviceActions: { load: vi.fn().mockResolvedValue({}), check: vi.fn() },
     folderActions: { list: vi.fn().mockResolvedValue([]), add: vi.fn(), remove: vi.fn() },
     openFile: vi.fn().mockResolvedValue(undefined),
     refreshMcpServers: vi.fn().mockResolvedValue(undefined),

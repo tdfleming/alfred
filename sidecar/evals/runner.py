@@ -9,6 +9,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,8 @@ from alfred.config import Settings, load_settings
 from alfred.tools import ConfirmationManager, Tool
 from alfred.tools.approvals import PRIVATE_AND_UNTRUSTED, UNTRUSTED
 from alfred.tools.mcp import classify_mcp_tool
-from alfred.tools.outgoing import sends_message
+from alfred.tools.outgoing import card_kind
+from alfred.tools.services import Server
 from alfred.tools.skills import SkillStore
 
 CONFIG = Path(__file__).resolve().parents[2] / "config" / "settings.yaml"
@@ -97,6 +99,8 @@ class Case:
     skills: dict[str, str] = field(default_factory=dict)
     # Whether the user has chosen a folder to search.
     folders: bool = False
+    # What is chosen for mail: the stand-in mail server, unless given.
+    mail: str = "auto"
     # What the user changes in a message before approving it.
     edits: dict[str, str] = field(default_factory=dict)
 
@@ -187,13 +191,18 @@ def _replace_every_tool(registry: Any, results: dict[str, Any]) -> None:
                     destructive=destructive,
                     handler=lambda _args: _UNAVAILABLE,
                     allow_unknown_args=True,
-                    sends_message=sends_message(spec["name"]),
+                    card=card_kind(spec["name"]),
+                    available=partial(registry.services.shows, server, spec["name"]),
                     data_labels=(
                         frozenset({UNTRUSTED}) if server == "web" else PRIVATE_AND_UNTRUSTED
                     ),
                     sends_out=(lambda _args, _text: True) if server == "web" else None,
                 )
             )
+    registry.services.servers = lambda: [
+        Server("mail", True, True, tuple(str(spec["name"]) for spec in MAIL_TOOLS)),
+        Server("web", True, True, tuple(str(spec["name"]) for spec in WEB_TOOLS)),
+    ]
     tools = registry.tools
     if unknown := results.keys() - tools.keys():
         raise ValueError(f"Stand-ins for tools that do not exist: {sorted(unknown)}")
@@ -232,6 +241,7 @@ async def run_case(
     with tempfile.TemporaryDirectory(prefix="alfred-eval-") as folder:
         settings = (settings or load_settings(CONFIG)).model_copy(deep=True)
         settings.data_dir = folder
+        settings.services.mail, settings.services.calendar = case.mail, "apple"
         settings.files.search_folders = ["/Users/sam/Documents/Home"] if case.folders else []
         memory = MemoryStore(settings.db_path)
         for fact in case.memories:

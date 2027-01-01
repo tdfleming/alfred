@@ -49,6 +49,7 @@ async function open(overrides: Partial<SettingsModalProps> = {}) {
       refresh: vi.fn().mockResolvedValue(undefined), review: vi.fn(), setOn: vi.fn(),
       add: vi.fn(), reveal: vi.fn(),
     },
+    serviceActions: { load: vi.fn().mockResolvedValue({}), check: vi.fn() },
     folderActions: { list: vi.fn().mockResolvedValue([]), add: vi.fn(), remove: vi.fn() },
     covered: false,
     onLoad: vi.fn().mockResolvedValue(makeSnapshot()),
@@ -73,6 +74,32 @@ const save = () => fireEvent.click(screen.getByRole("button", { name: "Save" }))
 afterEach(cleanup);
 
 describe("SettingsModal", () => {
+  it("offers the mail services Alfred found, and saves the choice", async () => {
+    const snapshot = makeSnapshot();
+    snapshot.settings["services.mail"] = entry("auto");
+    snapshot.settings["services.calendar"] = entry("auto");
+    snapshot.settings["services.hidden_calendars"] = entry([]);
+    const options = [
+      { value: "auto", label: "Choose for me" },
+      { value: "apple", label: "Apple Mail" },
+      { value: "mcp:hyperbox", label: "hyperbox" },
+    ];
+    const state = { using: "mcp:hyperbox", label: "hyperbox", connected: true, options };
+    const { props } = await open({
+      onLoad: vi.fn().mockResolvedValue(snapshot),
+      serviceActions: {
+        load: vi.fn().mockResolvedValue({ mail: state, calendar: state }), check: vi.fn(),
+      },
+    });
+    go("Mail & Calendar");
+    const mail = await screen.findByLabelText("Mail");
+    await waitFor(() => expect(mail).toHaveTextContent("Choose for meApple Mailhyperbox"));
+    type("Mail", "apple");
+    save();
+    await screen.findByText("Saved");
+    expect(props.onSave).toHaveBeenCalledWith({ "services.mail": "apple" });
+  });
+
   it("saves only edited settings, across sections, with the right types", async () => {
     const { props } = await open();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();

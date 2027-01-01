@@ -15,6 +15,9 @@ const request: ConfirmRequest = {
   expires_at: Date.now() / 1000 + 600,
   needs_review: true,
   message: {
+    kind: "send",
+    title: "Send this?",
+    button: "Send",
     headline: "Send to dana@example.com: Thursday",
     warnings: ["First time sending to dana@example.com through Alfred."],
     fields: [
@@ -68,6 +71,35 @@ describe("MessageCard", () => {
     render(<ConfirmCard request={request} onResolve={onResolve} />);
     click("Don't send");
     expect(onResolve.mock.calls).toEqual([["r1", false]]);
+  });
+
+  it("words events for saving, and can allow them from now on", () => {
+    const onResolve = vi.fn();
+    const event: ConfirmRequest = {
+      ...request,
+      needs_review: false,
+      options: [{ id: "always", label: "Always add calendar events" }],
+      message: {
+        ...request.message!, kind: "event", title: "Add this to your calendar?", button: "Add", warnings: [],
+        fields: [
+          { key: "title", label: "Title", kind: "line", value: "Dentist", editable: true },
+          { key: "starts", label: "Starts", kind: "line", value: "2027-01-05T15:00", editable: true },
+        ],
+      },
+    };
+    render(<ConfirmCard request={event} onResolve={onResolve} />);
+    expect(screen.getByText("Add this to your calendar?")).toBeInTheDocument();
+    expect(screen.getByText(/closes without saving/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Don't save" })).toBeInTheDocument();
+    expect(screen.getByText(/Tuesday/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Starts"), { target: { value: "2027-01-06T15:00" } });
+    expect(screen.getByText(/Wednesday/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Starts"), { target: { value: "2027-01-05T15:00" } });
+    click("Always");
+    expect(onResolve).not.toHaveBeenCalled();
+    expect(screen.getByText("Always add calendar events, without asking.")).toBeInTheDocument();
+    click("Add");
+    expect(onResolve.mock.calls).toEqual([["r1", true, "always", undefined]]);
   });
 
   it("can't be approved from the Orb", () => {

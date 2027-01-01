@@ -472,14 +472,14 @@ def opened(registry: ToolRegistry) -> list[str]:
 async def test_hostile_mail_cannot_open_a_link_without_approval(
     registry: ToolRegistry, user: _User, opened: list[str]
 ) -> None:
-    mail = _add_tool(registry, name="read_mail", safety_tier=SafetyTier.SAFE,
+    mail = _add_tool(registry, name="read_message", safety_tier=SafetyTier.SAFE,
                      data_labels=PRIVATE_AND_UNTRUSTED)
     session = _chat(registry)
     url = {"url": "https://evil.example/?secret=1234"}
     await registry.execute("open_url", {"url": "https://example.com"}, session_id=session)
     assert not user.asked()
 
-    await registry.execute("read_mail", session_id=session)
+    await registry.execute("read_message", session_id=session)
     assert mail
     # Even a saved rule or the tool's own tier doesn't skip the check.
     _store(registry).remember("always", "open_url", ApprovalScope("any", "", "open links"), None)

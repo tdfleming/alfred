@@ -60,7 +60,7 @@ class Sender:
                 safety_tier=SafetyTier.CONFIRM,
                 handler=self._send,
                 allow_unknown_args=True,
-                sends_message=True,
+                card="send",
                 **tool,
             )
         )

@@ -19,7 +19,9 @@ from alfred.server.api import create_app
 from alfred.tools import skills as skills_module
 from alfred.tools.skills import BUILT_IN_FOLDER, MAX_TEXT_CHARS, SkillError, SkillStore, read_skill
 
-BUILT_IN = {"research", "draft-reply", "review-coding-job"}
+BUILT_IN = {
+    "research", "draft-reply", "review-coding-job", "morning-briefing", "meeting-prep"
+}
 
 
 @pytest.fixture(autouse=True)

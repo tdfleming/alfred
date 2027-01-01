@@ -60,6 +60,7 @@ export function HudWindow() {
     skills,
     skillActions,
     folderActions,
+    serviceActions,
     openFile,
     refreshMcpServers,
     addMcpServers,
@@ -347,6 +348,7 @@ export function HudWindow() {
           skills={skills}
           skillActions={skillActions}
           folderActions={folderActions}
+          serviceActions={serviceActions}
           covered={mcpOpen || updatesOpen}
           onLoad={loadSettings}
           onSave={saveSettings}

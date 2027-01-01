@@ -24,6 +24,7 @@ import type {
   SidecarStatus,
   SettingsSnapshot,
   FolderActions,
+  ServiceActions,
   SkillActions,
   SkillInfo,
   LLMStatus,
@@ -104,6 +105,7 @@ export interface UseAlfredResult {
   skills: SkillInfo[];
   skillActions: SkillActions;
   folderActions: FolderActions;
+  serviceActions: ServiceActions;
   /** Opens one of the user's files that a reply used. */
   openFile: (path: string) => Promise<void>;
   refreshMcpServers: () => Promise<void>;
@@ -845,7 +847,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
   );
 
   const { skills, skillActions } = useSkills(clientRef);
-  const { folderActions, openFile } = useFolders(clientRef, setLastError);
+  const { folderActions, serviceActions, openFile } = useFolders(clientRef, setLastError);
   const history = useHistoryActions(clientRef, refreshSessions, refreshMemory);
 
   const resolveConfirm = useCallback<ResolveConfirm>(async (requestId, approved, optionId, edits) => {
@@ -960,6 +962,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     skills,
     skillActions,
     folderActions,
+    serviceActions,
     openFile,
     refreshMcpServers,
     addMcpServers,

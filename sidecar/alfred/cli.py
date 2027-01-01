@@ -16,6 +16,8 @@ from alfred.brain.agent import VALID_EFFORT_MODES, Agent
 from alfred.brain.client import LLMClient, ToolCallRequest
 from alfred.brain.memory import MemoryStore
 from alfred.config import Settings, load_settings
+from alfred.tools.apple_calendar import AppleCalendarProvider
+from alfred.tools.apple_mail import AppleMailProvider
 from alfred.tools.approvals import ApprovalStore
 from alfred.tools.coding import CodingJobManager, CodingToolProvider
 from alfred.tools.documents import DocumentToolProvider
@@ -35,6 +37,7 @@ from alfred.tools.safety import (
     confirmation_speech,
 )
 from alfred.tools.search import SearchToolProvider
+from alfred.tools.services import Services
 from alfred.tools.skills import SkillStore, SkillToolProvider
 from alfred.tools.system import SystemToolProvider, check_macos_permissions
 from alfred.tools.web import WebToolProvider
@@ -66,6 +69,7 @@ def build_tool_registry(
         settings, memory, guard, resolved_rex
     )
     registry = ToolRegistry(guard, mgr, audit, ApprovalStore(settings.db_path))
+    registry.services = Services(settings, memory)
     registry.register_provider(SystemToolProvider(window_mode_hook=visibility_hook))
     registry.register_provider(InputToolProvider(guard))
     registry.register_provider(
@@ -80,6 +84,8 @@ def build_tool_registry(
     registry.register_provider(WebToolProvider(settings))
     registry.register_provider(SearchToolProvider(settings))
     registry.register_provider(DocumentToolProvider(settings, guard))
+    registry.register_provider(AppleMailProvider(registry.services))
+    registry.register_provider(AppleCalendarProvider(registry.services))
     registry.register_provider(MemoryToolProvider(memory))
     registry.register_provider(HistoryToolProvider(settings, memory, guard))
     registry.register_provider(SkillToolProvider(SkillStore(settings, memory)))
@@ -745,6 +751,8 @@ async def _run_cli(args: argparse.Namespace) -> int:
     )
     await coding_manager.start()
     mcp_manager = MCPManager(settings.mcp_config_path, safety_guard=registry.safety_guard)
+    if registry.services is not None:
+        registry.services.servers = mcp_manager.servers
     await mcp_manager.start(registry)
     agent = Agent(client=client, memory=memory, settings=settings, registry=registry)
     coordinator.agent = agent

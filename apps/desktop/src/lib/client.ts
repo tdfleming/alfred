@@ -17,6 +17,9 @@ import type {
   PermissionsStatus,
   SearchResults,
   SearchFolder,
+  ServiceCheck,
+  ServiceKind,
+  ServiceState,
   SkillInfo,
   SkillReview,
   SessionMessagesResponse,
@@ -368,6 +371,14 @@ export class AlfredClient {
 
   revealSkill(id: string): Promise<{ opened: boolean }> {
     return this.request("/api/skills/reveal", { method: "POST", body: JSON.stringify({ id }) });
+  }
+
+  getServices(): Promise<Record<ServiceKind, ServiceState>> {
+    return this.request("/api/services");
+  }
+
+  checkService(kind: ServiceKind): Promise<ServiceCheck> {
+    return this.request("/api/services/check", { method: "POST", body: JSON.stringify({ kind }) });
   }
 
   getFolders(): Promise<{ folders: SearchFolder[] }> {

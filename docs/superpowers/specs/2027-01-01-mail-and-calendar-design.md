@@ -1,6 +1,16 @@
 # Phase C, steps 1 and 2: Mail and Calendar
 
-**Status:** part 1 built in 0.18.0. Parts 2 and 3 are not started.
+**Status:** part 1 built in 0.18.0. Parts 2 and 3 built together in 0.19.0, because the choice of service needs both sides. Apple Mail and Apple Calendar have **not been tried with real accounts yet**; see the [checklist](../../testing-checklist.md).
+
+**What changed while building parts 2 and 3:**
+
+- **Settings → Mail & Calendar** has one choice for mail and one for calendar: **Choose for me**, the Apple app, any MCP server, or **None**. "Choose for me" uses a connected server that handles it, then stays with that one even if it disconnects. Without one, it uses Apple's app. Tools of the services not chosen are hidden.
+- The speed trial is a button, **Check Apple Mail**, which reports how long listing mail took. Nothing is limited automatically if it is slow.
+- New events go to the calendar macOS uses by default, unless one is named. There is no separate setting.
+- Adding events can be allowed always, for the usual calendar or a named one. Changing one always asks.
+- Alfred is told what a new or moved event overlaps, after it is saved.
+- Replies from Apple Mail stay in the same conversation but don't quote the earlier message.
+- "Reply to Dana" now opens the message card to send. "Draft a reply" still only saves a draft.
 
 ## Goal
 

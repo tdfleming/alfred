@@ -1,13 +1,14 @@
 import { useMemo, type RefObject } from "react";
 import type { AlfredClient } from "../lib/client";
-import type { FolderActions } from "../lib/types";
+import type { FolderActions, ServiceActions } from "../lib/types";
 
-/** Choosing the folders Alfred may search, and opening files in them. Folder actions throw on failure. */
+/** Choosing folders, mail and calendar, and opening files. Actions for Settings throw on failure. */
 export function useFolders(
   clientRef: RefObject<AlfredClient | null>,
   onError: (message: string) => void,
 ): {
   folderActions: FolderActions;
+  serviceActions: ServiceActions;
   openFile: (path: string) => Promise<void>;
 } {
   return useMemo(() => {
@@ -22,6 +23,10 @@ export function useFolders(
         list: async () => (await client().getFolders()).folders,
         add: async () => (await client().addFolder()).folders,
         remove: async (path) => (await client().removeFolder(path)).folders,
+      },
+      serviceActions: {
+        load: () => client().getServices(),
+        check: (kind) => client().checkService(kind),
       },
       openFile: async (path) => {
         try {
