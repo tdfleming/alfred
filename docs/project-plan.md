@@ -184,7 +184,7 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 2. ✅ **Built-in page reading and search results,** so research works without an MCP server such as Firecrawl.
    - Search uses a search service. Pages are fetched directly first, with an agent browser only for pages that need JavaScript.
    - Put a small layer between Alfred and the browser so it can be swapped. Its actions are Alfred's own tools, under approval rules and the audit log.
-   - **Trial first:** run agent-browser (Chrome for Testing) and Blood Browser on the same 10 or so tasks with the local model, comparing success, speed and memory. Run Blood Browser sandboxed and record what it connects to: it is pre-alpha and has had no security audit. If it is not clearly better at reading pages, ship only agent-browser.
+   - **Trial first:** run agent-browser (Chrome for Testing) and Obscura on the same 10 or so tasks with the local model, comparing success, speed and memory. Run Obscura sandboxed and record what it connects to: it is young and runs code from untrusted pages. If it is not clearly better at reading pages, ship only agent-browser.
    - Bundle a pinned version. Ask before downloading a separate browser. Use a separate profile that is not signed in to anything.
 3. **Search** across chats, notes and memories (FTS5), plus chat renaming and pinning.
 4. **Memory:** a small profile that is always loaded, with the rest searched when needed.
