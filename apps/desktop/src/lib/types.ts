@@ -137,6 +137,29 @@ export interface SessionSummary {
   created_at: string;
   updated_at: string;
   message_count: number;
+  pinned?: boolean;
+}
+
+export interface SearchMatch {
+  /** A chat's ID, a memory's ID, or a note's file name. */
+  id: string;
+  title: string;
+  date: string;
+  /** Matching words are between \u0002 and \u0003. */
+  snippet: string;
+}
+
+export interface SearchResults {
+  chats: SearchMatch[];
+  memories: SearchMatch[];
+  notes: SearchMatch[];
+}
+
+/** Things the Chats tab can do besides opening and deleting chats. */
+export interface HistoryActions {
+  search: (text: string) => Promise<SearchResults>;
+  updateChat: (sessionId: string, patch: { title?: string; pinned?: boolean }) => Promise<void>;
+  openNote: (name: string) => Promise<void>;
 }
 
 /** A web page Alfred really opened while working on a reply. */

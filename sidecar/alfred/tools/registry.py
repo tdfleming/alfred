@@ -10,6 +10,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -24,6 +25,9 @@ from alfred.tools.arguments import check_arguments
 from alfred.tools.safety import AuditLogger, ConfirmationManager, SafetyGuard, SafetyTier
 
 logger = logging.getLogger(__name__)
+
+# The chat a tool is running for, for the few tools whose behavior depends on it.
+current_session: ContextVar[str | None] = ContextVar("current_session", default=None)
 
 
 @dataclass(frozen=True)
@@ -358,9 +362,13 @@ class ToolRegistry:
             if session_id is not None and tool.data_labels:
                 # Recorded first, so a result can never arrive in a chat that isn't labeled.
                 self.audit_logger.memory.add_data_labels(session_id, tool.data_labels)
-            raw_result = tool.handler(call_args)
-            if inspect.isawaitable(raw_result):
-                raw_result = await raw_result
+            token = current_session.set(session_id)
+            try:
+                raw_result = tool.handler(call_args)
+                if inspect.isawaitable(raw_result):
+                    raw_result = await raw_result
+            finally:
+                current_session.reset(token)
             if isinstance(raw_result, str):
                 serialized = raw_result
             else:

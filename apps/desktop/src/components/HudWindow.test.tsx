@@ -159,6 +159,7 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     selectSession: vi.fn().mockResolvedValue(undefined),
     startNewChat: vi.fn().mockResolvedValue(undefined),
     deleteSession: vi.fn().mockResolvedValue(undefined),
+    history: { search: vi.fn(), updateChat: vi.fn(), openNote: vi.fn() },
     refreshMcpServers: vi.fn().mockResolvedValue(undefined),
     addMcpServers: vi.fn().mockResolvedValue(undefined),
     reloadMcpServer: vi.fn().mockResolvedValue(undefined),

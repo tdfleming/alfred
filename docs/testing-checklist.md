@@ -40,6 +40,15 @@ Tick each one off, or note what went wrong. Update Alfred first, in **Settings â
 - [ ] Ask Alfred to save a note or remember something, then check that it was really saved.
 - [ ] Note anything Alfred gets wrong, so it can become a new evaluation case.
 
+## Searching chats, notes and memories (0.12.0)
+
+- [ ] In the HUD's Chats tab, search for a word from an old chat. The word is highlighted, and
+      choosing the result opens that chat.
+- [ ] Search for a word from a note. Choosing the note opens it.
+- [ ] Rename a chat and pin it. It stays at the top, with its new name, after reopening Alfred.
+- [ ] Ask "What did we decide about â€¦?" in a new chat. Alfred says which chat it came from.
+- [ ] Delete a chat. Searching no longer finds it.
+
 ## Web search (0.11.0)
 
 - [ ] Ask something recent, such as "What's the latest version of Python?" Alfred searches, reads a

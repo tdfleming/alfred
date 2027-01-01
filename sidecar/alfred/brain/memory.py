@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import uuid
@@ -12,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+from alfred.brain.search import MARK_END, MARK_START, Match, create_indexes
 
 
 def _utc_now_iso() -> str:
@@ -36,6 +39,7 @@ class SessionSummary(BaseModel):
     created_at: str
     updated_at: str
     message_count: int = 0
+    pinned: bool = False
 
 
 class MemoryFact(BaseModel):
@@ -92,6 +96,29 @@ _CODING_JOB_UPDATABLE_FIELDS = frozenset(
         "started_at",
         "finished_at",
     }
+)
+
+
+_SESSION_SUMMARY = """
+SELECT
+    s.id,
+    s.title,
+    s.created_at,
+    s.pinned,
+    COALESCE(MAX(m.created_at), s.created_at) AS updated_at,
+    COUNT(m.id) AS message_count,
+    (
+        SELECT m2.content
+        FROM messages m2
+        WHERE m2.session_id = s.id AND m2.role = 'user'
+        ORDER BY m2.id ASC
+        LIMIT 1
+    ) AS first_user_message
+FROM sessions s
+LEFT JOIN messages m ON m.session_id = s.id
+"""
+_NEWEST_FIRST = (
+    "COALESCE(MAX(m.created_at), s.created_at) DESC, COALESCE(MAX(m.id), 0) DESC, s.rowid DESC"
 )
 
 
@@ -190,6 +217,8 @@ class MemoryStore:
             if "tool_records" not in columns:
                 conn.execute("ALTER TABLE messages ADD COLUMN tool_records TEXT")
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
+            if "pinned" not in columns:
+                conn.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             if "data_labels" not in columns:
                 conn.execute("ALTER TABLE sessions ADD COLUMN data_labels TEXT NOT NULL DEFAULT ''")
                 # What older chats read is unknown, so any that used a tool get every label.
@@ -199,6 +228,7 @@ class MemoryStore:
                     WHERE id IN (SELECT session_id FROM messages WHERE tool_records IS NOT NULL)
                     """
                 )
+            create_indexes(conn)
 
     def add_memory(self, content: str) -> MemoryFact:
         """Persist a new memory fact and return it."""
@@ -370,35 +400,14 @@ class MemoryStore:
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
             message_count=int(row["message_count"]),
+            pinned=bool(row["pinned"]),
         )
 
     def list_sessions(self, limit: int = 50) -> list[SessionSummary]:
-        """Return persisted sessions ordered by most recent activity first."""
+        """Return pinned sessions, then the rest, each ordered by most recent activity first."""
         with self._lock, closing(self._connect()) as conn:
             rows = conn.execute(
-                """
-                SELECT
-                    s.id,
-                    s.title,
-                    s.created_at,
-                    COALESCE(MAX(m.created_at), s.created_at) AS updated_at,
-                    COUNT(m.id) AS message_count,
-                    (
-                        SELECT m2.content
-                        FROM messages m2
-                        WHERE m2.session_id = s.id AND m2.role = 'user'
-                        ORDER BY m2.id ASC
-                        LIMIT 1
-                    ) AS first_user_message
-                FROM sessions s
-                LEFT JOIN messages m ON m.session_id = s.id
-                GROUP BY s.id
-                ORDER BY
-                    COALESCE(MAX(m.created_at), s.created_at) DESC,
-                    COALESCE(MAX(m.id), 0) DESC,
-                    s.rowid DESC
-                LIMIT ?
-                """,
+                f"{_SESSION_SUMMARY} GROUP BY s.id ORDER BY s.pinned DESC, {_NEWEST_FIRST} LIMIT ?",
                 (limit,),
             ).fetchall()
         return [self._row_to_session_summary(row) for row in rows]
@@ -407,35 +416,105 @@ class MemoryStore:
         """Return summary metadata for a single session, or None if not found."""
         with self._lock, closing(self._connect()) as conn:
             row = conn.execute(
-                """
-                SELECT
-                    s.id,
-                    s.title,
-                    s.created_at,
-                    COALESCE(MAX(m.created_at), s.created_at) AS updated_at,
-                    COUNT(m.id) AS message_count,
-                    (
-                        SELECT m2.content
-                        FROM messages m2
-                        WHERE m2.session_id = s.id AND m2.role = 'user'
-                        ORDER BY m2.id ASC
-                        LIMIT 1
-                    ) AS first_user_message
-                FROM sessions s
-                LEFT JOIN messages m ON m.session_id = s.id
-                WHERE s.id = ?
-                GROUP BY s.id
-                """,
-                (session_id,),
+                f"{_SESSION_SUMMARY} WHERE s.id = ? GROUP BY s.id", (session_id,)
             ).fetchone()
-        if row is None:
-            return None
-        return self._row_to_session_summary(row)
+        return self._row_to_session_summary(row) if row is not None else None
 
     def get_latest_session_id(self) -> str | None:
         """Return the ID of the most recently active session, or None if empty."""
-        sessions = self.list_sessions(limit=1)
-        return sessions[0].id if sessions else None
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                f"{_SESSION_SUMMARY} GROUP BY s.id ORDER BY {_NEWEST_FIRST} LIMIT 1"
+            ).fetchone()
+        return str(row["id"]) if row is not None else None
+
+    def update_session(
+        self, session_id: str, *, title: str | None = None, pinned: bool | None = None
+    ) -> bool:
+        """Rename or pin a session; return whether it exists."""
+        with self._lock, closing(self._connect()) as conn, conn:
+            cursor = conn.execute(
+                "UPDATE sessions SET title = COALESCE(?, title), pinned = COALESCE(?, pinned) "
+                "WHERE id = ?",
+                (title, pinned, session_id),
+            )
+            return cursor.rowcount > 0
+
+    def search_messages(
+        self, query: str, limit: int, *, exclude_session: str | None = None, words: int = 24
+    ) -> list[Match]:
+        """Return the messages that best match an FTS5 query."""
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT m.id, m.session_id, m.created_at, s.title,
+                       snippet(messages_fts, 0, ?, ?, '…', {words}) AS snippet
+                FROM messages_fts
+                JOIN messages m ON m.id = messages_fts.rowid
+                JOIN sessions s ON s.id = m.session_id
+                WHERE messages_fts MATCH ? AND m.session_id IS NOT ?
+                ORDER BY messages_fts.rank, m.id DESC
+                LIMIT ?
+                """,
+                (MARK_START, MARK_END, query, exclude_session, limit),
+            ).fetchall()
+        return [
+            Match(
+                id=row["session_id"],
+                title=row["title"] or "",
+                date=row["created_at"],
+                snippet=row["snippet"],
+                message_id=row["id"],
+            )
+            for row in rows
+        ]
+
+    def search_titles(self, text: str, limit: int) -> list[Match]:
+        """Return the newest chats whose title contains every word typed."""
+        words = re.findall(r"\w+", text.casefold())
+        if not words:
+            return []
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                f"{_SESSION_SUMMARY} GROUP BY s.id ORDER BY {_NEWEST_FIRST}"
+            ).fetchall()
+        found = (self._row_to_session_summary(row) for row in rows)
+        return [
+            Match(id=item.id, title=item.title or "", date=item.updated_at, snippet="")
+            for item in found
+            if all(word in (item.title or "").casefold() for word in words)
+        ][:limit]
+
+    def search_memories(self, query: str, limit: int) -> list[Match]:
+        """Return the saved memories that best match an FTS5 query, in full."""
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT m.id, m.created_at, highlight(memories_fts, 0, ?, ?) AS snippet
+                FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid
+                WHERE memories_fts MATCH ? ORDER BY memories_fts.rank, m.id DESC LIMIT ?
+                """,
+                (MARK_START, MARK_END, query, limit),
+            ).fetchall()
+        return [
+            Match(id=str(row["id"]), date=row["created_at"], snippet=row["snippet"])
+            for row in rows
+        ]
+
+    def get_messages_around(self, session_id: str, message_id: int) -> list[dict[str, Any]]:
+        """Return a message with the one before and the one after it."""
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT id, role, content FROM messages WHERE id IN (
+                    (SELECT MAX(id) FROM messages WHERE session_id = ?1 AND id < ?2),
+                    ?2,
+                    (SELECT MIN(id) FROM messages WHERE session_id = ?1 AND id > ?2)
+                ) ORDER BY id
+                """,
+                (session_id, message_id),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def delete_session(self, session_id: str) -> bool:
         """Delete a session and cascade-delete its messages; return True if deleted."""

@@ -11,6 +11,7 @@ import type {
   CodingJobRecord,
   ConfirmRequest,
   EffortMode,
+  HistoryActions,
   MCPServerPatch,
   MCPServerStatus,
   MCPServerUpsertPayload,
@@ -30,6 +31,7 @@ import type {
 } from "../lib/types";
 import { useActivity } from "./useActivity";
 import { useCodingJobs } from "./useCodingJobs";
+import { useHistoryActions } from "./useHistoryActions";
 import { useMcpServers } from "./useMcpServers";
 import { useSettingsActions } from "./useSettingsActions";
 
@@ -93,6 +95,7 @@ export interface UseAlfredResult {
   selectSession: (sessionId: string) => Promise<void>;
   startNewChat: () => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
+  history: HistoryActions;
   refreshMcpServers: () => Promise<void>;
   addMcpServers: (payload: MCPServerUpsertPayload) => Promise<void>;
   reloadMcpServer: (name: string) => Promise<void>;
@@ -728,7 +731,12 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
 
         if (hydrateIfEmpty && !hasHydratedSessionRef.current) {
           hasHydratedSessionRef.current = true;
-          const targetId = res.active_session_id ?? res.sessions[0]?.id ?? null;
+          // Pinned chats come first in the list, so the first one isn't always the latest.
+          const latest = res.sessions.reduce<SessionSummary | null>(
+            (best, item) => (best && best.updated_at >= item.updated_at ? best : item),
+            null,
+          );
+          const targetId = res.active_session_id ?? latest?.id ?? null;
           if (
             targetId &&
             sessionIdRef.current === null &&
@@ -825,6 +833,8 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     },
     [setActiveSession],
   );
+
+  const history = useHistoryActions(clientRef, refreshSessions);
 
   const resolveConfirm = useCallback<ResolveConfirm>(async (requestId, approved, optionId) => {
     const client = clientRef.current;
@@ -934,6 +944,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     selectSession,
     startNewChat,
     deleteSession,
+    history,
     refreshMcpServers,
     addMcpServers,
     reloadMcpServer,

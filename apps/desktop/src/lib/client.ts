@@ -14,7 +14,9 @@ import type {
   ModelTestResult,
   PermissionKind,
   PermissionsStatus,
+  SearchResults,
   SessionMessagesResponse,
+  SessionSummary,
   SessionsResponse,
   SettingsSnapshot,
   SidecarConnection,
@@ -319,6 +321,24 @@ export class AlfredClient {
       )}`,
       { method: "POST" },
     );
+  }
+
+  updateSession(
+    sessionId: string,
+    patch: { title?: string; pinned?: boolean },
+  ): Promise<{ session: SessionSummary }> {
+    return this.request(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  searchHistory(text: string): Promise<SearchResults> {
+    return this.request(`/api/search?q=${encodeURIComponent(text)}`);
+  }
+
+  openNote(name: string): Promise<{ opened: boolean }> {
+    return this.request("/api/notes/open", { method: "POST", body: JSON.stringify({ name }) });
   }
 
   newSession(): Promise<{ session_id: null }> {

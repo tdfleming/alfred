@@ -1,6 +1,6 @@
 # Phase B, step 3: Search Chats, Notes and Memories
 
-**Status:** proposed.
+**Status:** built in 0.12.0.
 
 ## Goal
 
