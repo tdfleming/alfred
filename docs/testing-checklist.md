@@ -34,6 +34,12 @@ Tick each one off, or note what went wrong. Update Alfred first, in **Settings �
 - [ ] In a long chat, ask about something from near the beginning. Alfred remembers it.
 - [ ] Replies in a long chat still start quickly.
 
+## More truthful and shorter replies (0.8.0)
+
+- [ ] Ask a question by voice. The answer is a few short sentences, with no symbols read aloud.
+- [ ] Ask Alfred to save a note or remember something, then check that it was really saved.
+- [ ] Note anything Alfred gets wrong, so it can become a new evaluation case.
+
 ## Earlier items
 
 - [ ] **Settings → Voice → Hear this voice** plays the chosen voice.

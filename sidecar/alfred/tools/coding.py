@@ -715,7 +715,10 @@ class CodingToolProvider:
                         },
                         "project": {
                             "type": "string",
-                            "description": "Optional project name/path (defaults to active_project).",
+                            "description": (
+                                "Project name or path. Always pass it if the user names one; "
+                                "without it, the active project is used."
+                            ),
                         },
                         "resume_session_id": {
                             "type": "string",
@@ -754,7 +757,10 @@ class CodingToolProvider:
                         },
                         "project": {
                             "type": "string",
-                            "description": "Optional project name/path (defaults to active_project).",
+                            "description": (
+                                "Project name or path. Always pass it if the user names one; "
+                                "without it, the active project is used."
+                            ),
                         },
                         "resume_session_id": {
                             "type": "string",

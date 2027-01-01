@@ -448,8 +448,8 @@ def test_04_fuzzy_wake_word_followup_window_and_voice_listen_trigger(tmp_path: P
     seen_turns: list[str] = []
 
     def _chat_handler(call: dict[str, Any]) -> list[ChatChunk]:
-        seen_turns.append(call["messages"][-1]["content"])
-        return [ChatChunk(delta_text="Done, sir.")]
+        seen_turns.append(call["messages"][-1]["content"].split("\n\n(Spoken request:")[0])
+        return [ChatChunk(delta_text="Very good, sir.")]
 
     splash = _StubSplashClient(chat_handler=_chat_handler)
     app = create_app(
@@ -509,7 +509,7 @@ def test_05_aec_barge_in_ignores_short_noise_and_interrupts_on_sustained_speech(
     turns: list[str] = []
 
     def _chat_handler(call: dict[str, Any]) -> list[ChatChunk]:
-        turns.append(call["messages"][-1]["content"])
+        turns.append(call["messages"][-1]["content"].split("\n\n(Spoken request:")[0])
         if len(turns) == 1:
             return [ChatChunk(delta_text="Once upon a time in London, ")]
         return [ChatChunk(delta_text="Understood.")]
@@ -554,7 +554,7 @@ def test_05_aec_barge_in_ignores_short_noise_and_interrupts_on_sustained_speech(
         for _ in range(40):
             pipeline.handle_audio_frame(_make_audio_frame(20.0, 0.001), rms=0.001)
         _wait_until(lambda: len(turns) == 2)
-        assert turns[1] == "actually stop and check time"
+        assert turns[1].startswith("actually stop and check time")
 
         # Ambiguous voice confirmation ("maybe later") never approves a pending confirmation.
         assert parse_voice_confirmation("maybe later", destructive=True) is None
