@@ -1,4 +1,4 @@
-"""Coding agent dispatcher (agy & claude) with async job tracking and Rex handoff."""
+"""Coding jobs for agy and claude: progress, separate copies, tests, review and Rex handoff."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import json
 import logging
 import os
 import shutil
-import signal
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import datetime, timezone
@@ -18,19 +18,46 @@ from typing import Any, Literal
 from alfred.brain.memory import CodingJobRecord, MemoryStore
 from alfred.config import Settings
 from alfred.tools.approvals import PRIVATE_AND_UNTRUSTED, ApprovalScope, display_path
+from alfred.tools.coding_agents import (
+    STREAM_LIMIT,
+    AcpAgent,
+    AgentResult,
+    drain,
+    run_printing_agent,
+    stop_process,
+)
 from alfred.tools.registry import Tool
 from alfred.tools.rex import RexClient, RexError, build_tool_env
 from alfred.tools.safety import SafetyGuard, SafetyTier
+from alfred.tools.worktrees import (
+    MAX_DIFF_CHARS,
+    CopyError,
+    Project,
+    WorkCopy,
+    changed_files,
+    find_warnings,
+    folder_size,
+    look_at,
+    make_copy,
+    put_in_project,
+    read_diff,
+    remove_copy,
+    snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
-_SUBPROCESS_STREAM_LIMIT = 8 * 1024 * 1024
 # Together these must stay under the desktop shell's 2s /api/stop timeout.
 _EMERGENCY_GRACE_SECONDS = 0.5
 _EMERGENCY_SETTLE_SECONDS = 0.75
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "timed_out"})
 _ACTIVE_PROJECT_KEY = "active_project"
 _VALID_AGENTS = frozenset({"agy", "claude"})
+_MAX_STEPS = 100
+# Steps can come quickly, and each update sends the whole job to the app.
+_STEP_UPDATE_SECONDS = 0.4
+_MAX_TEST_CHARS = 20_000
+_MAX_MODEL_DIFF_CHARS = 20_000
 _CLOUD_NOTE = "Files from this project may be sent to the agent's cloud service."
 
 JobUpdateCallback = Callable[[CodingJobRecord, bool], Awaitable[None] | None]
@@ -40,9 +67,17 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def normalize_agent_name(agent: str | None, settings: Settings) -> Literal["agy", "claude"]:
-    """Validate and normalize the requested coding agent name, defaulting from settings."""
-    raw = (agent or settings.coding.default_agent or "agy").strip().lower()
+def project_settings(project_path: str | None, settings: Settings) -> dict[str, Any]:
+    """Return what the user saved for a project: agent, setup, test and minutes."""
+    return settings.coding.projects.get(project_path or "", {})
+
+
+def normalize_agent_name(
+    agent: str | None, settings: Settings, project_path: str | None = None
+) -> Literal["agy", "claude"]:
+    """Validate the requested agent, or use the one saved for the project or in general."""
+    saved = project_settings(project_path, settings).get("agent")
+    raw = (agent or saved or settings.coding.default_agent or "agy").strip().lower()
     if raw not in _VALID_AGENTS:
         raise ValueError(f"Unsupported coding agent {agent!r}; expected 'agy' or 'claude'.")
     return raw  # type: ignore[return-value]
@@ -211,6 +246,11 @@ def parse_cli_json_output(raw_stdout: str) -> tuple[str, str | None]:
     return (text, session_id)
 
 
+def _as_argument(prompt: str) -> str:
+    """Keep a prompt that starts with a dash from being read as an option."""
+    return f" {prompt}" if prompt.startswith("-") else prompt
+
+
 def build_cli_command(
     agent: Literal["agy", "claude"],
     binary: str,
@@ -218,27 +258,26 @@ def build_cli_command(
     *,
     mode: Literal["plan", "edit"],
     resume_session_id: str | None = None,
+    test_command: str = "",
 ) -> list[str]:
     """Construct the non-interactive subprocess argv for agy or claude."""
     if agent == "agy":
-        argv = [binary, "--output-format", "json"]
-        if mode == "plan":
-            argv.extend(["--mode", "plan", "--sandbox"])
-        else:
-            argv.extend(["--mode", "accept-edits"])
+        if mode == "edit":
+            return [binary, "acp"]  # The prompt is sent over the protocol.
+        argv = [binary, "--output-format", "json", "--mode", "plan", "--sandbox"]
         if resume_session_id and resume_session_id.strip():
             argv.extend(["--resume", resume_session_id.strip()])
-        argv.extend(["--print", prompt])
+        argv.extend(["--print", _as_argument(prompt)])
         return argv
 
-    argv = [binary, "--output-format", "json"]
-    if mode == "plan":
-        argv.extend(["--permission-mode", "plan"])
-    else:
-        argv.extend(["--permission-mode", "acceptEdits"])
+    argv = [binary, "--output-format", "stream-json", "--verbose"]
+    argv.extend(["--permission-mode", "plan" if mode == "plan" else "acceptEdits"])
+    # These characters have a meaning of their own in a rule.
+    if mode == "edit" and test_command and not set(test_command) & set("(),*"):
+        argv.extend(["--allowedTools", f"Bash({test_command})"])
     if resume_session_id and resume_session_id.strip():
         argv.extend(["--resume", resume_session_id.strip()])
-    argv.extend(["-p", prompt])
+    argv.extend(["-p", _as_argument(prompt)])
     return argv
 
 
@@ -260,50 +299,6 @@ def _build_interactive_command(
     return argv
 
 
-async def _terminate_process_group(proc: asyncio.subprocess.Process) -> None:
-    if proc.returncode is not None:
-        return
-    try:
-        pgid = os.getpgid(proc.pid)
-        os.killpg(pgid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError, OSError):
-        try:
-            proc.terminate()
-        except ProcessLookupError:
-            return
-
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=3.0)
-        return
-    except asyncio.TimeoutError:
-        pass
-
-    try:
-        pgid = os.getpgid(proc.pid)
-        os.killpg(pgid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            return
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=2.0)
-    except (asyncio.TimeoutError, ProcessLookupError):
-        pass
-
-
-async def _kill_process_group_fast(proc: asyncio.subprocess.Process) -> None:
-    """SIGTERM a job's process group, then SIGKILL whatever is left after a short grace."""
-    # Jobs are spawned with start_new_session=True, so the group ID is the leader's PID.
-    with suppress(ProcessLookupError, PermissionError):
-        os.killpg(proc.pid, signal.SIGTERM)
-    with suppress(asyncio.TimeoutError):
-        await asyncio.wait_for(proc.wait(), timeout=_EMERGENCY_GRACE_SECONDS)
-    # Unconditional: children can outlive a leader that exited on SIGTERM.
-    with suppress(ProcessLookupError, PermissionError):
-        os.killpg(proc.pid, signal.SIGKILL)
-
-
 class CodingJobManager:
     """Runs, tracks, cancels, and hands off agy/claude coding jobs."""
 
@@ -320,10 +315,15 @@ class CodingJobManager:
         self.safety_guard = safety_guard
         self.rex_client = rex_client
         self.on_job_updated = on_job_updated
+        self.copies_root = settings.resolved_data_dir.resolve() / "worktrees"
         self._tasks: dict[str, asyncio.Task[CodingJobRecord]] = {}
         self._procs: dict[str, asyncio.subprocess.Process] = {}
+        self._talks: dict[str, AcpAgent] = {}
         self._cancelled_ids: set[str] = set()
         self._background_ids: set[str] = set()
+        # Jobs whose copy is being used or deleted.
+        self._choosing: set[str] = set()
+        self._updates: set[asyncio.Task[None]] = set()
 
     async def start(self) -> None:
         """Mark any orphaned running jobs from a previous sidecar process as failed."""
@@ -333,12 +333,10 @@ class CodingJobManager:
 
     async def aclose(self) -> None:
         """Terminate any still-running coding job subprocesses on shutdown."""
-        job_ids = list(self._tasks.keys())
-        for job_id in job_ids:
-            proc = self._procs.get(job_id)
-            if proc is not None:
-                await _terminate_process_group(proc)
         tasks = list(self._tasks.values())
+        await asyncio.gather(
+            *(stop_process(proc) for proc in list(self._procs.values())), return_exceptions=True
+        )
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -370,7 +368,7 @@ class CodingJobManager:
         wait_inline: bool | None = None,
     ) -> tuple[CodingJobRecord, bool]:
         """Spawn a coding CLI job, optionally waiting inline for plan mode."""
-        agent_name = normalize_agent_name(agent, self.settings)
+        agent_name = normalize_agent_name(agent, self.settings, str(Path(project_path).resolve()))
         binary = resolve_agent_binary(agent_name, self.settings)
         if not binary:
             raise FileNotFoundError(
@@ -391,15 +389,6 @@ class CodingJobManager:
             raise FileNotFoundError(f"Project directory does not exist: {resolved_dir}")
 
         should_wait = (mode == "plan") if wait_inline is None else bool(wait_inline)
-        argv = build_cli_command(
-            agent_name,
-            binary,
-            clean_prompt,
-            mode=mode,
-            resume_session_id=resume_session_id,
-        )
-        env = build_tool_env(self.rex_client.binary_path())
-
         job = self.memory.create_coding_job(
             agent=agent_name,
             mode=mode,
@@ -409,9 +398,7 @@ class CodingJobManager:
             cli_session_id=resume_session_id.strip() if resume_session_id else None,
         )
         await self._emit_update(job, announce=False)
-
-        task = asyncio.create_task(self._run_job(job.id, argv, resolved_dir, env))
-        self._tasks[job.id] = task
+        task = self._begin(job.id, lambda: self._work(job.id, binary, clean_prompt))
 
         if not should_wait:
             self._background_ids.add(job.id)
@@ -426,98 +413,328 @@ class CodingJobManager:
             current = self.memory.get_coding_job(job.id) or job
             return current, True
 
+    def _begin(
+        self, job_id: str, work: Callable[[], Awaitable[dict[str, Any]]]
+    ) -> asyncio.Task[CodingJobRecord]:
+        task = asyncio.create_task(self._run_job(job_id, work))
+        self._tasks[job_id] = task
+        return task
+
     async def _run_job(
-        self,
-        job_id: str,
-        argv: list[str],
-        cwd: str,
-        env: dict[str, str],
+        self, job_id: str, work: Callable[[], Awaitable[dict[str, Any]]]
     ) -> CodingJobRecord:
-        timeout = max(1.0, float(self.settings.coding.job_timeout_seconds))
-        proc: asyncio.subprocess.Process | None = None
-        status = "failed"
-        output = ""
-        error = ""
-        exit_code: int | None = None
-        cli_session_id: str | None = None
-
+        """Do one round of work on a job, and record how it ended."""
+        fields: dict[str, Any] = {"status": "failed"}
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *argv,
-                cwd=cwd,
-                env=env,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
-                limit=_SUBPROCESS_STREAM_LIMIT,
-            )
-            self._procs[job_id] = proc
-            if job_id in self._cancelled_ids:
-                await _terminate_process_group(proc)
-                status = "cancelled"
-                error = "Cancelled by user."
-            else:
-                try:
-                    stdout_b, stderr_b = await asyncio.wait_for(
-                        proc.communicate(), timeout=timeout
-                    )
-                except asyncio.TimeoutError:
-                    await _terminate_process_group(proc)
-                    status = "timed_out"
-                    error = f"Job timed out after {timeout:.0f}s."
-                    exit_code = proc.returncode
-                else:
-                    exit_code = proc.returncode
-                    stdout_text = stdout_b.decode("utf-8", errors="replace")
-                    stderr_text = stderr_b.decode("utf-8", errors="replace").strip()
-                    if job_id in self._cancelled_ids:
-                        status = "cancelled"
-                        error = "Cancelled by user."
-                    else:
-                        parsed_answer, parsed_sid = parse_cli_json_output(stdout_text)
-                        cli_session_id = parsed_sid
-                        output = self.safety_guard.redact_text(parsed_answer)
-                        if exit_code == 0:
-                            status = "completed"
-                        else:
-                            status = "failed"
-                            raw_err = stderr_text or f"Process exited with code {exit_code}."
-                            error = self.safety_guard.redact_text(raw_err)
+            fields = await work()
         except asyncio.CancelledError:
-            if proc is not None:
-                await _terminate_process_group(proc)
-            status = "cancelled"
-            error = "Cancelled."
+            fields = {"status": "cancelled", "error": "Cancelled."}
             raise
+        except TimeoutError:
+            fields = {"status": "timed_out", "error": "The job reached its time limit."}
+        except CopyError as exc:
+            fields = {"status": "failed", "error": self.safety_guard.redact_text(str(exc))}
         except Exception as exc:
-            status = "failed"
-            error = self.safety_guard.redact_text(f"{type(exc).__name__}: {exc}")
-        finally:
-            self._procs.pop(job_id, None)
-            self._tasks.pop(job_id, None)
-            was_backgrounded = job_id in self._background_ids
-            self._background_ids.discard(job_id)
-            if job_id in self._cancelled_ids and status != "cancelled":
-                status = "cancelled"
-                error = error or "Cancelled by user."
-            self._cancelled_ids.discard(job_id)
-
-            update_fields: dict[str, Any] = {
-                "status": status,
-                "output": output,
-                "error": error,
-                "exit_code": exit_code,
-                "finished_at": _utc_now_iso(),
+            logger.exception("Coding job %s failed", job_id)
+            fields = {
+                "status": "failed",
+                "error": self.safety_guard.redact_text(f"{type(exc).__name__}: {exc}"),
             }
-            if cli_session_id:
-                update_fields["cli_session_id"] = cli_session_id
-            updated = self.memory.update_coding_job(job_id, **update_fields)
+        finally:
+            self._tasks.pop(job_id, None)
+            announce = job_id in self._background_ids
+            self._background_ids.discard(job_id)
+            if job_id in self._cancelled_ids:
+                fields = {**fields, "status": "cancelled", "error": "Cancelled by user."}
+            self._cancelled_ids.discard(job_id)
+            updated = self.memory.update_coding_job(job_id, **fields, finished_at=_utc_now_iso())
             if updated is not None:
-                await self._emit_update(updated, announce=was_backgrounded)
+                await self._emit_update(updated, announce=announce)
 
         result = self.memory.get_coding_job(job_id)
         assert result is not None
         return result
+
+    def _time_limit(self, job: CodingJobRecord) -> float:
+        minutes = project_settings(job.project_path, self.settings).get("minutes")
+        return max(1.0, float(minutes * 60 if minutes else self.settings.coding.job_timeout_seconds))
+
+    def _step_recorder(self, job_id: str) -> Callable[[str], None]:
+        """Return a function that saves a step, and tells the app at most a few times a second."""
+        job = self.memory.get_coding_job(job_id)
+        steps = list(job.steps) if job is not None else []
+        last = 0.0
+        waiting = False
+
+        async def tell() -> None:
+            nonlocal last, waiting
+            await asyncio.sleep(max(0.0, last + _STEP_UPDATE_SECONDS - time.monotonic()))
+            last, waiting = time.monotonic(), False
+            # As it is now, so that the newest step is never held back.
+            current = self.memory.get_coding_job(job_id)
+            if current is not None and current.status == "running":
+                await self._emit_update(current)
+
+        def record(step: str) -> None:
+            nonlocal waiting
+            steps.append(self.safety_guard.redact_text(step))
+            del steps[:-_MAX_STEPS]
+            self.memory.update_coding_job(job_id, steps=steps)
+            if not waiting:
+                waiting = True
+                task = asyncio.create_task(tell())
+                self._updates.add(task)
+                task.add_done_callback(self._updates.discard)
+
+        return record
+
+    async def _spawn(self, job_id: str, argv: list[str], cwd: str, *, talk: bool = False) -> asyncio.subprocess.Process:
+        env = build_tool_env(self.rex_client.binary_path())
+        # Otherwise running Python leaves files that look like the agent's work.
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=cwd,
+            env=env,
+            stdin=asyncio.subprocess.PIPE if talk else asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+            limit=STREAM_LIMIT,
+        )
+        self._procs[job_id] = proc
+        if job_id in self._cancelled_ids:
+            await stop_process(proc)
+        return proc
+
+    async def _run_agent(
+        self, job: CodingJobRecord, binary: str, prompt: str, cwd: str, on_step: Callable[[str], None]
+    ) -> AgentResult:
+        test = project_settings(job.project_path, self.settings).get("test", "")
+        mode: Literal["plan", "edit"] = "plan" if job.mode == "plan" else "edit"
+        talks = job.agent == "agy" and mode == "edit"
+        argv = build_cli_command(
+            "agy" if job.agent == "agy" else "claude", binary, prompt, mode=mode,
+            resume_session_id=job.cli_session_id, test_command=test,
+        )
+        proc = await self._spawn(job.id, argv, cwd, talk=talks)
+        try:
+            async with asyncio.timeout(self._time_limit(job)):
+                if not talks:
+                    return await run_printing_agent(
+                        proc, cwd=cwd, on_step=on_step, parse=parse_cli_json_output
+                    )
+                agent = AcpAgent(
+                    proc, cwd, on_step, allowed=frozenset({test} if test else ()),
+                    session_id=job.cli_session_id,
+                )
+                self._talks[job.id] = agent
+                return await agent.run(prompt)
+        except TimeoutError:
+            if (agent := self._talks.get(job.id)) is not None:
+                await agent.cancel()
+            raise
+        finally:
+            self._talks.pop(job.id, None)
+            await stop_process(proc)
+            self._procs.pop(job.id, None)
+
+    async def _run_command(self, job: CodingJobRecord, command: str, cwd: str) -> dict[str, Any]:
+        """Run a command the user saved for a project."""
+        allowed, reason = self.safety_guard.check_shell_command(command, cwd)
+        if not allowed:
+            return {"command": command, "passed": False, "output": reason}
+        proc = await self._spawn(job.id, ["/bin/zsh", "-c", f"exec 2>&1; {command}"], cwd)
+        assert proc.stdout is not None
+        output = asyncio.create_task(drain(proc.stdout, _MAX_TEST_CHARS))
+        note = ""
+        try:
+            async with asyncio.timeout(self._time_limit(job)):
+                code = await proc.wait()
+        except TimeoutError:
+            code, note = None, "\nIt was stopped at the time limit."
+        finally:
+            await stop_process(proc)
+            self._procs.pop(job.id, None)
+        try:
+            async with asyncio.timeout(2.0):
+                text = await output
+        except TimeoutError:
+            text = ""
+        return {
+            "command": command, "passed": code == 0,
+            "output": self.safety_guard.redact_text((text + note).strip()),
+        }
+
+    async def _work(self, job_id: str, binary: str, prompt: str) -> dict[str, Any]:
+        """Prepare a copy if needed, let the agent work, then look at what it did."""
+        job = self.memory.get_coding_job(job_id)
+        assert job is not None
+        step = self._step_recorder(job_id)
+        copy = WorkCopy.model_validate(job.work_copy) if job.work_copy else None
+        saved = project_settings(job.project_path, self.settings)
+        project = await asyncio.to_thread(self.look_at, job.project_path) if job.mode == "edit" else None
+        if copy is None and project is not None:
+            step("Making a separate copy of the project")
+            copy = await make_copy(project, job.id, self.copies_root)
+            self.memory.update_coding_job(job_id, work_copy=copy.model_dump())
+            if (setup := saved.get("setup")) and job_id not in self._cancelled_ids:
+                step(f"Setting up: {setup}")
+                ready = await self._run_command(job, setup, copy.work_folder)
+                if not ready["passed"]:
+                    return {"status": "failed", "error": f"The setup command failed.\n{ready['output']}"}
+        if job_id in self._cancelled_ids:
+            return {"status": "cancelled"}
+
+        cwd = copy.work_folder if copy is not None else job.project_path
+        try:
+            ended = await self._run_agent(job, binary, prompt, cwd, step)
+        except TimeoutError:
+            # What it managed to do can still be looked at.
+            return {
+                "status": "timed_out",
+                "error": f"The job reached its time limit of {self._time_limit(job) / 60:g} minutes.",
+                "snapshot": await snapshot(copy) if copy is not None else "",
+            }
+        fields: dict[str, Any] = {
+            "status": ended.status,
+            "output": self.safety_guard.redact_text(ended.answer),
+            "error": self.safety_guard.redact_text(ended.error),
+        }
+        if ended.session_id:
+            fields["cli_session_id"] = ended.session_id
+            self.memory.update_coding_job(job_id, cli_session_id=ended.session_id)
+        if copy is not None:
+            fields |= await self._look_over(
+                job, copy, step, test=ended.status == "completed" and job_id not in self._cancelled_ids
+            )
+        return fields
+
+    async def _look_over(
+        self, job: CodingJobRecord, copy: WorkCopy, step: Callable[[str], None], *, test: bool
+    ) -> dict[str, Any]:
+        """Record the files as they are, then run the project's tests on them."""
+        tree = await snapshot(copy)
+        command = project_settings(job.project_path, self.settings).get("test")
+        tests = None
+        if test and command:
+            step(f"Running your tests: {command}")
+            tests = await self._run_command(job, command, copy.work_folder)
+        return {"snapshot": tree, "tests": tests}
+
+    def look_at(self, project_path: str) -> Project | None:
+        """Return the git project to copy, or None if the folder will be edited directly."""
+        project = look_at(project_path)
+        if project is None or not self.safety_guard.check_path_access(project.repo)[0]:
+            return None
+        return project
+
+    def _finished_with_copy(self, job_id: str) -> tuple[CodingJobRecord, WorkCopy]:
+        job = self.memory.get_coding_job(job_id)
+        if job is None:
+            raise KeyError(f"Coding job '{job_id}' not found.")
+        if job_id in self._tasks or job_id in self._choosing or job.status not in _TERMINAL_STATUSES:
+            raise CopyError("The job is still running.")
+        if job.work_copy is None:
+            raise CopyError(
+                f"The changes were already {job.outcome}." if job.outcome
+                else "This job has no separate copy. It worked in the project folder itself."
+            )
+        return job, WorkCopy.model_validate(job.work_copy)
+
+    async def send_back(self, job_id: str, prompt: str) -> CodingJobRecord:
+        """Continue a finished job in the same copy and conversation."""
+        job, _copy = self._finished_with_copy(job_id)
+        comment = prompt.strip()
+        if not comment:
+            raise ValueError("Say what to change.")
+        binary = resolve_agent_binary(job.agent, self.settings)
+        if not binary:
+            raise FileNotFoundError(f"Coding agent CLI '{job.agent}' not found.")
+        updated = self._restart(
+            job, prompt=f"{job.prompt}\n\nSent back: {self.safety_guard.redact_text(comment)}"
+        )
+        self._background_ids.add(job_id)
+        self._begin(job_id, lambda: self._work(job_id, binary, comment))
+        await self._emit_update(updated)
+        return updated
+
+    async def check_again(self, job_id: str) -> CodingJobRecord:
+        """Look at the copy as it is now, and run the tests again."""
+        job, copy = self._finished_with_copy(job_id)
+        before = {"status": job.status, "error": job.error}
+        updated = self._restart(job)
+
+        async def check() -> dict[str, Any]:
+            return before | await self._look_over(job, copy, self._step_recorder(job_id), test=True)
+
+        self._begin(job_id, check)
+        await self._emit_update(updated)
+        return updated
+
+    def _restart(self, job: CodingJobRecord, **fields: Any) -> CodingJobRecord:
+        updated = self.memory.update_coding_job(
+            job.id, status="running", error="", snapshot="", tests=None,
+            started_at=_utc_now_iso(), finished_at=None, **fields,
+        )
+        assert updated is not None
+        return updated
+
+    async def review(self, job_id: str, *, path: str | None = None) -> dict[str, Any]:
+        """Return what a finished job changed, as read from git."""
+        job, copy = self._finished_with_copy(job_id)
+        tree = job.snapshot
+        if not tree:
+            tree = await snapshot(copy)
+            self.memory.update_coding_job(job_id, snapshot=tree)
+        files = await changed_files(copy, tree)
+        diff = await read_diff(copy, tree)
+        warnings = find_warnings(files, diff, lambda text: self.safety_guard.redact_text(text) != text)
+        if path is not None:
+            diff = await read_diff(copy, tree, path)
+        return {
+            "snapshot": tree,
+            "files": [item.model_dump() for item in files],
+            "diff": diff[:MAX_DIFF_CHARS],
+            "diff_cut": len(diff) > MAX_DIFF_CHARS,
+            "warnings": warnings,
+            "tests": job.tests,
+            "test_command": project_settings(job.project_path, self.settings).get("test", ""),
+        }
+
+    async def size_of_copy(self, job_id: str) -> int:
+        """Return how much space a job's copy uses."""
+        _job, copy = self._finished_with_copy(job_id)
+        return await asyncio.to_thread(folder_size, copy.folder)
+
+    async def choose(self, job_id: str, *, use: str | None) -> CodingJobRecord:
+        """Put the reviewed changes in the project, or drop them. Either way, delete the copy.
+
+        `use` names the snapshot the user looked at. Only the user may call this, by a click.
+        """
+        job, copy = self._finished_with_copy(job_id)
+        if use is not None and use != job.snapshot:
+            raise CopyError("The changes are not the ones you looked at. Review them again.")
+        self._choosing.add(job_id)
+        try:
+            if use is not None:
+                await put_in_project(copy, use)
+                # Recorded first, so that they can't be used twice if deleting the copy fails.
+                self.memory.update_coding_job(job_id, outcome="used", work_copy=None)
+            try:
+                await remove_copy(copy, self.copies_root)
+            except (CopyError, OSError):
+                if use is None:
+                    raise
+                logger.exception("Could not delete the copy in %s", copy.folder)
+            updated = self.memory.update_coding_job(
+                job_id, outcome="used" if use is not None else "discarded", work_copy=None
+            )
+        finally:
+            self._choosing.discard(job_id)
+        assert updated is not None
+        await self._emit_update(updated)
+        return updated
 
     async def cancel_job(self, job_id: str) -> CodingJobRecord | None:
         """Cancel a running coding job and terminate its process group."""
@@ -528,9 +745,11 @@ class CodingJobManager:
             return existing
 
         self._cancelled_ids.add(job_id)
+        if (agent := self._talks.get(job_id)) is not None:
+            await agent.cancel()
         proc = self._procs.get(job_id)
         if proc is not None:
-            await _terminate_process_group(proc)
+            await stop_process(proc)
 
         task = self._tasks.get(job_id)
         if task is not None and not task.done():
@@ -562,7 +781,7 @@ class CodingJobManager:
             self._background_ids.discard(job_id)
         procs = [self._procs[jid] for jid in running if jid in self._procs]
         await asyncio.gather(
-            *(_kill_process_group_fast(proc) for proc in procs), return_exceptions=True
+            *(stop_process(proc, _EMERGENCY_GRACE_SECONDS) for proc in procs), return_exceptions=True
         )
         # Let _run_job persist the cancelled status; it finishes in the background if slower.
         await asyncio.wait(running.values(), timeout=_EMERGENCY_SETTLE_SECONDS)
@@ -610,6 +829,11 @@ class CodingJobManager:
             if resume_session_id is not None
             else (linked_job.cli_session_id if linked_job else None)
         )
+        folder = resolved_project
+        if linked_job is not None and linked_job.work_copy is not None:
+            folder = WorkCopy.model_validate(linked_job.work_copy).work_folder
+        elif linked_job is not None and linked_job.outcome and resume_session_id is None:
+            sid = None  # The agent keeps conversations by folder, and that one is gone.
         cmd = _build_interactive_command(
             agent_name,
             binary,
@@ -619,7 +843,7 @@ class CodingJobManager:
         project_name = Path(resolved_project).name or "project"
         tab_label = (label or "").strip() or f"{agent_name}-{project_name}"
         opened = await self.rex_client.open_tab(
-            cwd=resolved_project,
+            cwd=folder,
             label=tab_label,
             session_id=rex_session_id,
             command=cmd,
@@ -742,8 +966,9 @@ class CodingToolProvider:
             Tool(
                 name="run_coding_task",
                 description=(
-                    "Dispatch an editing coding task (mode='edit') to agy or claude in the "
-                    "background. Requires user confirmation."
+                    "Have agy or claude change a project's code, in the background. It works in a "
+                    "separate copy of a git project. Nothing is in the project until the user "
+                    "reviews it in the Jobs window and uses the changes. Requires user confirmation."
                 ),
                 parameters={
                     "type": "object",
@@ -764,10 +989,6 @@ class CodingToolProvider:
                                 "active project."
                             ),
                         },
-                        "resume_session_id": {
-                            "type": "string",
-                            "description": "Optional CLI session/conversation ID to resume.",
-                        },
                     },
                     "required": ["prompt", "project"],
                 },
@@ -775,9 +996,54 @@ class CodingToolProvider:
                 handler=self._run_coding_task,
                 data_labels=PRIVATE_AND_UNTRUSTED,
                 pre_check=self._pre_check_project,
-                approval_note=_CLOUD_NOTE,
+                approval_note=self._edit_note,
                 approval_scope=lambda args: self._project_scope(args, "have {agent} edit code"),
                 summary_builder=lambda args: self._summary(args, "Have {agent} edit code"),
+            ),
+            Tool(
+                name="send_back_coding_job",
+                description=(
+                    "Have the same agent continue a finished editing job in its separate copy, for "
+                    "example to fix problems found in review."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "job_id": {"type": "string"},
+                        "prompt": {"type": "string", "description": "What to change or finish."},
+                    },
+                    "required": ["job_id", "prompt"],
+                },
+                safety_tier=SafetyTier.CONFIRM,
+                handler=self._send_back,
+                data_labels=PRIVATE_AND_UNTRUSTED,
+                pre_check=self._pre_check_send_back,
+                approval_note=_CLOUD_NOTE,
+                approval_scope=lambda args: self._project_scope(
+                    self._job_args(args), "have {agent} edit code"
+                ),
+                summary_builder=lambda args: self._summary(
+                    self._job_args(args), "Send the job back to {agent}"
+                ),
+            ),
+            Tool(
+                name="get_coding_changes",
+                description=(
+                    "Read what a finished editing job really changed: files, diff, warnings, and "
+                    "the result of the tests Alfred ran. The agent's own account is only a claim."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "job_id": {"type": "string"},
+                        "file": {"type": "string", "description": "Only the diff of this file."},
+                    },
+                    "required": ["job_id"],
+                },
+                safety_tier=SafetyTier.SAFE,
+                handler=self._get_changes,
+                data_labels=PRIVATE_AND_UNTRUSTED,
+                summary_builder=lambda args: f"Read the changes of coding job {args.get('job_id', '')}",
             ),
             Tool(
                 name="list_coding_jobs",
@@ -940,9 +1206,73 @@ class CodingToolProvider:
             )
         except (ValueError, FileNotFoundError, PermissionError, RexError) as exc:
             return {"error": str(exc)}
-        payload = job.model_dump()
+        payload = self._for_model(job)
         payload["backgrounded"] = went_bg
         return payload
+
+    def _job_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Describe a job's agent and project the way starting one does."""
+        job = self.memory.get_coding_job(str(args.get("job_id") or ""))
+        return {"agent": job.agent, "project": job.project_path} if job is not None else {"project": "?/"}
+
+    def _pre_check_send_back(self, args: dict[str, Any]) -> str | None:
+        try:
+            self.job_manager._finished_with_copy(str(args.get("job_id") or ""))
+        except (KeyError, CopyError) as exc:
+            return str(exc.args[0])
+        return None
+
+    async def _send_back(self, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            job = await self.job_manager.send_back(str(args["job_id"]), str(args["prompt"]))
+        except (KeyError, ValueError, CopyError, FileNotFoundError) as exc:
+            return {"error": str(exc.args[0])}
+        return self._for_model(job)
+
+    async def _get_changes(self, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            found = await self.job_manager.review(str(args["job_id"]), path=args.get("file") or None)
+        except (KeyError, CopyError) as exc:
+            return {"error": str(exc.args[0])}
+        diff = self.safety_guard.redact_text(found["diff"])
+        result = {
+            "files": found["files"], "warnings": found["warnings"],
+            "tests_run_by_alfred": found["tests"]
+            or "Not run. The user can save a test command in Settings, under Coding.",
+            "diff": diff[:_MAX_MODEL_DIFF_CHARS],
+            "in_the_project": "No. The user must review and use the changes in the Jobs window.",
+        }
+        if len(diff) > _MAX_MODEL_DIFF_CHARS:
+            result["note"] = "The diff is long, so only the start is shown. Use `file` for one file."
+        return result
+
+    @staticmethod
+    def _for_model(job: CodingJobRecord) -> dict[str, Any]:
+        """Describe a job without what only the app needs."""
+        found = job.model_dump(exclude={"steps", "work_copy", "snapshot"})
+        found["latest_step"] = job.steps[-1] if job.steps else ""
+        if job.mode == "edit":
+            found["changes"] = (
+                "In the project, uncommitted. The user chose to use them." if job.outcome == "used"
+                else "Discarded by the user." if job.outcome == "discarded"
+                else "In a separate copy. The user must review and use them in the Jobs window."
+                if job.work_copy is not None
+                else "Made directly in the project folder." if job.steps or job.output else "None yet."
+            )
+        return found
+
+    def _edit_note(self, args: dict[str, Any]) -> str:
+        """Say where the agent will work, and what it won't see."""
+        path, _err = self._resolve_project(args)
+        project = self.job_manager.look_at(path) if path else None
+        if project is None:
+            where = "This folder has no git history to copy, so its files are changed directly."
+        else:
+            where = "The agent works in a separate copy, from your last commit."
+            if project.uncommitted:
+                files = "1 file" if project.uncommitted == 1 else f"{project.uncommitted} files"
+                where += f" It won't see your uncommitted changes to {files}."
+        return f"{where} {_CLOUD_NOTE}"
 
     def _resolve_project(self, args: dict[str, Any]) -> tuple[str | None, str]:
         return resolve_project_path(
@@ -955,7 +1285,7 @@ class CodingToolProvider:
     def _summary(self, args: dict[str, Any], action: str) -> str:
         """Describe a request, naming the folder it will really use."""
         project, _err = self._resolve_project(args)
-        agent = args.get("agent") or self.settings.coding.default_agent
+        agent = normalize_agent_name(args.get("agent"), self.settings, project)
         where = display_path(project) if project else args.get("project")
         return f"{action.format(agent=agent)} in {where}"
 
@@ -970,7 +1300,7 @@ class CodingToolProvider:
         if project is None:
             return None
         agent = normalize_agent_name(
-            str(args["agent"]) if args.get("agent") else None, self.settings
+            str(args["agent"]) if args.get("agent") else None, self.settings, project
         )
         return ApprovalScope(
             "project",
@@ -996,14 +1326,11 @@ class CodingToolProvider:
                 mode="edit",
                 project_path=resolved,
                 prompt=prompt,
-                resume_session_id=(
-                    str(args["resume_session_id"]) if args.get("resume_session_id") else None
-                ),
                 wait_inline=False,
             )
         except (ValueError, FileNotFoundError, PermissionError, RexError) as exc:
             return {"error": str(exc)}
-        payload = job.model_dump()
+        payload = self._for_model(job)
         payload["backgrounded"] = went_bg
         return payload
 
@@ -1013,7 +1340,7 @@ class CodingToolProvider:
         jobs = self.memory.list_coding_jobs(limit=max(1, min(limit, 100)))
         return {
             "active_project": self.memory.get_kv(_ACTIVE_PROJECT_KEY),
-            "jobs": [job.model_dump() for job in jobs],
+            "jobs": [self._for_model(job) for job in jobs],
         }
 
     def _get_coding_job(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -1023,7 +1350,7 @@ class CodingToolProvider:
         job = self.memory.get_coding_job(job_id)
         if job is None:
             return {"error": f"Coding job '{job_id}' not found."}
-        return job.model_dump()
+        return self._for_model(job)
 
     async def _cancel_coding_job(self, args: dict[str, Any]) -> dict[str, Any]:
         job_id = str(args.get("job_id", "")).strip()
@@ -1032,7 +1359,7 @@ class CodingToolProvider:
         job = await self.job_manager.cancel_job(job_id)
         if job is None:
             return {"error": f"Coding job '{job_id}' not found."}
-        return job.model_dump()
+        return self._for_model(job)
 
     async def _open_coding_session(self, args: dict[str, Any]) -> dict[str, Any]:
         job_id = str(args["job_id"]).strip() if args.get("job_id") else None

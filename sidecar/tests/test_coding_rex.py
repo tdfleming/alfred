@@ -181,7 +181,8 @@ def test_build_cli_command_flags() -> None:
     assert claude_edit == [
         "/bin/claude",
         "--output-format",
-        "json",
+        "stream-json",
+        "--verbose",
         "--permission-mode",
         "acceptEdits",
         "--resume",
@@ -189,6 +190,12 @@ def test_build_cli_command_flags() -> None:
         "-p",
         "fix tests",
     ]
+    # Only the saved test command may run, and a prompt is never read as an option.
+    argv = build_cli_command("claude", "c", "--help me", mode="edit", test_command="pnpm test")
+    assert argv[-4:] == ["--allowedTools", "Bash(pnpm test)", "-p", " --help me"]
+    assert "--allowedTools" not in build_cli_command("claude", "c", "x", mode="plan", test_command="t")
+    assert "--allowedTools" not in build_cli_command("claude", "c", "x", mode="edit", test_command="a (b)")
+    assert build_cli_command("agy", "a", "x", mode="edit") == ["a", "acp"]
 
 
 @pytest.mark.asyncio

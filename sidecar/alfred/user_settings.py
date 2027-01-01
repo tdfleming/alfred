@@ -16,7 +16,7 @@ import threading
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypedDict
 from urllib.parse import urlsplit
 
 from pydantic import AfterValidator, Field, TypeAdapter, ValidationError
@@ -87,6 +87,13 @@ def _search_folder(value: str) -> str:
     return str(folder)
 
 
+def _one_line(value: str) -> str:
+    cleaned = _not_blank(value)
+    if not cleaned.isprintable():
+        raise ValueError("must be a single line")
+    return cleaned
+
+
 def _regex(value: str) -> str:
     if not value.strip():
         raise ValueError("must not be blank")
@@ -101,6 +108,25 @@ def _service(value: str) -> str:
     if not re.fullmatch(r"auto|apple|off|mcp:[A-Za-z0-9][A-Za-z0-9._-]{0,47}", value):
         raise ValueError("must be auto, apple, off or mcp: and a server name")
     return value
+
+
+def _projects(value: dict[str, _CodingProject]) -> dict[str, _CodingProject]:
+    for path in value:
+        if not os.path.isabs(path) or "\x00" in path:
+            raise ValueError("must be listed by full path")
+    return {path: project for path, project in value.items() if project}
+
+
+_Command = Annotated[str, Field(max_length=500), AfterValidator(_one_line)]
+
+
+class _CodingProject(TypedDict, total=False):
+    """What the user saved about one project."""
+
+    agent: Literal["agy", "claude"]
+    setup: _Command
+    test: _Command
+    minutes: Annotated[int, Field(ge=1, le=1_440)]
 
 
 _Service = Annotated[str, AfterValidator(_service)]
@@ -204,6 +230,11 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         SettingSpec("coding.agy_binary", _OptionalPath, "next_use"),
         SettingSpec("coding.claude_binary", _OptionalPath, "next_use"),
         SettingSpec("coding.rex_binary", _OptionalPath, "next_use"),
+        SettingSpec(
+            "coding.projects",
+            Annotated[dict[str, _CodingProject], Field(max_length=200), AfterValidator(_projects)],
+            "next_use",
+        ),
     )
 }
 

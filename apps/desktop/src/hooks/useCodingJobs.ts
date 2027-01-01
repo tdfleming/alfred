@@ -1,6 +1,6 @@
-import { useCallback, useState, type RefObject } from "react";
+import { useCallback, useMemo, useState, type RefObject } from "react";
 import type { AlfredClient } from "../lib/client";
-import type { CodingJobRecord } from "../lib/types";
+import type { CodingActions, CodingJobRecord } from "../lib/types";
 
 /** Coding agent jobs and the active project. The setters are for live updates. */
 export function useCodingJobs(
@@ -57,7 +57,29 @@ export function useCodingJobs(
     }
   }, [clientRef, setLastError]);
 
+  const codingActions = useMemo<CodingActions>(() => {
+    const client = () => {
+      if (!clientRef.current?.hasValidToken) {
+        throw new Error("Alfred is not connected yet.");
+      }
+      return clientRef.current;
+    };
+    const change = async (...args: Parameters<AlfredClient["changeCodingJob"]>) => {
+      const { job } = await client().changeCodingJob(...args);
+      setCodingJobs((prev) => prev.map((item) => (item.id === job.id ? job : item)));
+    };
+    return {
+      review: async (jobId) => client().getCodingReview(jobId),
+      checkAgain: (jobId) => change(jobId, "check"),
+      sendBack: (jobId, prompt) => change(jobId, "send-back", { prompt }),
+      use: (jobId, snapshot) => change(jobId, "use", { snapshot }),
+      discard: (jobId) => change(jobId, "discard"),
+      projects: async () => (await client().getCodingProjects()).projects,
+    };
+  }, [clientRef]);
+
   return {
+    codingActions,
     codingJobs,
     activeProject,
     setCodingJobs,

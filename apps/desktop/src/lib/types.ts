@@ -357,6 +357,54 @@ export interface CodingJobRecord {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  /** What it is doing or has done, newest last. */
+  steps: string[];
+  /** The separate copy it works in, while there is one. */
+  work_copy: { folder: string; branch: string } | null;
+  snapshot: string;
+  tests: CodingTests | null;
+  outcome: "" | "used" | "discarded";
+}
+
+export interface CodingTests {
+  command: string;
+  passed: boolean;
+  output: string;
+}
+
+/** What a finished job changed, as read from git. */
+export interface CodingReview {
+  snapshot: string;
+  files: { path: string; change: string; added: number | null; removed: number | null }[];
+  diff: string;
+  diff_cut: boolean;
+  warnings: string[];
+  tests: CodingTests | null;
+  test_command: string;
+  bytes: number;
+}
+
+/** What the user can do with a finished job. All throw on failure. */
+export interface CodingActions {
+  review: (jobId: string) => Promise<CodingReview>;
+  checkAgain: (jobId: string) => Promise<void>;
+  sendBack: (jobId: string, prompt: string) => Promise<void>;
+  use: (jobId: string, snapshot: string) => Promise<void>;
+  discard: (jobId: string) => Promise<void>;
+  projects: () => Promise<CodingProject[]>;
+}
+
+export interface CodingProject {
+  path: string;
+  name: string;
+  suggested: { setup: string; test: string };
+}
+
+export interface CodingProjectSettings {
+  agent?: "agy" | "claude";
+  setup?: string;
+  test?: string;
+  minutes?: number;
 }
 
 export interface CodingJobsResponse {

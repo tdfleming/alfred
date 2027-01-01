@@ -8,6 +8,7 @@ import type {
   ActionLogEntry,
   AlfredState,
   ChatMessage,
+  CodingActions,
   CodingJobRecord,
   ConfirmRequest,
   EffortMode,
@@ -89,6 +90,7 @@ export interface UseAlfredResult {
   pendingConfirm: ConfirmRequest | null;
   memories: MemoryFact[];
   mcpServers: MCPServerStatus[];
+  codingActions: CodingActions;
   codingJobs: CodingJobRecord[];
   activeProject: string | null;
   logs: ActionLogEntry[];
@@ -214,6 +216,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     deleteMcpServer,
   } = useMcpServers(clientRef, setLastError);
   const {
+    codingActions,
     codingJobs,
     activeProject,
     setCodingJobs,
@@ -949,6 +952,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     pendingConfirm,
     memories,
     mcpServers,
+    codingActions,
     codingJobs,
     activeProject,
     logs,

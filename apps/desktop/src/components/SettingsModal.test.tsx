@@ -51,6 +51,7 @@ async function open(overrides: Partial<SettingsModalProps> = {}) {
     },
     serviceActions: { load: vi.fn().mockResolvedValue({}), check: vi.fn() },
     folderActions: { list: vi.fn().mockResolvedValue([]), add: vi.fn(), remove: vi.fn() },
+    onLoadProjects: vi.fn().mockResolvedValue([]),
     covered: false,
     onLoad: vi.fn().mockResolvedValue(makeSnapshot()),
     onSave: vi.fn().mockResolvedValue(makeSnapshot()),

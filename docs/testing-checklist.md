@@ -3,6 +3,19 @@
 Automated tests cover the logic behind these, but nobody has tried them in the installed app yet.
 Tick each one off, or note what went wrong. Update Alfred first, in **Settings → About**.
 
+## Coding jobs in separate copies (0.20.0)
+
+Use a small git project you don't mind changing.
+
+- [ ] In **Settings → Coding**, choose it under **Settings for one project** and save a test command.
+- [ ] Ask for a small change. The approval says the agent works in a separate copy. If you have
+      uncommitted changes, it says how many files the agent won't see.
+- [ ] Open **Jobs** while it runs. The latest step changes as the agent works.
+- [ ] Choose **Review**. The diff and test result are right, and your project is still unchanged.
+- [ ] **Send back…** with a comment, then **Use these changes**. They are in your project, uncommitted.
+- [ ] Start another and **Discard** it. `git worktree list` and `git branch` show nothing left.
+- [ ] Ask "Did the last coding job work?"
+
 ## Mail and calendar (0.19.0)
 
 - [ ] **Settings → Mail & Calendar** shows what is in use now. With Hyperbox connected, both say hyperbox.

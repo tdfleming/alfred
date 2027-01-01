@@ -79,7 +79,7 @@ class Tool:
     # What approving this call could cover later. None means approval is always for one call.
     approval_scope: Callable[[dict[str, Any]], ApprovalScope | None] | None = None
     # A risk to show whenever this tool asks for approval.
-    approval_note: str = ""
+    approval_note: str | Callable[[dict[str, Any]], str] = ""
     # Kinds of data this tool's results bring into the chat.
     data_labels: frozenset[str] = frozenset()
     # Lists the pages or files behind a successful result: a `title` with a `url` or `path`.
@@ -204,6 +204,12 @@ class ToolRegistry:
             return built if isinstance(built, str) and built.strip() else tool.name
         except Exception:
             return tool.name
+
+    @staticmethod
+    def _note(tool: Tool, args: dict[str, Any]) -> str:
+        if isinstance(tool.approval_note, str):
+            return tool.approval_note
+        return tool.approval_note(args)
 
     @staticmethod
     def _effective_tier(tool: Tool, args: dict[str, Any]) -> SafetyTier:
@@ -441,7 +447,7 @@ class ToolRegistry:
                 args_redacted=redacted_args if isinstance(redacted_args, dict) else {},
                 destructive=tool.destructive,
                 options=verdict.options,
-                note=verdict.note or tool.approval_note,
+                note=" ".join(filter(None, (verdict.note, self._note(tool, call_args)))),
                 needs_review=verdict.needs_review,
                 message=message,
                 edit=(

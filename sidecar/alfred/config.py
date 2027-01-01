@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -62,10 +62,12 @@ class CodingSettings(BaseModel):
     projects_root: str = "~/Projects"
     default_agent: Literal["agy", "claude"] = "agy"
     inline_wait_seconds: float = 12.0
-    job_timeout_seconds: float = 600.0
+    job_timeout_seconds: float = 1800.0
     agy_binary: str = ""
     claude_binary: str = ""
     rex_binary: str = ""
+    # By full path: agent, setup, test and minutes, each optional.
+    projects: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 class SearchSettings(BaseModel):

@@ -89,10 +89,27 @@ class CodingJobRecord(BaseModel):
     created_at: str
     started_at: str | None = None
     finished_at: str | None = None
+    # What it is doing or has done, newest last.
+    steps: list[str] = Field(default_factory=list)
+    # The separate copy it works in, as worktrees.WorkCopy, while there is one.
+    work_copy: dict[str, Any] | None = None
+    # The files as the agent left them: the name git gave them.
+    snapshot: str = ""
+    # What Alfred's own run of the project's tests showed.
+    tests: dict[str, Any] | None = None
+    # What the user chose: "used" or "discarded".
+    outcome: str = ""
 
 
+_CODING_JOB_JSON = frozenset({"steps", "work_copy", "tests"})
 _CODING_JOB_UPDATABLE_FIELDS = frozenset(
     {
+        "prompt",
+        "steps",
+        "work_copy",
+        "snapshot",
+        "tests",
+        "outcome",
         "status",
         "cli_session_id",
         "rex_session_id",
@@ -262,6 +279,10 @@ class MemoryStore:
                 conn.execute("ALTER TABLE memories ADD COLUMN session_id TEXT")
                 conn.execute("ALTER TABLE memories ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
                 conn.execute("ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(coding_jobs)")}
+            if "steps" not in columns:
+                for name in ("steps", "work_copy", "snapshot", "tests", "outcome"):
+                    conn.execute(f"ALTER TABLE coding_jobs ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
             create_indexes(conn)
 
     def add_memory(
@@ -699,6 +720,11 @@ class MemoryStore:
             created_at=str(row["created_at"]),
             started_at=row["started_at"],
             finished_at=row["finished_at"],
+            steps=json.loads(row["steps"] or "[]"),
+            work_copy=json.loads(row["work_copy"] or "null"),
+            snapshot=str(row["snapshot"]),
+            tests=json.loads(row["tests"] or "null"),
+            outcome=str(row["outcome"]),
         )
 
     def create_coding_job(
@@ -771,7 +797,11 @@ class MemoryStore:
         if not updates:
             return self.get_coding_job(job_id)
         set_clause = ", ".join(f"{col} = ?" for col in updates)
-        values = [*updates.values(), job_id]
+        values = [
+            json.dumps(value, ensure_ascii=False) if key in _CODING_JOB_JSON else value
+            for key, value in updates.items()
+        ]
+        values.append(job_id)
         with self._lock, closing(self._connect()) as conn, conn:
             cursor = conn.execute(
                 f"UPDATE coding_jobs SET {set_clause} WHERE id = ?",
@@ -795,13 +825,15 @@ class MemoryStore:
         return self._row_to_coding_job(row) if row is not None else None
 
     def list_coding_jobs(self, limit: int = 30) -> list[CodingJobRecord]:
-        """Return coding jobs ordered newest first."""
+        """Return the newest coding jobs, and older ones whose copy still waits for a choice."""
         with self._lock, closing(self._connect()) as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM coding_jobs
+                WHERE work_copy NOT IN ('', 'null') OR id IN (
+                    SELECT id FROM coding_jobs ORDER BY created_at DESC, rowid DESC LIMIT ?
+                )
                 ORDER BY created_at DESC, rowid DESC
-                LIMIT ?
                 """,
                 (max(1, int(limit)),),
             ).fetchall()

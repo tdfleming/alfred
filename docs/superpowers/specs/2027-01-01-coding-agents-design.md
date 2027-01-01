@@ -1,6 +1,24 @@
 # Phase C, step 3: Coding agents
 
-**Status:** proposed. Nothing is built.
+**Status:** part 1 built in 0.20.0. Part 2 is not started. The trial passed on both agents:
+
+| | Claude Code 2.1.358 | Antigravity 1.6.7 |
+|---|---|---|
+| Steps as they happen | ✅ | ✅ |
+| Waits for permission, then goes ahead or stops | ✅ | ✅ |
+| Its question reaches Alfred, and the answer is used | ✅ by the same route as permission | ✅ |
+| Cancelling stops its commands | ✅ | ✅ but only if asked over the protocol first, since they run in their own process groups |
+| Continues in the same copy | ✅ | ✅ |
+
+When refused, Antigravity ends its turn without an answer, so Alfred tells it to carry on.
+
+**What changed while building part 1:**
+
+- The agent may run the project's saved test command, exactly as written. Everything else that needs permission is still refused until part 2.
+- **Check again** looks at the copy as it is now and runs the tests. It is for changes made by hand, for example in Rex.
+- **Use these changes** also deletes the copy.
+- Read-only questions to Antigravity still show no steps.
+- The usual time limit is now 30 minutes, up from 10.
 
 ## Goal
 

@@ -128,6 +128,12 @@ All plugin tools automatically inherit `SafetyGuard`, Click + Voice confirmation
 
 Choose folders in **Settings → Folders**, then ask: "How much notice does my lease need?" Alfred answers with the file and page. He reads text, PDF, Word, RTF and OpenDocument files, but not scans. Spotlight finds the files, so Alfred keeps no copy of them, and he searches nothing until you add a folder.
 
+## Coding Agents
+
+Ask Alfred to have Claude Code (`claude`) or Antigravity (`agy`) change a project. Each job works in a separate copy of a git project, starting from your last commit. In **Jobs**, you can follow its steps, then review the real changes and use them, send them back or discard them. Alfred never commits or pushes.
+
+Save a test command in **Settings → Coding**, and Alfred runs it on the result. The copy is not a sandbox: an agent can still reach other files on your Mac.
+
 ## Mail and Calendar
 
 Choose what Alfred uses in **Settings → Mail & Calendar**: Apple Mail, Apple Calendar, or an MCP server that handles them. Apple's apps cover every account added to the Mac. If your choice isn't available, Alfred says so and never uses another. He shows you each message before it is sent, and you can change it first.
