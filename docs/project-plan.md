@@ -200,7 +200,7 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 1. ✅ **Mail and calendar:** Apple Mail, Apple Calendar or an MCP server such as Hyperbox, chosen in Settings. Sending always asks. [Design](superpowers/specs/2027-01-01-mail-and-calendar-design.md). Apple's apps still have to be tried with real accounts.
 2. ✅ **Outbound confirmation cards** with recipient, subject and body, editable before approval.
 3. ✅ **Coding agents** ([design](superpowers/specs/2027-01-01-coding-agents-design.md)). Built in 0.20.0 and 0.21.0: live progress, a review step with diff and test results, agent questions answered from Alfred, a separate worktree per editing job, and project profiles.
-4. **Website actions:** clicking and filling in forms through the Phase B browser. Submitting, buying and signing in always ask. Using the signed-in browser is a later opt-in.
+4. **Website actions** ([proposed design](superpowers/specs/2027-01-01-website-actions-design.md)): clicking and filling in forms through the Phase B browser. Submitting, buying and signing in always ask. Using the signed-in browser is a later opt-in.
 5. **Mac control:** trial Peekaboo over MCP, then element-based control; Shortcuts; app and window context; window capture and local OCR.
 6. **Chat history:** show saved tool activity when a past chat is reopened.
 7. **Voice:** evaluate neural voice detection (`silero-vad`), wake-word sensitivity and configurable hotkeys.
