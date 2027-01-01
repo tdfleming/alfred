@@ -13,6 +13,7 @@ from pathlib import Path
 import uvicorn
 
 from alfred.config import load_settings
+from alfred.paths import add_usual_tool_folders
 from alfred.server.api import create_app
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,7 @@ def build_uvicorn_config(app: object, host: str, port: int) -> uvicorn.Config:
 
 def main(argv: list[str] | None = None) -> int:
     """Parse arguments and run the Alfred FastAPI sidecar server on 127.0.0.1."""
+    add_usual_tool_folders()
     parser = argparse.ArgumentParser(description="Alfred FastAPI sidecar server")
     parser.add_argument(
         "--host",

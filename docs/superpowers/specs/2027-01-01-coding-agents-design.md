@@ -17,7 +17,7 @@ When refused, Antigravity ends its turn without an answer, so Alfred tells it to
 - Requests wait with the job, in the Jobs window, rather than as the usual approval card. That card closes after a minute and holds up the chat.
 - They are answered only by a click there, never by voice or from the Orb. Alfred says aloud that an agent is waiting, the HUD shows a banner and the Orb a badge.
 - **Allow for this job** covers exactly the same request in the same folder, until the agent stops.
-- Claude Code would stop waiting after 30 minutes, and carry on without the answer after two, so Alfred raises both limits for the agents it starts.
+- Claude Code would stop waiting after 30 minutes, and carry on without the answer after two, so Alfred raises both limits for the agents it starts. With the real agent, an answer after 150 seconds was used. Longer waits are untested.
 - Read-only questions ("ask claude how login works") still can't ask you anything.
 
 **What changed while building part 1:**
