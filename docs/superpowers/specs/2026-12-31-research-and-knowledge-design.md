@@ -112,7 +112,7 @@ Results need a search service. These facts were read on the services' own pages 
 
 Obscura replaces Blood Browser as the second candidate. From its documentation and source on 2026-12-31, not yet run: it is a 40 MB download with its own engine, returns Markdown, and blocks local addresses, though not the home network's own public IPv6 range. It could serve only the pages `read_page` cannot read. Run it sandboxed, without its stealth mode, and with Alfred's own name as the user agent.
 
-**8. MCP protocol update.** Support the newer protocol and fall back for older servers.
+**8. MCP protocol update.** [Designed separately](2027-01-01-mcp-update-design.md). Support the newer protocol and fall back for older servers.
 
 ## Not included
 
