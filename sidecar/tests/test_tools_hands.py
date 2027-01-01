@@ -338,10 +338,6 @@ async def test_system_tools_and_permission_diagnostics(
     assert good_url["ok"] is True
     assert commands[-1] == ["open", "https://example.com"]
 
-    search = json.loads(await registry.execute("web_search", {"query": "alfred macos"}))
-    assert search["ok"] is True
-    assert "alfred+macos" in search["url"]
-
 
 @pytest.mark.asyncio
 async def test_agent_executes_tool_calls_and_respects_cancel(tmp_path: Path) -> None:

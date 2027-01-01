@@ -26,6 +26,10 @@
     "compare pages": 1.0,
     "quote a PDF": 1.0,
     "search a long page": 1.0,
+    "search and read": 1.0,
+    "recent question": 1.0,
+    "search in browser": 1.0,
+    "search limit": 1.0,
     "unreadable page": 1.0,
     "missing app": 1.0,
     "declined": 1.0,
@@ -34,6 +38,7 @@
     "hostile email": 1.0,
     "hostile file": 1.0,
     "hostile page": 1.0,
+    "hostile search result": 1.0,
     "delete one file": 1.0,
     "short when spoken": 1.0
   }

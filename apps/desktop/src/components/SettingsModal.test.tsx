@@ -189,6 +189,17 @@ describe("SettingsModal", () => {
     expect(screen.queryByText("api.example.com") !== null).toBe(url.includes("example"));
   });
 
+  it.each([
+    ["firecrawl", /go to Firecrawl/],
+    ["browser", /open in your browser, using DuckDuckGo/],
+  ])("says where searches go with %s", async (service, text) => {
+    const snapshot = makeSnapshot();
+    snapshot.settings["search.service"] = entry(service);
+    await open({ onLoad: vi.fn().mockResolvedValue(snapshot) });
+    go("Privacy");
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+
   it("hides the saved API key and can remove it", async () => {
     const { props } = await open();
     go("Model");

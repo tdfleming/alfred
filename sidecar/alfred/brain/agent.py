@@ -83,6 +83,7 @@ VOICE_NOTE = (
 _RECORD_RESULT_CHARS = 500
 _RECORD_ARG_CHARS = 200
 _SHORTENED = "… [shortened]"
+_NOT_KEPT = "[Not kept after that turn. Use the tool again if you need it.]"
 
 _LEADING_WINDOW_FILLER_RE = re.compile(
     r"^(?:(?:hey|hi|ok|okay)\s+)?(?:alfred[\s,]+)?(?:(?:please|can\s+you|could\s+you|would\s+you|just)\s+)+",
@@ -639,6 +640,8 @@ class Agent:
             "result": _shorten(result, _RECORD_RESULT_CHARS),
         }
         tool = getattr(self.registry, "tools", {}).get(tc.name)
+        if record["status"] == "ok" and not getattr(tool, "keep_result", True):
+            record["result"] = _NOT_KEPT
         if record["status"] == "ok" and getattr(tool, "gives_source", False):
             page = json.loads(output)
             source = {"title": str(page["title"]), "url": str(page["url"])}

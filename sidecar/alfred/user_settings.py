@@ -135,6 +135,13 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         ),
         SettingSpec("llm.vision", Literal["auto", "supported", "unsupported"], "next_turn"),
         SettingSpec("llm.context_length", Annotated[int, Field(ge=0, le=100_000_000)], "next_turn"),
+        SettingSpec("search.service", Literal["firecrawl", "browser"], "next_use"),
+        SettingSpec(
+            "search.api_key",
+            Annotated[str, Field(max_length=500), AfterValidator(_api_key)],
+            "next_use",
+            secret=True,
+        ),
         SettingSpec("voice.tts_voice", _Text, "now"),
         SettingSpec("voice.tts_speed", _number(0.75, 1.4), "now"),
         SettingSpec("voice.wake_word", _Spoken, "now"),

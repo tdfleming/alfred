@@ -124,7 +124,8 @@ All 5 foundational v1 stages plus six post-v1 milestones are implemented and tes
 
 ### 3.2 Built-In Tool Surface (36 Static Tools + Dynamic MCP Tools)
 
-- **System (`8`):** `get_time`, `set_volume`, `open_app`, `close_app` (`CONFIRM`), `open_url`, `web_search`, `check_permissions`, `set_window_mode`.
+- **Web (`2`):** `read_page`, `web_search`.
+- **System (`7`):** `get_time`, `set_volume`, `open_app`, `close_app` (`CONFIRM`), `open_url`, `check_permissions`, `set_window_mode`.
 - **Input (`4`, all `CONFIRM`):** `mouse_click`, `scroll`, `press_shortcut`, `type_text` (credential-guarded).
 - **Files & Shell (`6`):** `read_note`, `write_note` (`CONFIRM`), `read_file` (secret-path guarded, secrets redacted), `write_file` (`CONFIRM`), `delete_file` (`CONFIRM`, destructive), `run_shell` (`CONFIRM`, destructive + blocklist).
 - **Memory (`3`):** `remember_fact`, `list_memories`, `forget_fact`.
@@ -180,10 +181,10 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 **Proposed design and build order:** [`2026-12-31-research-and-knowledge-design.md`](superpowers/specs/2026-12-31-research-and-knowledge-design.md). Page reading and search come first.
 
 1. **Skills** in the open `SKILL.md` format, loaded when needed, by name or by voice. Skills never grant permission. Starter skills cover inbox triage, reply drafting, morning briefing, coding job review, research and meeting preparation.
-2. **Built-in page reading and search results,** ✅ page and PDF reading, so research works without an MCP server such as Firecrawl.
+2. ✅ **Built-in page reading and search results,** so research works without an MCP server such as Firecrawl.
    - Search uses a search service. Pages are fetched directly first, with an agent browser only for pages that need JavaScript.
    - Put a small layer between Alfred and the browser so it can be swapped. Its actions are Alfred's own tools, under approval rules and the audit log.
-   - **Trial first:** run agent-browser (Chrome for Testing) and Blood Browser on the same 10 or so tasks with the local model, comparing success, speed and memory. Run Blood Browser sandboxed and record what it connects to: it is pre-alpha and has had no security audit. If it is not clearly better at reading pages, ship only agent-browser.
+   - **Trial first:** run agent-browser (Chrome for Testing) and Obscura on the same 10 or so tasks with the local model, comparing success, speed and memory. Run Obscura sandboxed and record what it connects to: it is young and runs code from untrusted pages. If it is not clearly better at reading pages, ship only agent-browser.
    - Bundle a pinned version. Ask before downloading a separate browser. Use a separate profile that is not signed in to anything.
 3. **Search** across chats, notes and memories (FTS5), plus chat renaming and pinning.
 4. **Memory:** a small profile that is always loaded, with the rest searched when needed.
