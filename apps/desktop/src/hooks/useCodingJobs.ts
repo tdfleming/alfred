@@ -74,6 +74,9 @@ export function useCodingJobs(
       sendBack: (jobId, prompt) => change(jobId, "send-back", { prompt }),
       use: (jobId, snapshot) => change(jobId, "use", { snapshot }),
       discard: (jobId) => change(jobId, "discard"),
+      answer: async (jobId, answer) => {
+        await client().answerCodingAgent(jobId, answer);
+      },
       projects: async () => (await client().getCodingProjects()).projects,
     };
   }, [clientRef]);

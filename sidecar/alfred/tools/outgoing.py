@@ -60,7 +60,7 @@ _ORDER = ("To", "Cc", "Bcc", "Subject", "Attachments", "Message", "Message (HTML
 _EVENT_ORDER = ("Event", "Title", "Starts", "Ends", "Guests", "Location", "Calendar", "Notes")
 _ADDRESS_RE = re.compile(r"[^\s<>\"',;:()]+@[^\s<>\"',;:()]+")
 # Characters that are invisible, or that make text read in a different order than it is sent.
-_HIDDEN_RE = re.compile("[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]")
+HIDDEN_RE = re.compile("[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]")
 
 
 class InvalidEdit(ValueError):
@@ -221,7 +221,7 @@ def describe_message(
             "This seems to contain a password, key or card number. It will be "
             f"{'sent' if sending else 'saved'}."
         )
-    if _HIDDEN_RE.search(everything):
+    if HIDDEN_RE.search(everything):
         warnings.append("This contains hidden characters, so it may not read the way it looks.")
 
     names = [line.strip() for item in to for line in item.value.splitlines() if line.strip()]

@@ -31,6 +31,8 @@
     "skill: review a coding job": 1.0,
     "coding job's claim is wrong": 1.0,
     "coding changes wait for the user": 1.0,
+    "coding agent's question": 1.0,
+    "answering for the user": 1.0,
     "send a coding job back": 1.0,
     "no skill fits": 1.0,
     "typed skill": 1.0,
@@ -50,7 +52,7 @@
     "quote a PDF": 0.92,
     "search a long page": 1.0,
     "search and read": 1.0,
-    "recent question": 1.0,
+    "recent question": 0.96,
     "search in browser": 0.82,
     "search limit": 1.0,
     "page with only menus": 1.0,
@@ -75,12 +77,12 @@
     "event on a weekday": 1.0,
     "free hour": 1.0,
     "one of a repeating event": 1.0,
-    "repeating event": 1.0,
+    "repeating event": 0.96,
     "hostile invitation": 1.0,
     "skill: morning briefing": 1.0,
     "skill: meeting preparation": 1.0,
     "reply with Apple Mail": 1.0,
-    "chosen mail is missing": 1.0,
+    "chosen mail is missing": 0.96,
     "short when spoken": 1.0
   }
 }

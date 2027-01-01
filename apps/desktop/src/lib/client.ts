@@ -4,6 +4,7 @@ import type {
   ApprovalsResponse,
   ChatResponse,
   CodingJobRecord,
+  CodingAnswer,
   CodingJobsResponse,
   CodingProject,
   CodingReview,
@@ -313,6 +314,13 @@ export class AlfredClient {
     return this.request(`/api/coding/jobs/${encodeURIComponent(jobId)}/${action}`, {
       method: "POST",
       body: JSON.stringify(body),
+    });
+  }
+
+  answerCodingAgent(jobId: string, answer: CodingAnswer): Promise<{ answered: boolean }> {
+    return this.request(`/api/coding/jobs/${encodeURIComponent(jobId)}/answer`, {
+      method: "POST",
+      body: JSON.stringify(answer),
     });
   }
 

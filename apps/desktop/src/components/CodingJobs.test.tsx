@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CodingActions, CodingJobRecord, CodingReview } from "../lib/types";
+import type { CodingActions, CodingJobRecord, CodingRequest, CodingReview } from "../lib/types";
 import { CodingJobsModal } from "./CodingJobsModal";
 import { CodingProjectsSection } from "./CodingProjectsSection";
 
@@ -10,7 +10,7 @@ const job: CodingJobRecord = {
   status: "completed", cli_session_id: "s", rex_session_id: null, rex_block_id: null,
   output: "All fixed.", error: "", exit_code: null, created_at: "", started_at: null, finished_at: null,
   steps: ["Making a separate copy of the project", "Editing cart.py"],
-  work_copy: { folder: "/c", branch: "alfred/j1" }, snapshot: "abc", outcome: "",
+  work_copy: { folder: "/c", branch: "alfred/j1" }, snapshot: "abc", outcome: "", request: null,
   tests: { command: "pytest", passed: false, output: "1 failed" },
 };
 const review: CodingReview = {
@@ -31,6 +31,7 @@ function show(jobs: CodingJobRecord[] = [job], found: CodingReview = review) {
     review: vi.fn().mockResolvedValue(found), checkAgain: vi.fn().mockResolvedValue(undefined),
     sendBack: vi.fn().mockResolvedValue(undefined), use: vi.fn().mockResolvedValue(undefined),
     discard: vi.fn().mockResolvedValue(undefined), projects: vi.fn(),
+    answer: vi.fn().mockResolvedValue(undefined),
   } satisfies CodingActions;
   const modal = (list: CodingJobRecord[]) => (
     <CodingJobsModal
@@ -106,6 +107,58 @@ describe("coding jobs", () => {
     click("Review");
     expect(await screen.findByText("No files were changed")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use these changes" })).toBeDisabled();
+  });
+});
+
+describe("requests from an agent", () => {
+  const request: CodingRequest = {
+    id: "r1", kind: "permission", title: "Run this command?", detail: "rm -r build\n# second line",
+    folder: "/c", reason: "Tidy up", warnings: ["Hidden characters."], questions: [],
+    expires_at: Date.now() / 1000 + 1_500,
+  };
+  const waiting = (given: Partial<CodingRequest> = {}): CodingJobRecord => ({
+    ...job, status: "running", request: { ...request, ...given },
+  });
+
+  it("shows a whole command, and allows it once or for the job", async () => {
+    const { actions } = show([waiting()]);
+    expect(screen.getByText("Waiting for you")).toBeInTheDocument();
+    expect(screen.getByText(/rm -r build/)).toHaveTextContent("# second line");
+    expect(screen.getByText(/Tidy up/)).toBeInTheDocument();
+    expect(screen.getByText(/Hidden characters/)).toBeInTheDocument();
+    expect(screen.getByText("Waits 25 more min")).toBeInTheDocument();
+    actions.answer.mockRejectedValueOnce(new Error("No longer waiting."));
+    click("Allow once");
+    expect(actions.answer).toHaveBeenCalledWith("j1", { request_id: "r1", allow: true });
+    expect(await screen.findByRole("alert")).toHaveTextContent("No longer waiting.");
+    click("Allow for this job");
+    expect(actions.answer).toHaveBeenLastCalledWith("j1", { request_id: "r1", allow: true, for_job: true });
+    expect(screen.getByRole("button", { name: "Deny" })).toBeDisabled();
+  });
+
+  it("needs an answer to every question, chosen or typed", () => {
+    const choices = ["A", "B"].map((value) => ({ value, label: value, description: "" }));
+    const { actions } = show([
+      waiting({
+        kind: "question", title: "claude has a question", detail: "",
+        questions: [
+          { key: "q1", text: "Which?", choices, several: false, free: true },
+          { key: "q2", text: "Where?", choices: [...choices, { value: "C", label: "C", description: "" }], several: true, free: false },
+        ],
+      }),
+    ]);
+    const which = within(screen.getByRole("group", { name: "Which?" }));
+    const where = within(screen.getByRole("group", { name: "Where?" }));
+    fireEvent.click(which.getByLabelText("A"));
+    expect(screen.getByRole("button", { name: "Answer" })).toBeDisabled();
+    fireEvent.click(where.getByLabelText("B"));
+    fireEvent.click(where.getByLabelText("C"));
+    fireEvent.change(which.getByRole("textbox"), { target: { value: " Neither " } });
+    expect(which.getByLabelText("A")).not.toBeChecked();
+    click("Answer");
+    expect(actions.answer).toHaveBeenCalledWith("j1", {
+      request_id: "r1", allow: true, answers: { q1: ["Neither"], q2: ["B", "C"] },
+    });
   });
 });
 

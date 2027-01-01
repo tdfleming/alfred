@@ -130,7 +130,7 @@ Choose folders in **Settings → Folders**, then ask: "How much notice does my l
 
 ## Coding Agents
 
-Ask Alfred to have Claude Code (`claude`) or Antigravity (`agy`) change a project. Each job works in a separate copy of a git project, starting from your last commit. In **Jobs**, you can follow its steps, then review the real changes and use them, send them back or discard them. Alfred never commits or pushes.
+Ask Alfred to have Claude Code (`claude`) or Antigravity (`agy`) change a project. Each job works in a separate copy of a git project, starting from your last commit. In **Jobs**, you can follow its steps, then review the real changes and use them, send them back or discard them. Alfred never commits or pushes. When an agent needs permission or has a question, the job waits for your answer there.
 
 Save a test command in **Settings → Coding**, and Alfred runs it on the result. The copy is not a sandbox: an agent can still reach other files on your Mac.
 

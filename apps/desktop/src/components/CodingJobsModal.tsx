@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { CodingActions, CodingJobRecord } from "../lib/types";
+import { CodingRequestCard } from "./CodingRequestCard";
 import { CodingReviewPanel } from "./CodingReviewPanel";
 
 export interface CodingJobsModalProps {
@@ -181,7 +182,7 @@ export function CodingJobsModal({
                         <span
                           className={`rounded-full border px-2 py-0.5 text-[11px] font-medium capitalize ${statusPillClasses(job.status)}`}
                         >
-                          {job.status.replace("_", " ")}
+                          {isRunning && job.request ? "Waiting for you" : job.status.replace("_", " ")}
                         </span>
                         <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-sky-300">
                           {job.agent}
@@ -199,7 +200,7 @@ export function CodingJobsModal({
                       <p className="mt-1.5 line-clamp-2 text-xs text-slate-200">
                         {job.prompt}
                       </p>
-                      {isRunning && (
+                      {isRunning && !job.request && (
                         <p role="status" className="mt-1 truncate font-mono text-[11px] text-violet-200">
                           {job.steps[job.steps.length - 1] ?? "Starting"}… ({minutesSince(job.started_at, now)})
                         </p>
@@ -252,6 +253,15 @@ export function CodingJobsModal({
                       )}
                     </div>
                   </div>
+
+                  {isRunning && job.request && (
+                    <CodingRequestCard
+                      key={job.request.id}
+                      job={job}
+                      request={job.request}
+                      onAnswer={actions.answer}
+                    />
+                  )}
 
                   {isExpanded && (
                     <div className="mt-3 space-y-2 border-t border-slate-800/80 pt-2.5 text-[11px]">

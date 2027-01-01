@@ -151,7 +151,7 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     memories,
     mcpServers,
     codingActions: {
-      review: vi.fn(), checkAgain: vi.fn(), sendBack: vi.fn(), use: vi.fn(), discard: vi.fn(),
+      review: vi.fn(), checkAgain: vi.fn(), sendBack: vi.fn(), use: vi.fn(), discard: vi.fn(), answer: vi.fn(),
       projects: vi.fn().mockResolvedValue([]),
     },
     codingJobs: [] as CodingJobRecord[],
@@ -932,6 +932,25 @@ describe("HudWindow", () => {
     expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
   });
 
+  it("says when a coding agent is waiting, and opens its question", () => {
+    const job: CodingJobRecord = {
+      id: "j1", agent: "claude", mode: "edit", project_path: "/p/shop", prompt: "Tidy up",
+      status: "running", cli_session_id: null, rex_session_id: null, rex_block_id: null, output: "",
+      error: "", exit_code: null, created_at: "", started_at: null, finished_at: null, steps: [],
+      work_copy: null, snapshot: "", tests: null, outcome: "",
+      request: {
+        id: "r1", kind: "permission", title: "Run this command?", detail: "make clean", folder: "/c",
+        reason: "", warnings: [], questions: [], expires_at: Date.now() / 1000 + 900,
+      },
+    };
+    useAlfredMock.mockReturnValue(makeAlfredState({ codingJobs: [job] }));
+    render(<HudWindow />);
+    expect(screen.getByText("claude is waiting for your answer.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+    expect(screen.getByText("make clean")).toBeInTheDocument();
+    expect(screen.queryByText("claude is waiting for your answer.")).not.toBeInTheDocument();
+  });
+
   it("opens Coding Jobs modal, shows running count, expands details, triggers Open in Rex and Cancel, and closes on Escape", async () => {
     const refreshCodingJobs = vi.fn().mockResolvedValue(undefined);
     const cancelCodingJob = vi.fn().mockResolvedValue(undefined);
@@ -952,7 +971,7 @@ describe("HudWindow", () => {
         exit_code: null,
         created_at: "2026-12-31T05:00:00Z",
         started_at: "2026-12-31T05:00:01Z",
-        steps: [], work_copy: null, snapshot: "", tests: null, outcome: "",
+        steps: [], work_copy: null, snapshot: "", tests: null, outcome: "", request: null,
         finished_at: null,
       },
     ];

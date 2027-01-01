@@ -9,7 +9,7 @@ import logging
 import os
 import shutil
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,9 +23,11 @@ from alfred.tools.coding_agents import (
     AcpAgent,
     AgentResult,
     drain,
+    one_line,
     run_printing_agent,
     stop_process,
 )
+from alfred.tools.coding_requests import AgentAnswer, AgentRequest, Ask, ClaudeDesk
 from alfred.tools.registry import Tool
 from alfred.tools.rex import RexClient, RexError, build_tool_env
 from alfred.tools.safety import SafetyGuard, SafetyTier
@@ -57,6 +59,14 @@ _MAX_STEPS = 100
 # Steps can come quickly, and each update sends the whole job to the app.
 _STEP_UPDATE_SECONDS = 0.4
 _MAX_TEST_CHARS = 20_000
+# How long an agent waits for the user.
+ANSWER_SECONDS = 1800.0
+# Otherwise Claude Code stops waiting for an answer after 30 minutes, or carries on after two.
+_CLAUDE_PATIENCE = {
+    "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0",
+    "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(int(ANSWER_SECONDS * 2_000)),
+}
+_NOBODY = "That was refused, because nobody is here to approve it."
 _MAX_MODEL_DIFF_CHARS = 20_000
 _CLOUD_NOTE = "Files from this project may be sent to the agent's cloud service."
 
@@ -259,6 +269,7 @@ def build_cli_command(
     mode: Literal["plan", "edit"],
     resume_session_id: str | None = None,
     test_command: str = "",
+    asking: Sequence[str] = (),
 ) -> list[str]:
     """Construct the non-interactive subprocess argv for agy or claude."""
     if agent == "agy":
@@ -275,6 +286,7 @@ def build_cli_command(
     # These characters have a meaning of their own in a rule.
     if mode == "edit" and test_command and not set(test_command) & set("(),*"):
         argv.extend(["--allowedTools", f"Bash({test_command})"])
+    argv.extend(asking)
     if resume_session_id and resume_session_id.strip():
         argv.extend(["--resume", resume_session_id.strip()])
     argv.extend(["-p", _as_argument(prompt)])
@@ -309,7 +321,10 @@ class CodingJobManager:
         safety_guard: SafetyGuard,
         rex_client: RexClient,
         on_job_updated: JobUpdateCallback | None = None,
+        can_ask: bool = False,
     ) -> None:
+        # Whether there is a screen where the user can answer an agent.
+        self.can_ask = can_ask
         self.settings = settings
         self.memory = memory
         self.safety_guard = safety_guard
@@ -319,6 +334,10 @@ class CodingJobManager:
         self._tasks: dict[str, asyncio.Task[CodingJobRecord]] = {}
         self._procs: dict[str, asyncio.subprocess.Process] = {}
         self._talks: dict[str, AcpAgent] = {}
+        self._requests: dict[str, tuple[str, asyncio.Future[AgentAnswer]]] = {}
+        self._limits: dict[str, asyncio.Timeout] = {}
+        # Whether the last answer covers the same request for the rest of the round.
+        self._remember: dict[str, bool] = {}
         self._cancelled_ids: set[str] = set()
         self._background_ids: set[str] = set()
         # Jobs whose copy is being used or deleted.
@@ -492,6 +511,7 @@ class CodingJobManager:
         env = build_tool_env(self.rex_client.binary_path())
         # Otherwise running Python leaves files that look like the agent's work.
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env.update(_CLAUDE_PATIENCE)
         proc = await asyncio.create_subprocess_exec(
             *argv,
             cwd=cwd,
@@ -511,23 +531,31 @@ class CodingJobManager:
         self, job: CodingJobRecord, binary: str, prompt: str, cwd: str, on_step: Callable[[str], None]
     ) -> AgentResult:
         test = project_settings(job.project_path, self.settings).get("test", "")
+        ask = self._asker(job, cwd, test, on_step)
+        if job.agent == "claude" and job.mode == "edit" and self.can_ask:
+            async with ClaudeDesk(ask, cwd) as desk:
+                return await self._run_agent_process(job, binary, prompt, cwd, on_step, test, ask, desk.options())
+        return await self._run_agent_process(job, binary, prompt, cwd, on_step, test, ask)
+
+    async def _run_agent_process(
+        self, job: CodingJobRecord, binary: str, prompt: str, cwd: str,
+        on_step: Callable[[str], None], test: str, ask: Ask, asking: Sequence[str] = (),
+    ) -> AgentResult:
         mode: Literal["plan", "edit"] = "plan" if job.mode == "plan" else "edit"
         talks = job.agent == "agy" and mode == "edit"
         argv = build_cli_command(
             "agy" if job.agent == "agy" else "claude", binary, prompt, mode=mode,
-            resume_session_id=job.cli_session_id, test_command=test,
+            resume_session_id=job.cli_session_id, test_command=test, asking=asking,
         )
         proc = await self._spawn(job.id, argv, cwd, talk=talks)
         try:
-            async with asyncio.timeout(self._time_limit(job)):
+            async with asyncio.timeout(self._time_limit(job)) as limit:
+                self._limits[job.id] = limit
                 if not talks:
                     return await run_printing_agent(
                         proc, cwd=cwd, on_step=on_step, parse=parse_cli_json_output
                     )
-                agent = AcpAgent(
-                    proc, cwd, on_step, allowed=frozenset({test} if test else ()),
-                    session_id=job.cli_session_id,
-                )
+                agent = AcpAgent(proc, cwd, on_step, ask, session_id=job.cli_session_id)
                 self._talks[job.id] = agent
                 return await agent.run(prompt)
         except TimeoutError:
@@ -536,8 +564,97 @@ class CodingJobManager:
             raise
         finally:
             self._talks.pop(job.id, None)
+            self._limits.pop(job.id, None)
             await stop_process(proc)
             self._procs.pop(job.id, None)
+
+    def _asker(self, job: CodingJobRecord, cwd: str, test: str, on_step: Callable[[str], None]) -> Ask:
+        """Return how an agent asks the user something during one round of work."""
+        allowed: set[tuple[str, str, str]] = set()
+        one_at_a_time = asyncio.Lock()
+        project = os.path.realpath(cwd)
+
+        async def ask(request: AgentRequest) -> AgentAnswer:
+            what = request.command if request.command is not None else request.title
+            if request.command is not None:
+                fine, reason = self.safety_guard.check_shell_command(request.command, request.folder)
+                if not fine:
+                    on_step(one_line(f"Blocked: {what}"))
+                    return AgentAnswer(reason=f"Alfred blocks that command: {reason}")
+                inside = Path(os.path.realpath(request.folder)).is_relative_to(project)
+                if test and request.detail.strip() == test and inside:
+                    return AgentAnswer(allowed=True)
+            if request.kind == "question" and not request.questions:
+                return AgentAnswer(reason="That can't be shown to the user.")
+            same = (request.title, request.detail, request.folder)
+            if not self.can_ask:
+                if request.kind == "permission":
+                    on_step(one_line(f"Not allowed: {what}"))
+                return AgentAnswer(reason=_NOBODY)
+            async with one_at_a_time:
+                if request.kind == "permission" and same in allowed:
+                    return AgentAnswer(allowed=True)
+                answer, remember = await self._wait_for_user(job.id, request)
+            if request.kind == "permission":
+                if answer.allowed and remember:
+                    allowed.add(same)
+                on_step(one_line(f"{'You allowed' if answer.allowed else 'Not allowed'}: {what}"))
+            else:
+                on_step("You answered its question" if answer.allowed else "Its question was not answered")
+            return answer
+
+        return ask
+
+    async def _wait_for_user(self, job_id: str, request: AgentRequest) -> tuple[AgentAnswer, bool]:
+        """Show a request with the job until the user answers, without using up the job's time."""
+        limit = self._limits.get(job_id)
+        ends = limit.when() if limit is not None else None
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        if limit is not None and ends is not None:
+            limit.reschedule(None)
+        answer: asyncio.Future[AgentAnswer] = loop.create_future()
+        self._requests[job_id] = (request.id, answer)
+        self._remember[job_id] = False
+        try:
+            request.expires_at = time.time() + ANSWER_SECONDS
+            waiting = self.memory.update_coding_job(job_id, request=request.model_dump())
+            if waiting is not None:
+                await self._emit_update(waiting, announce=True)
+            try:
+                async with asyncio.timeout(ANSWER_SECONDS):
+                    return await answer, self._remember[job_id]
+            except TimeoutError:
+                return AgentAnswer(reason="The user did not answer in time."), False
+        finally:
+            self._requests.pop(job_id, None)
+            self._remember.pop(job_id, None)
+            if limit is not None and ends is not None and not limit.expired():
+                with suppress(RuntimeError):  # The agent may have stopped meanwhile.
+                    limit.reschedule(ends + loop.time() - started)
+            current = self.memory.update_coding_job(job_id, request=None)
+            if current is not None:
+                await self._emit_update(current)
+
+    def answer(
+        self, job_id: str, request_id: str, *, allow: bool, for_job: bool = False,
+        answers: dict[str, list[str]] | None = None,
+    ) -> None:
+        """Pass on the user's answer. Only the user may call this, by a click."""
+        waiting = self._requests.get(job_id)
+        if waiting is None or waiting[0] != request_id or waiting[1].done():
+            raise CopyError("The agent is no longer waiting for this.")
+        job = self.memory.get_coding_job(job_id)
+        given = {key: [v.strip() for v in values if v.strip()] for key, values in (answers or {}).items()}
+        given = {key: values for key, values in given.items() if values}
+        reason = "The user said no."
+        if job is not None and job.request is not None and job.request["kind"] == "question":
+            known = {question["key"] for question in job.request["questions"]}
+            if allow and (not given or not given.keys() <= known):
+                raise ValueError("Answer the question first.")
+            reason = "The user chose not to answer. Use your own judgment, and say what you assumed."
+        self._remember[job_id] = for_job
+        waiting[1].set_result(AgentAnswer(allowed=allow, answers=given, reason=reason))
 
     async def _run_command(self, job: CodingJobRecord, command: str, cwd: str) -> dict[str, Any]:
         """Run a command the user saved for a project."""
@@ -746,7 +863,11 @@ class CodingJobManager:
 
         self._cancelled_ids.add(job_id)
         if (agent := self._talks.get(job_id)) is not None:
-            await agent.cancel()
+            stopping = asyncio.create_task(agent.cancel())
+            await asyncio.sleep(0)  # First it has to know that what follows is not a refusal.
+            self._drop_request(job_id)
+            await stopping
+        self._drop_request(job_id)
         proc = self._procs.get(job_id)
         if proc is not None:
             await stop_process(proc)
@@ -771,6 +892,10 @@ class CodingJobManager:
             await self._emit_update(updated, announce=False)
         return updated
 
+    def _drop_request(self, job_id: str) -> None:
+        if (waiting := self._requests.get(job_id)) is not None and not waiting[1].done():
+            waiting[1].set_result(AgentAnswer(reason="The job was cancelled."))
+
     async def cancel_all(self) -> int:
         """Emergency-stop every running job quickly and without voice announcements."""
         running = {jid: task for jid, task in self._tasks.items() if not task.done()}
@@ -779,6 +904,7 @@ class CodingJobManager:
         for job_id in running:
             self._cancelled_ids.add(job_id)
             self._background_ids.discard(job_id)
+            self._drop_request(job_id)
         procs = [self._procs[jid] for jid in running if jid in self._procs]
         await asyncio.gather(
             *(stop_process(proc, _EMERGENCY_GRACE_SECONDS) for proc in procs), return_exceptions=True
@@ -1246,11 +1372,18 @@ class CodingToolProvider:
             result["note"] = "The diff is long, so only the start is shown. Use `file` for one file."
         return result
 
-    @staticmethod
-    def _for_model(job: CodingJobRecord) -> dict[str, Any]:
+    def _for_model(self, job: CodingJobRecord) -> dict[str, Any]:
         """Describe a job without what only the app needs."""
-        found = job.model_dump(exclude={"steps", "work_copy", "snapshot"})
+        found = job.model_dump(exclude={"steps", "work_copy", "snapshot", "request"})
         found["latest_step"] = job.steps[-1] if job.steps else ""
+        if job.request is not None:
+            asked = [question["text"] for question in job.request["questions"]]
+            found["waiting_for_the_user"] = {
+                "what": self.safety_guard.redact_text(
+                    "\n".join(asked) or f"{job.request['title']} {job.request['detail']}"
+                )[:2_000],
+                "how": "Only the user can answer, in the Jobs window. Tell them, and don't answer for them.",
+            }
         if job.mode == "edit":
             found["changes"] = (
                 "In the project, uncommitted. The user chose to use them." if job.outcome == "used"

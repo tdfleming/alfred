@@ -3,6 +3,16 @@
 Automated tests cover the logic behind these, but nobody has tried them in the installed app yet.
 Tick each one off, or note what went wrong. Update Alfred first, in **Settings → About**.
 
+## Answering coding agents (0.21.0)
+
+- [ ] Start a job that needs a command, such as "add a test, then run `ls -la /tmp`". The Jobs window
+      shows the whole command. With voice on, Alfred says that an answer is needed.
+- [ ] Close the Jobs window. The HUD shows a banner, and the Orb a "?" badge.
+- [ ] Wait at least five minutes, then choose **Allow once**. The agent goes on with the command.
+- [ ] **Deny** another. The agent finishes without it and says so.
+- [ ] Ask for a change that leaves something open, and tell the agent to ask you. Your answer is used.
+- [ ] Ask "How's the coding job going?" while it waits. Alfred says what it needs and doesn't answer it.
+
 ## Coding jobs in separate copies (0.20.0)
 
 Use a small git project you don't mind changing.

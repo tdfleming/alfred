@@ -1,6 +1,6 @@
 # Phase C, step 3: Coding agents
 
-**Status:** part 1 built in 0.20.0. Part 2 is not started. The trial passed on both agents:
+**Status:** part 1 built in 0.20.0 and part 2 in 0.21.0. The trial passed on both agents:
 
 | | Claude Code 2.1.358 | Antigravity 1.6.7 |
 |---|---|---|
@@ -12,9 +12,17 @@
 
 When refused, Antigravity ends its turn without an answer, so Alfred tells it to carry on.
 
+**What changed while building part 2:**
+
+- Requests wait with the job, in the Jobs window, rather than as the usual approval card. That card closes after a minute and holds up the chat.
+- They are answered only by a click there, never by voice or from the Orb. Alfred says aloud that an agent is waiting, the HUD shows a banner and the Orb a badge.
+- **Allow for this job** covers exactly the same request in the same folder, until the agent stops.
+- Claude Code would stop waiting after 30 minutes, and carry on without the answer after two, so Alfred raises both limits for the agents it starts.
+- Read-only questions ("ask claude how login works") still can't ask you anything.
+
 **What changed while building part 1:**
 
-- The agent may run the project's saved test command, exactly as written. Everything else that needs permission is still refused until part 2.
+- The agent may run the project's saved test command, exactly as written. Everything else that needs permission asks you.
 - **Check again** looks at the copy as it is now and runs the tests. It is for changes made by hand, for example in Rex.
 - **Use these changes** also deletes the copy.
 - Read-only questions to Antigravity still show no steps.

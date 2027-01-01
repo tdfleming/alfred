@@ -364,6 +364,35 @@ export interface CodingJobRecord {
   snapshot: string;
   tests: CodingTests | null;
   outcome: "" | "used" | "discarded";
+  /** What the agent is waiting for. */
+  request: CodingRequest | null;
+}
+
+/** Something only the user can answer. */
+export interface CodingRequest {
+  id: string;
+  kind: "permission" | "question";
+  title: string;
+  /** Exactly what would be done. */
+  detail: string;
+  folder: string;
+  reason: string;
+  warnings: string[];
+  questions: {
+    key: string;
+    text: string;
+    choices: { value: string; label: string; description: string }[];
+    several: boolean;
+    free: boolean;
+  }[];
+  expires_at: number;
+}
+
+export interface CodingAnswer {
+  request_id: string;
+  allow: boolean;
+  for_job?: boolean;
+  answers?: Record<string, string[]>;
 }
 
 export interface CodingTests {
@@ -391,6 +420,7 @@ export interface CodingActions {
   sendBack: (jobId: string, prompt: string) => Promise<void>;
   use: (jobId: string, snapshot: string) => Promise<void>;
   discard: (jobId: string) => Promise<void>;
+  answer: (jobId: string, answer: CodingAnswer) => Promise<void>;
   projects: () => Promise<CodingProject[]>;
 }
 
