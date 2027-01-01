@@ -67,7 +67,7 @@ Alfred/
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ Tauri v2 Process (Rust Shell + WKWebView Vite/TS Windows: orb, confirm, hud) │
-│  • Generates 64-hex CSPRNG ALFRED_AUTH_TOKEN + allocates free 127.0.0.1 port │
+│  • Generates 64-hex token (sent by pipe) + allocates free 127.0.0.1 port      │
 │  • Owns OS global shortcuts (Opt+Space, Ctrl+Opt+Q) & menu-bar tray          │
 │  • Hard fallback: SIGTERM → SIGKILL sidecar + job groups if /api/stop hangs  │
 └───────────────────┬──────────────────────────────────────────┬───────────────┘
@@ -141,7 +141,7 @@ All 5 foundational v1 stages plus six post-v1 milestones are implemented and tes
   - **Vite/TS Frontend (`apps/desktop/src/`):** 27 `vitest` tests across 4 suites (`client.test.ts`, `useAlfred.test.tsx`, `OrbConfirmPopover.test.tsx`, `HudWindow.test.tsx`).
 - **Observed Codebase Hygiene & Growth Bottlenecks:**
   1. **Monolithic files approaching refactor thresholds:**
-     - `sidecar/alfred/server/api.py` (~1,220 lines) concentrates runtime coordination, voice turn bridging, and 25+ REST/WS endpoints in one module.
+     - `sidecar/alfred/server/` is split by area: `api.py` builds the app, `runtime.py` coordinates turns and speech, and each `*_routes.py` holds one group of routes.
      - `apps/desktop/src/hooks/useAlfred.ts` (~1,015 lines) manages WebSocket lifecycle, capture hooks, chat streaming, sessions, memories, logs, MCP servers, and coding jobs in a single React hook.
   2. **Unified workspace commands:** There is no root `package.json` or `Makefile`/`justfile` yet to run full-stack verification (`pytest` + `cargo test` + `pnpm test` + `pnpm build`) in one command from the repo root.
   3. **Sidecar resilience:** The shell restarts a sidecar that stops, up to three times in ten minutes, then offers a **Restart** button. It does not detect one that is running but stuck; use **Restart Backend** in the menu bar.
@@ -167,7 +167,7 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 3. ✅ **Safety gaps:** private data check before outbound tools, per-project approval for coding agents, destructive MCP tools always ask, reduced MCP environment, the recursive delete change, and the access token passed through a pipe so other programs cannot read it.
 4. **Agent reliability:** ✅ token-based history instead of a 30-message cutoff, tool argument validation, and a first [evaluation suite](evaluations.md) against the local model.
 5. ✅ **Sidecar recovery:** automatic restart, `restart_sidecar` command and tray action.
-6. **Code structure:** split `server/api.py` into routers and `useAlfred.ts` into smaller hooks as these areas are touched; add a root task runner for development, full tests and install.
+6. **Code structure:** ✅ `server/api.py` and `useAlfred.ts` split by area. Still to do: a root task runner for development, full tests and install.
 
 **Manual checks:** [`testing-checklist.md`](testing-checklist.md) lists what has not been tried in the installed app yet.
 

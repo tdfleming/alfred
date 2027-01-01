@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalActions } from "../components/ApprovalsSection";
 import { AlfredClient, SidecarRequestError, isTauriRuntime } from "../lib/client";
 import type { ResolveConfirm } from "../lib/confirm";
@@ -28,6 +28,10 @@ import type {
   VoiceOption,
   WsEvent,
 } from "../lib/types";
+import { useActivity } from "./useActivity";
+import { useCodingJobs } from "./useCodingJobs";
+import { useMcpServers } from "./useMcpServers";
+import { useSettingsActions } from "./useSettingsActions";
 
 export interface UseAlfredOptions {
   handleCaptureVisibility?: boolean;
@@ -179,12 +183,31 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
   /** A request that got no response, which may mean the sidecar just stopped. */
   const unansweredRef = useRef(false);
   const [pendingConfirm, setPendingConfirm] = useState<ConfirmRequest | null>(null);
-  const [memories, setMemories] = useState<MemoryFact[]>([]);
-  const [mcpServers, setMcpServers] = useState<MCPServerStatus[]>([]);
-  const [codingJobs, setCodingJobs] = useState<CodingJobRecord[]>([]);
-  const [activeProject, setActiveProject] = useState<string | null>(null);
-  const [logs, setLogs] = useState<ActionLogEntry[]>([]);
   const [sending, setSending] = useState(false);
+
+  const { memories, logs, refreshMemory, deleteMemory, refreshLogs } = useActivity(
+    clientRef,
+    setLastError,
+  );
+  const {
+    mcpServers,
+    refreshMcpServers,
+    addMcpServers,
+    reloadMcpServer,
+    updateMcpServer,
+    deleteMcpServer,
+  } = useMcpServers(clientRef, setLastError);
+  const {
+    codingJobs,
+    activeProject,
+    setCodingJobs,
+    setActiveProject,
+    refreshCodingJobs,
+    cancelCodingJob,
+    openCodingJobInRex,
+  } = useCodingJobs(clientRef, setLastError);
+  const { approvals, loadSettings, saveSettings, previewVoice, testModel } =
+    useSettingsActions(clientRef);
 
   const setActiveSession = useCallback((nextId: string | null) => {
     sessionIdRef.current = nextId;
@@ -462,7 +485,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
       case "restore_after_capture":
         break;
     }
-  }, [refreshStatus, setActiveSession, setSendingState]);
+  }, [refreshStatus, setActiveProject, setActiveSession, setCodingJobs, setSendingState]);
 
   const connectWith = useCallback(
     (conn: SidecarConnection) => {
@@ -872,189 +895,9 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     }
   }, []);
 
-  const refreshMemory = useCallback(async () => {
-    const client = clientRef.current;
-    if (!client || !client.hasValidToken) {
-      return;
-    }
-    try {
-      const res = await client.getMemory();
-      setMemories(res.memories);
-    } catch (err) {
-      setLastError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  const deleteMemory = useCallback(async (factId: number) => {
-    const client = clientRef.current;
-    if (!client || !client.hasValidToken) {
-      return;
-    }
-    try {
-      await client.deleteMemory(factId);
-      setMemories((prev) => prev.filter((item) => item.id !== factId));
-    } catch (err) {
-      setLastError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  const refreshMcpServers = useCallback(async () => {
-    const client = clientRef.current;
-    if (!client || !client.hasValidToken) {
-      return;
-    }
-    try {
-      const res = await client.getMcpServers();
-      setMcpServers(res.servers);
-    } catch (err) {
-      setLastError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  const addMcpServers = useCallback(async (payload: MCPServerUpsertPayload) => {
-    const client = clientRef.current;
-    if (!client || !client.hasValidToken) {
-      throw new Error("Sidecar is offline.");
-    }
-    const res = await client.addMcpServers(payload);
-    setMcpServers(res.servers);
-  }, []);
-
-  const reloadMcpServer = useCallback(async (name: string) => {
-    const client = clientRef.current;
-    if (!client || !client.hasValidToken) {
-      throw new Error("Sidecar is offline.");
-    }
-    const res = await client.reloadMcpServer(name);
-    setMcpServers((prev) =>
-      prev.map((item) => (item.name === name ? res.server : item)),
-    );
-  }, []);
-
-  const updateMcpServer = useCallback(
-    async (
-      name: string,
-      patch: MCPServerPatch,
-    ) => {
-      const client = clientRef.current;
-      if (!client || !client.hasValidToken) {
-        throw new Error("Sidecar is offline.");
-      }
-      const res = await client.updateMcpServer(name, patch);
-      setMcpServers((prev) =>
-        prev.map((item) => (item.name === name ? res.server : item)),
-      );
-    },
-    [],
-  );
-
-  const deleteMcpServer = useCallback(async (name: string) => {
-    const client = clientRef.current;
-    if (!client || !client.hasValidToken) {
-      throw new Error("Sidecar is offline.");
-    }
-    await client.deleteMcpServer(name);
-    setMcpServers((prev) => prev.filter((item) => item.name !== name));
-  }, []);
-
-  const refreshCodingJobs = useCallback(async (limit = 30) => {
-    const client = clientRef.current;
-    if (!client || !client.hasValidToken) {
-      return;
-    }
-    try {
-      const res = await client.getCodingJobs(limit);
-      setCodingJobs(res.jobs);
-      setActiveProject(res.active_project);
-    } catch (err) {
-      setLastError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  const cancelCodingJob = useCallback(async (jobId: string) => {
-    const client = clientRef.current;
-    if (!client || !client.hasValidToken) {
-      throw new Error("Sidecar is offline.");
-    }
-    const res = await client.cancelCodingJob(jobId);
-    setCodingJobs((prev) => {
-      const idx = prev.findIndex((item) => item.id === res.job.id);
-      if (idx === -1) return [res.job, ...prev];
-      const next = [...prev];
-      next[idx] = res.job;
-      return next;
-    });
-  }, []);
-
-  const openCodingJobInRex = useCallback(async (jobId: string) => {
-    const client = clientRef.current;
-    if (!client || !client.hasValidToken) {
-      throw new Error("Sidecar is offline.");
-    }
-    const res = await client.openCodingJobInRex(jobId);
-    if (res.job) {
-      const updatedJob = res.job;
-      setCodingJobs((prev) => {
-        const idx = prev.findIndex((item) => item.id === updatedJob.id);
-        if (idx === -1) return [updatedJob, ...prev];
-        const next = [...prev];
-        next[idx] = updatedJob;
-        return next;
-      });
-    }
-  }, []);
-
-  const refreshLogs = useCallback(async (limit = 100) => {
-    const client = clientRef.current;
-    if (!client || !client.hasValidToken) {
-      return;
-    }
-    try {
-      const res = await client.getLogs(limit);
-      setLogs(res.logs);
-    } catch (err) {
-      setLastError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
   const clearError = useCallback(() => {
     setLastError(null);
   }, []);
-
-  const requireClient = useCallback((): AlfredClient => {
-    const client = clientRef.current;
-    if (!client?.hasValidToken) {
-      throw new Error("Alfred is not connected yet.");
-    }
-    return client;
-  }, []);
-  const approvals = useMemo<ApprovalActions>(
-    () => ({
-      load: async () => requireClient().getApprovals(),
-      add: async (toolName, effect) => {
-        await requireClient().addApprovalRule(toolName, effect);
-      },
-      remove: async (ruleId) => {
-        await requireClient().deleteApprovalRule(ruleId);
-      },
-    }),
-    [requireClient],
-  );
-  const loadSettings = useCallback(async () => requireClient().getSettings(), [requireClient]);
-  const saveSettings = useCallback(
-    async (changes: Record<string, unknown>) => requireClient().updateSettings(changes),
-    [requireClient],
-  );
-  const previewVoice = useCallback(
-    async (sample: { voice?: string; speed?: number }) => {
-      await requireClient().previewVoice(sample);
-    },
-    [requireClient],
-  );
-  const testModel = useCallback(
-    async (baseUrl: string, model: string) => requireClient().testModel(baseUrl, model),
-    [requireClient],
-  );
 
   return {
     connected,
