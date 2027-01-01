@@ -1,6 +1,6 @@
 # Phase B, step 7: Browser Trial
 
-**Status:** proposed. Nothing has been downloaded or run.
+**Status:** finished. WebKit passed, so the others were not downloaded. [Results and design](2027-01-01-browser-reading-design.md).
 
 ## Goal
 

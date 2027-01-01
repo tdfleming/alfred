@@ -184,7 +184,7 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 2. ✅ **Built-in page reading and search results,** so research works without an MCP server such as Firecrawl.
    - Search uses a search service. Pages are fetched directly first, with an agent browser only for pages that need JavaScript.
    - Put a small layer between Alfred and the browser so it can be swapped. Its actions are Alfred's own tools, under approval rules and the audit log.
-   - **Trial first:** run agent-browser (Chrome for Testing) and Obscura on the same 10 or so tasks with the local model, comparing success, speed and memory. Run Obscura sandboxed and record what it connects to: it is young and runs code from untrusted pages. If it is not clearly better at reading pages, ship only agent-browser.
+   - ✅ **Trial:** macOS's own WebKit read 9 of 10 pages that need JavaScript every time, so it is proposed for reading. agent-browser and Obscura were not needed. [Results and design](superpowers/specs/2027-01-01-browser-reading-design.md).
    - Bundle a pinned version. Ask before downloading a separate browser. Use a separate profile that is not signed in to anything.
 3. ✅ **Search** across chats, notes and memories (FTS5), plus chat renaming and pinning.
 4. ✅ **Memory:** sources, editing, private memories, and approval before outside content changes one. Once there are too many to load, pinned and newest ones are, and the rest are searched.
