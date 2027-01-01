@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import importlib.util
 import inspect
 import json
@@ -19,6 +20,7 @@ from alfred.tools.approvals import (
     ApprovalStore,
     ApprovalVerdict,
 )
+from alfred.tools.arguments import check_arguments
 from alfred.tools.safety import AuditLogger, ConfirmationManager, SafetyGuard, SafetyTier
 
 logger = logging.getLogger(__name__)
@@ -34,6 +36,8 @@ class Tool:
     safety_tier: SafetyTier
     handler: Callable[[dict[str, Any]], Any]
     destructive: bool = False
+    # Accept arguments missing from `parameters`, for schemas written by someone else.
+    allow_unknown_args: bool = False
     summary_builder: Callable[[dict[str, Any]], str] | None = None
     pre_check: Callable[[dict[str, Any]], str | None] | None = None
     # Escalates an otherwise SAFE call to CONFIRM based on its arguments.
@@ -240,7 +244,31 @@ class ToolRegistry:
                 args=call_args,
                 summary=f"Unknown tool: {name}",
             )
-            return json.dumps({"error": f"Unknown tool: {name}"})
+            similar = difflib.get_close_matches(name, self._tools, n=3)
+            hint = f" Did you mean {' or '.join(similar)}?" if similar else ""
+            return json.dumps({"error": f"Unknown tool: {name}.{hint}"})
+
+        # Checked before asking for approval, so the user never approves a call that can't work.
+        call_args, problems = check_arguments(
+            tool.parameters, call_args, allow_unknown=tool.allow_unknown_args
+        )
+        if problems:
+            explanation = self.safety_guard.redact_text("; ".join(problems))
+            self.audit_logger.record(
+                tool_name=tool.name,
+                safety_tier=tool.safety_tier,
+                decision="invalid_arguments",
+                status="error",
+                duration_ms=self._elapsed_ms(start),
+                args=call_args,
+                summary=f"{tool.name} (invalid arguments: {explanation})",
+            )
+            return json.dumps(
+                {
+                    "error": f"Nothing was done. Fix these arguments and try again: {explanation}.",
+                    "status": "invalid_arguments",
+                }
+            )
 
         summary = self._build_summary(tool, call_args)
         tier = self._effective_tier(tool, call_args)
