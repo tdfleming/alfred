@@ -146,6 +146,16 @@ const SECTIONS: Section[] = [
         help: "Optional. A key from firecrawl.dev raises the limits.",
         kind: "secret",
       },
+      {
+        key: "search.page_scripts",
+        label: "Pages that are empty without their scripts",
+        help: "Sites such as Reddit and YouTube. Alfred loads them out of sight with macOS's WebKit, signed in to nothing. Their scripts also contact other companies, such as advertisers.",
+        kind: "choice",
+        options: [
+          { value: "webkit", label: "Load them" },
+          { value: "off", label: "Don't load them" },
+        ],
+      },
     ],
   },
   {
@@ -305,11 +315,13 @@ function remoteHost(url: string): string | null {
 function PrivacySection({
   modelUrl,
   searchService,
+  pageScripts,
   servers,
   onOpenMcp,
 }: {
   modelUrl: string;
   searchService: string;
+  pageScripts: string;
   servers: MCPServerStatus[];
   onOpenMcp: () => void;
 }) {
@@ -340,6 +352,8 @@ function PrivacySection({
           <li>
             <strong>Web pages</strong> Alfred reads are fetched straight from their sites, without
             cookies or signing in. Each site sees your internet address and the page requested.
+            {pageScripts !== "off" &&
+              " If a page is empty without its scripts, they are run, and the other companies they contact see your internet address too."}
           </li>
           <li>
             <strong>Web searches</strong>{" "}
@@ -797,6 +811,7 @@ export function SettingsModal({
               <PrivacySection
                 modelUrl={String(snapshot?.settings["llm.base_url"]?.value ?? "")}
                 searchService={String(snapshot?.settings["search.service"]?.value ?? "")}
+                pageScripts={String(snapshot?.settings["search.page_scripts"]?.value ?? "")}
                 servers={mcpServers}
                 onOpenMcp={onOpenMcp}
               />

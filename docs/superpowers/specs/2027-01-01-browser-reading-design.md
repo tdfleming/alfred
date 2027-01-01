@@ -1,6 +1,6 @@
 # Phase B, step 7: Reading Pages That Need a Browser
 
-**Status:** proposed. The [trial](2027-01-01-browser-trial-plan.md) is finished, and WebKit passed. agent-browser and Obscura were not downloaded.
+**Status:** built in 0.16.0. The [trial](2027-01-01-browser-trial-plan.md) is finished, and WebKit passed. agent-browser and Obscura were not downloaded.
 
 ## Goal
 
@@ -63,6 +63,8 @@ The usual text extraction dropped the key fact on 5 of the 10 problem pages, bec
 
 - Needs macOS 14 or later. On older versions, Alfred keeps offering to open the page in your browser.
 - Turning off WebRTC and reading memory use rely on WebKit features that Apple doesn't document. If an update removes one, Alfred stops loading pages this way instead of loading them unprotected.
+- A page that gives some real text directly is not loaded again, even if its scripts would show more. Threads is an example.
+- Reddit first sends a small script that checks for a browser. Running the page's scripts answers it, as any browser would. Alfred still identifies himself, and a site that refuses him is left alone.
 - It only reads. Clicking and filling in forms are planned for Phase C and may need agent-browser, with its own trial.
 
 ## Tests to keep

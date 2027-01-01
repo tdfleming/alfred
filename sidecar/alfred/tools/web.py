@@ -15,7 +15,9 @@ from typing import Any
 
 import httpx
 
+from alfred.config import Settings
 from alfred.tools.approvals import UNTRUSTED, typed_by_user
+from alfred.tools.browser import BrowserError, render
 from alfred.tools.registry import Tool
 from alfred.tools.safety import SafetyTier
 
@@ -310,10 +312,24 @@ def select_text(blocks: list[str], find: str, limit: int = MAX_TEXT_CHARS) -> tu
     return "\n\n".join(parts), True
 
 
-async def read_page(url: str, find: str = "") -> dict[str, Any]:
-    """Return the readable text of a public page or PDF."""
+def _seems_unfinished(text: str) -> bool:
+    """Return whether a page that runs scripts has probably shown only its menus."""
+    longest = max(map(len, text.splitlines()), default=0)
+    return len(text) < _SHORT_PAGE_CHARS and longest < _SENTENCE_CHARS
+
+
+def _asks_for_browser(text: str) -> bool:
+    return not text or (len(text) < _MAX_NOTICE_CHARS and bool(_NEEDS_SCRIPT_RE.search(text)))
+
+
+async def read_page(url: str, find: str = "", *, run_scripts: bool = False) -> dict[str, Any]:
+    """Return the readable text of a public page or PDF.
+
+    With `run_scripts`, a page that shows too little without its scripts is loaded in WebKit.
+    """
     page = await download(url)
     title = date = note = ""
+    address = page.url
     if page.kind == "text":
         try:
             text = page.body.decode(page.charset or "utf-8", errors="replace")
@@ -336,18 +352,25 @@ async def read_page(url: str, find: str = "") -> dict[str, Any]:
                 raise PageError(f"This PDF has no text, so it may be a scan. {_SUGGEST_BROWSER}")
         else:
             text = content["text"].strip()
-            if (not text and content["has_script"]) or (
-                len(text) < _MAX_NOTICE_CHARS and _NEEDS_SCRIPT_RE.search(text)
-            ):
+            has_script = content["has_script"]
+            if run_scripts and has_script and (_asks_for_browser(text) or _seems_unfinished(text)):
+                try:
+                    rendered = await render(page.url, _resolve_public)
+                except BrowserError:
+                    pass  # Carry on with what there is.
+                else:
+                    if len(rendered.text) > len(text):
+                        text = rendered.text
+                        # Scripts may add to the address of the same page, which is no use in a link.
+                        if rendered.url.split("?")[0].split("#")[0] != page.url.split("?")[0]:
+                            address = rendered.url
+                        title = rendered.title or title
+            if _asks_for_browser(text) and (text or has_script):
                 raise PageError(
                     f"This page needs a browser to show its content. {_SUGGEST_BROWSER}",
                     "needs_browser",
                 )
-            if (
-                content["has_script"]
-                and len(text) < _SHORT_PAGE_CHARS
-                and max(map(len, text.splitlines()), default=0) < _SENTENCE_CHARS
-            ):
+            if has_script and _seems_unfinished(text):
                 note = (
                     "Only scraps such as menus were found, so the page's real content is probably "
                     "missing. Unless the answer is plainly here, tell the user that the page could "
@@ -359,7 +382,7 @@ async def read_page(url: str, find: str = "") -> dict[str, Any]:
 
     text, searched = select_text(blocks, find)
     # The title and address come first, because only the start is remembered in later turns.
-    result: dict[str, Any] = {"title": title[:300] or page.url, "url": page.url}
+    result: dict[str, Any] = {"title": title[:300] or address, "url": address}
     if date:
         result["date"] = date
     total = sum(len(block) + 2 for block in blocks) - 2
@@ -381,6 +404,9 @@ async def read_page(url: str, find: str = "") -> dict[str, Any]:
 
 class WebToolProvider:
     """Provides the tool that reads public web pages."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
 
     def get_tools(self) -> list[Tool]:
         return [
@@ -416,9 +442,12 @@ class WebToolProvider:
             ),
         ]
 
-    @staticmethod
-    async def _read_page(args: dict[str, Any]) -> dict[str, Any]:
+    async def _read_page(self, args: dict[str, Any]) -> dict[str, Any]:
         try:
-            return await read_page(args["url"], str(args.get("find") or ""))
+            return await read_page(
+                args["url"],
+                str(args.get("find") or ""),
+                run_scripts=self.settings.search.page_scripts == "webkit",
+            )
         except PageError as exc:
             return {"error": str(exc), "status": exc.status}
