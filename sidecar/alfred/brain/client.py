@@ -1,4 +1,4 @@
-"""Async OpenAI-compatible client for the local Splash inference server."""
+"""Async client for a local OpenAI-compatible model server."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from pydantic import BaseModel, Field
 
 from alfred.config import Settings
 
-
 # Reasoning efforts servers may offer, from least to most.
 _EFFORT_SCALE = ("minimal", "low", "medium", "high", "xhigh", "max")
 
@@ -24,8 +23,8 @@ class VisionUnsupportedError(RuntimeError):
     """The configured model is known not to accept images."""
 
 
-class SplashStatus(BaseModel):
-    """Health and capability status reported by Splash /v1/models."""
+class LLMStatus(BaseModel):
+    """Health and capability status reported by the server's /v1/models."""
 
     online: bool
     model: str
@@ -47,7 +46,7 @@ class ToolCallRequest(BaseModel):
 
 
 class ChatChunk(BaseModel):
-    """Normalized streaming chunk yielded by SplashClient.stream_chat."""
+    """Normalized streaming chunk yielded by LLMClient.stream_chat."""
 
     delta_text: str = ""
     reasoning_delta: str = ""
@@ -72,7 +71,7 @@ class _ToolCallAccumulator:
 
 
 def _extract_reasoning_delta(delta: Any) -> str:
-    """Extract reasoning token text across Splash/vLLM/OpenAI delta shapes."""
+    """Extract reasoning token text across the delta shapes servers use."""
     for attr in ("reasoning_content", "reasoning"):
         value = getattr(delta, attr, None)
         if isinstance(value, str) and value:
@@ -142,24 +141,19 @@ async def _close_stream(stream: Any) -> None:
             await result
 
 
-class SplashClient:
-    """Async client wrapping Splash's local OpenAI-compatible HTTP endpoints."""
+class LLMClient:
+    """Async client for the chat and model-list endpoints of an OpenAI-compatible server."""
 
-    def __init__(self, settings: Settings, profile: str | None = None) -> None:
+    def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        if profile and profile in settings.splash.profiles:
-            prof = settings.splash.profiles[profile]
-            self.base_url = prof.base_url
-            self.model = prof.model
-        else:
-            self.base_url = settings.splash.base_url
-            self.model = settings.splash.model
-        self.api_key = settings.splash.api_key
-        self.timeout_seconds = settings.splash.timeout_seconds
+        self.base_url = settings.llm.base_url
+        self.model = settings.llm.model
+        self.api_key = settings.llm.api_key
+        self.timeout_seconds = settings.llm.timeout_seconds
         self._client = self._build_client()
         self._pending_endpoint: tuple[str, str, str] | None = None
         # Last complete answer from the current endpoint about the configured model.
-        self._known_status: SplashStatus | None = None
+        self._known_status: LLMStatus | None = None
         self._rejected_efforts: set[str] = set()
 
     def _build_client(self) -> AsyncOpenAI:
@@ -195,7 +189,7 @@ class SplashClient:
         status = self._known_status or await self.check_health()
         return status.context_length
 
-    async def check_health(self) -> SplashStatus:
+    async def check_health(self) -> LLMStatus:
         """Query /v1/models and return status without raising on failure."""
         endpoint = self._client
         status = await self._fetch_status()
@@ -204,14 +198,14 @@ class SplashClient:
             self._known_status = status
         return status
 
-    async def _fetch_status(self) -> SplashStatus:
+    async def _fetch_status(self) -> LLMStatus:
         model = self.model
-        overrides = self.settings.splash
+        overrides = self.settings.llm
         vision = None if overrides.vision == "auto" else overrides.vision == "supported"
         context_length = overrides.context_length or None
 
-        def failed(problem: Any, error: str, *, online: bool = False) -> SplashStatus:
-            return SplashStatus(
+        def failed(problem: Any, error: str, *, online: bool = False) -> LLMStatus:
+            return LLMStatus(
                 online=online,
                 model=model,
                 vision=vision,
@@ -244,7 +238,7 @@ class SplashClient:
 
         reasoning = selected.get("reasoning") or {}
         raw_efforts = reasoning.get("efforts") if isinstance(reasoning, dict) else []
-        return SplashStatus(
+        return LLMStatus(
             online=True,
             model=model,
             vision=_vision_support(selected) if vision is None else vision,
@@ -289,7 +283,7 @@ class SplashClient:
         temperature: float | None = None,
         cancel_event: asyncio.Event | None = None,
     ) -> AsyncIterator[ChatChunk]:
-        """Stream chat completion deltas and accumulated tool calls from Splash."""
+        """Stream chat completion deltas and accumulated tool calls."""
         kwargs: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -359,7 +353,7 @@ class SplashClient:
         effort: str = "low",
         max_tokens: int | None = None,
     ) -> str:
-        """Send one or more JPEG screenshots to Splash's multimodal chat endpoint."""
+        """Send one or more JPEG screenshots to the model."""
         if self._known_status is not None and self._known_status.vision is False:
             raise VisionUnsupportedError(f"The model {self.model!r} can't read images.")
 

@@ -22,7 +22,7 @@ import type {
   SidecarConnection,
   SidecarStatus,
   SettingsSnapshot,
-  SplashStatus,
+  LLMStatus,
   StatusResponse,
   StoredMessage,
   VoiceOption,
@@ -66,7 +66,7 @@ export interface UseAlfredResult {
   audioLevel: number;
   transcript: string;
   status: StatusResponse | null;
-  splash: SplashStatus | null;
+  llm: LLMStatus | null;
   permissions: PermissionsStatus | null;
   effortMode: EffortMode;
   voiceEnabled: boolean;
@@ -166,7 +166,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
   const [audioLevel, setAudioLevel] = useState(0);
   const [transcript, setTranscript] = useState("");
   const [status, setStatus] = useState<StatusResponse | null>(null);
-  const [splash, setSplash] = useState<SplashStatus | null>(null);
+  const [llm, setLlm] = useState<LLMStatus | null>(null);
   const [permissions, setPermissions] = useState<PermissionsStatus | null>(null);
   const [effortMode, setEffortMode] = useState<EffortMode>("auto");
   const [voiceEnabled, setVoiceEnabled] = useState(false);
@@ -221,7 +221,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
 
   const applyStatus = useCallback((next: StatusResponse) => {
     setStatus(next);
-    setSplash(next.splash);
+    setLlm(next.llm);
     setPermissions(next.permissions);
     setEffortMode(next.effort_mode);
     setVoiceEnabled(next.voice_enabled);
@@ -401,8 +401,8 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
         );
         setState((prev) => (prev === "awaiting_confirmation" ? "thinking" : prev));
         break;
-      case "splash_status":
-        setSplash(event.payload);
+      case "llm_status":
+        setLlm(event.payload);
         break;
       case "session_changed": {
         const nextId = event.payload.session_id;
@@ -907,7 +907,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     audioLevel,
     transcript,
     status,
-    splash,
+    llm,
     permissions,
     effortMode,
     voiceEnabled,

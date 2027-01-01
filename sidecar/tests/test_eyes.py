@@ -59,7 +59,7 @@ def _make_harness(
 
 
 class _FakeVisionClient:
-    """Fake SplashClient recording complete_vision calls and returning queued replies."""
+    """Fake LLMClient recording complete_vision calls and returning queued replies."""
 
     def __init__(self, replies: list[str], *, repeat_last: bool = False) -> None:
         self._replies = list(replies)
@@ -150,7 +150,7 @@ async def test_eyes_always_restores_window_even_when_capture_fails(tmp_path: Pat
 
 @pytest.mark.asyncio
 async def test_visual_click_loop_confirms_clicks_and_caps_at_5_steps(tmp_path: Path) -> None:
-    """Fake Splash always returning a click executes 5 confirmed clicks and stops at step cap."""
+    """Fake model always returning a click executes 5 confirmed clicks and stops at step cap."""
     _settings, guard, confirm_mgr, seen, registry = _make_harness(tmp_path, auto_approve=True)
     geom = DisplayGeometry(
         display_id=2,

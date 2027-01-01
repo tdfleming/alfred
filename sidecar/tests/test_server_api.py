@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from alfred.brain.client import SplashClient, SplashStatus, ToolCallRequest
+from alfred.brain.client import LLMClient, LLMStatus, ToolCallRequest
 from alfred.brain.memory import ActionLogEntry, MemoryStore
 from alfred.config import Settings
 from alfred.main import build_uvicorn_config, validate_loopback_host
@@ -63,17 +63,17 @@ def _unused_loopback_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _make_settings(tmp_path: Path, splash_port: int | None = None) -> Settings:
+def _make_settings(tmp_path: Path, llm_port: int | None = None) -> Settings:
     settings = Settings(data_dir=str(tmp_path / "data"))
-    if splash_port is not None:
-        settings.splash.base_url = f"http://127.0.0.1:{splash_port}/v1"
-        settings.splash.timeout_seconds = 1.0
+    if llm_port is not None:
+        settings.llm.base_url = f"http://127.0.0.1:{llm_port}/v1"
+        settings.llm.timeout_seconds = 1.0
     return settings
 
 
-class _FakeSplashClient:
-    def __init__(self, status: SplashStatus | None = None) -> None:
-        self.status = status or SplashStatus(
+class _FakeLLMClient:
+    def __init__(self, status: LLMStatus | None = None) -> None:
+        self.status = status or LLMStatus(
             online=True,
             model="Qwen4-35B-A3B",
             vision=True,
@@ -81,7 +81,7 @@ class _FakeSplashClient:
         )
         self.closed = False
 
-    async def check_health(self) -> SplashStatus:
+    async def check_health(self) -> LLMStatus:
         return self.status
 
     async def aclose(self) -> None:
@@ -201,7 +201,7 @@ def test_bearer_auth_guards_rest_and_websocket(tmp_path: Path) -> None:
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
         memory=memory,
         agent=_FakeAgent(memory),
         voice_pipeline=_FakeVoicePipeline(aec_active=True),
@@ -223,8 +223,8 @@ def test_bearer_auth_guards_rest_and_websocket(tmp_path: Path) -> None:
         status_resp = client.get("/api/status", headers=_auth_headers())
         assert status_resp.status_code == 200
         body = status_resp.json()
-        assert body["splash"]["online"] is True
-        assert body["splash"]["model"] == "Qwen4-35B-A3B"
+        assert body["llm"]["online"] is True
+        assert body["llm"]["model"] == "Qwen4-35B-A3B"
         assert "permissions" in body
         assert set(["microphone", "accessibility", "screen_recording"]).issubset(
             body["permissions"].keys()
@@ -258,7 +258,7 @@ def test_emergency_stop_endpoint_cancels_pending_confirmations(tmp_path: Path) -
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
         memory=memory,
         agent=agent,
         voice_pipeline=voice,
@@ -324,10 +324,10 @@ def test_emergency_stop_endpoint_cancels_pending_confirmations(tmp_path: Path) -
             assert stopped_ev["payload"]["state"] == "stopped"
 
 
-def test_status_reports_splash_offline_cleanly(tmp_path: Path) -> None:
+def test_status_reports_llm_offline_cleanly(tmp_path: Path) -> None:
     dead_port = _unused_loopback_port()
-    settings = _make_settings(tmp_path, splash_port=dead_port)
-    real_client = SplashClient(settings)
+    settings = _make_settings(tmp_path, llm_port=dead_port)
+    real_client = LLMClient(settings)
     app = create_app(
         settings,
         auth_token=_TEST_TOKEN,
@@ -339,8 +339,8 @@ def test_status_reports_splash_offline_cleanly(tmp_path: Path) -> None:
         resp = client.get("/api/status", headers=_auth_headers())
         assert resp.status_code == 200
         payload = resp.json()
-        assert payload["splash"]["online"] is False
-        assert payload["splash"]["error"]
+        assert payload["llm"]["online"] is False
+        assert payload["llm"]["error"]
 
 
 def test_chat_streams_ws_events_and_confirm_click_resolves_atomically(tmp_path: Path) -> None:
@@ -352,7 +352,7 @@ def test_chat_streams_ws_events_and_confirm_click_resolves_atomically(tmp_path: 
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
         memory=memory,
         agent=agent,
         confirm_mgr=confirm_mgr,
@@ -507,7 +507,7 @@ def test_config_effort_voice_memory_logs_and_capture_ack_routes(tmp_path: Path) 
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
         memory=memory,
         agent=_FakeAgent(memory),
         voice_pipeline=voice,
@@ -579,7 +579,7 @@ def test_stop_cancels_inflight_chat_and_stale_voice_confirm_task(tmp_path: Path)
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
         memory=memory,
         agent=agent,
         voice_pipeline=voice,
@@ -745,7 +745,7 @@ async def test_voice_preamble_before_confirm_tool_does_not_self_cancel(tmp_path:
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
         memory=memory,
         agent=agent,  # type: ignore[arg-type]
         voice_pipeline=pipeline,
@@ -829,7 +829,7 @@ async def test_chat_endpoint_cancels_chat_task_on_client_disconnect(tmp_path: Pa
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
         memory=memory,
         agent=agent,  # type: ignore[arg-type]
     )
@@ -863,7 +863,7 @@ def test_uvicorn_config_disables_access_log_to_protect_ws_token(
         settings,
         auth_token=secret_token,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
     )
 
     config = build_uvicorn_config(app, "127.0.0.1", 8765)
@@ -922,7 +922,7 @@ def test_stop_transitions_voice_pipeline_to_stopped_drops_audio_level_and_resume
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
         memory=memory,
         agent=_FakeAgent(memory),  # type: ignore[arg-type]
         voice_pipeline=pipeline,
@@ -994,7 +994,7 @@ def test_cors_preflight_allows_desktop_origins_and_rejects_foreign(tmp_path: Pat
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
     )
     with TestClient(app) as client:
         for origin in ("http://localhost:1420", "tauri://localhost"):
@@ -1064,7 +1064,7 @@ def test_request_permission_endpoint_validates_auth_and_kind(
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
     )
     with TestClient(app) as client:
         assert (
@@ -1110,7 +1110,7 @@ def test_sessions_endpoints_auth_restore_switch_new_delete(tmp_path: Path) -> No
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
         memory=memory,
         agent=agent,
     )
@@ -1227,7 +1227,7 @@ def test_sessions_endpoints_return_409_while_chat_turn_is_active(tmp_path: Path)
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
         memory=memory,
         agent=agent,
     )
@@ -1287,7 +1287,7 @@ def test_mcp_server_endpoints_auth_upsert_update_reload_delete(tmp_path: Path) -
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
     )
 
     with TestClient(app) as client:
@@ -1417,7 +1417,7 @@ def test_voice_config_preview_and_status_fields(tmp_path: Path, monkeypatch) -> 
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
         voice_pipeline=voice,
     )
 
@@ -1583,7 +1583,7 @@ def test_voice_barge_in_yes_confirm_completes_tool_and_speaks_reply(tmp_path: Pa
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
         memory=memory,
         agent=agent,  # type: ignore[arg-type]
         confirm_mgr=confirm_mgr,
@@ -1646,7 +1646,7 @@ def test_set_window_mode_tool_broadcasts_over_ws_and_validates(tmp_path: Path) -
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
     )
     runtime = app.state.runtime
     registry = app.state.agent.registry
@@ -1764,7 +1764,7 @@ else:
         settings,
         auth_token=_TEST_TOKEN,
         start_voice=False,
-        client=_FakeSplashClient(),
+        client=_FakeLLMClient(),
         memory=memory,
     )
 
@@ -1825,7 +1825,7 @@ def test_stop_endpoint_cancels_running_coding_jobs(tmp_path: Path) -> None:
     settings = _make_settings(tmp_path)
     settings.coding.agy_binary = str(fake_agy)
     app = create_app(
-        settings, auth_token=_TEST_TOKEN, start_voice=False, client=_FakeSplashClient()
+        settings, auth_token=_TEST_TOKEN, start_voice=False, client=_FakeLLMClient()
     )
 
     with TestClient(app) as client:
@@ -1866,7 +1866,7 @@ def test_chat_withdraws_text_streamed_before_a_tool_call(tmp_path: Path) -> None
         [ChatChunk(delta_text="It is noon.")],
     ]
 
-    class _Client(_FakeSplashClient):
+    class _Client(_FakeLLMClient):
         async def stream_chat(self, _messages: Any, **_kwargs: Any) -> Any:
             for chunk in rounds.pop(0):
                 yield chunk
@@ -1897,7 +1897,7 @@ def test_microphone_stays_off_when_the_server_is_replaced(tmp_path: Path) -> Non
             settings,
             auth_token=_TEST_TOKEN,
             resume=resume,
-            client=_FakeSplashClient(),
+            client=_FakeLLMClient(),
             memory=memory,
             agent=_FakeAgent(memory),
             voice_pipeline=pipeline,

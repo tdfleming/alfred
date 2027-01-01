@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from alfred.brain.client import SplashClient
+from alfred.brain.client import LLMClient
 from alfred.config import load_settings
 from alfred.user_settings import SETTING_SPECS
 from evals.cases import all_cases
@@ -22,12 +22,12 @@ async def _run(args: argparse.Namespace) -> int:
     settings = load_settings(CONFIG)
     if args.base_url:
         try:
-            settings.splash.base_url = SETTING_SPECS["splash.base_url"].validate(args.base_url)
+            settings.llm.base_url = SETTING_SPECS["llm.base_url"].validate(args.base_url)
         except ValueError as exc:
             print(f"--base-url {exc}", file=sys.stderr)
             return 2
-    settings.splash.model = args.model or settings.splash.model
-    client = SplashClient(settings)
+    settings.llm.model = args.model or settings.llm.model
+    client = LLMClient(settings)
     status = await client.check_health()
     if status.error:
         print(f"The model server is not ready: {status.error}", file=sys.stderr)

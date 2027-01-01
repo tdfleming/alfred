@@ -14,9 +14,9 @@ function makeSnapshot(overrides: Partial<SettingsSnapshot> = {}): SettingsSnapsh
     settings: {
       persona: entry("A dry British butler."),
       "safety.confirm_timeout_seconds": entry(60),
-      "splash.base_url": entry("http://127.0.0.1:8001/v1"),
-      "splash.model": entry("FromEnv", { source: "environment" }),
-      "splash.api_key": entry("••••", { default: "", source: "user" }),
+      "llm.base_url": entry("http://127.0.0.1:8001/v1"),
+      "llm.model": entry("FromEnv", { source: "environment" }),
+      "llm.api_key": entry("••••", { default: "", source: "user" }),
       effort_mode: entry("high", { default: "auto", source: "user" }),
       "voice.tts_voice": entry("bm_george"),
       "voice.tts_speed": entry(1),
@@ -97,7 +97,7 @@ describe("SettingsModal", () => {
   });
 
   it("shows the sidecar's message beside the rejected setting and keeps the edit", async () => {
-    const body = JSON.stringify({ detail: { "splash.base_url": "must be on this Mac" } });
+    const body = JSON.stringify({ detail: { "llm.base_url": "must be on this Mac" } });
     await open({ onSave: vi.fn().mockRejectedValue(new SidecarRequestError("failed", body)) });
     go("Model");
     type("Server address", "https://example.com");
@@ -184,6 +184,6 @@ describe("SettingsModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reset API key" }));
     save();
     await screen.findByText("Saved");
-    expect(props.onSave).toHaveBeenCalledWith({ "splash.api_key": "" });
+    expect(props.onSave).toHaveBeenCalledWith({ "llm.api_key": "" });
   });
 });

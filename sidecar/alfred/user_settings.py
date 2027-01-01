@@ -29,6 +29,9 @@ logger = logging.getLogger(__name__)
 # Stands in for a saved secret. Not ASCII, so it can never be saved as one.
 SECRET_MASK = "•" * 8
 
+# Model server settings were saved under this prefix until 0.9.1.
+_OLD_LLM_PREFIX = "splash."
+
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -121,19 +124,19 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         ),
         SettingSpec("effort_mode", Literal["auto", "low", "high", "xhigh"], "next_turn"),
         SettingSpec(
-            "splash.base_url",
+            "llm.base_url",
             Annotated[str, Field(max_length=500), AfterValidator(_loopback_url)],
             "next_turn",
         ),
-        SettingSpec("splash.model", _Text, "next_turn"),
+        SettingSpec("llm.model", _Text, "next_turn"),
         SettingSpec(
-            "splash.api_key",
+            "llm.api_key",
             Annotated[str, Field(max_length=500), AfterValidator(_api_key)],
             "next_turn",
             secret=True,
         ),
-        SettingSpec("splash.vision", Literal["auto", "supported", "unsupported"], "next_turn"),
-        SettingSpec("splash.context_length", Annotated[int, Field(ge=0, le=100_000_000)], "next_turn"),
+        SettingSpec("llm.vision", Literal["auto", "supported", "unsupported"], "next_turn"),
+        SettingSpec("llm.context_length", Annotated[int, Field(ge=0, le=100_000_000)], "next_turn"),
         SettingSpec("voice.tts_voice", _Text, "now"),
         SettingSpec("voice.tts_speed", _number(0.75, 1.4), "now"),
         SettingSpec("voice.wake_word", _Spoken, "now"),
@@ -202,6 +205,17 @@ def _merge_default(spec: SettingSpec, default: Any, override: Any) -> Any:
     return list(dict.fromkeys([*default, *override]))
 
 
+def _rename_old_keys(saved: dict[str, Any]) -> dict[str, Any]:
+    """Return saved settings with old names replaced; a value under the new name wins."""
+    renamed = {
+        f"llm.{key.removeprefix(_OLD_LLM_PREFIX)}": value
+        for key, value in saved.items()
+        if key.startswith(_OLD_LLM_PREFIX)
+    }
+    current = {k: v for k, v in saved.items() if not k.startswith(_OLD_LLM_PREFIX)}
+    return {**renamed, **current}
+
+
 def read_user_settings(path: Path) -> UserSettingsFile:
     """Read settings.json, skipping and reporting anything invalid."""
     try:
@@ -221,6 +235,7 @@ def read_user_settings(path: Path) -> UserSettingsFile:
             state="corrupt", problems={"settings.json": "could not be understood and was set aside"}
         )
 
+    parsed = _rename_old_keys(parsed)
     result = UserSettingsFile(raw=parsed)
     for key, value in parsed.items():
         spec = SETTING_SPECS.get(key)

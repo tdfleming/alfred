@@ -1,10 +1,10 @@
 import emblemUrl from "../assets/alfred-emblem.webp";
-import type { AlfredState, SplashStatus } from "../lib/types";
+import type { AlfredState, LLMStatus } from "../lib/types";
 
 export interface HudHeaderProps {
   connected: boolean;
   state: AlfredState;
-  splash: SplashStatus | null;
+  llm: LLMStatus | null;
   onCollapseToOrb: () => void;
   onNewChat?: () => void | Promise<void>;
   newChatDisabled?: boolean;
@@ -37,11 +37,11 @@ function stateDotColor(connected: boolean, state: AlfredState): string {
   return "bg-sky-400";
 }
 
-/** Top HUD bar with Alfred status, Splash model/vision badge, settings, and Orb collapse. */
+/** Top HUD bar with Alfred status, model and vision badge, settings, and Orb collapse. */
 export function HudHeader({
   connected,
   state,
-  splash,
+  llm,
   onCollapseToOrb,
   onNewChat,
   newChatDisabled,
@@ -54,16 +54,16 @@ export function HudHeader({
   onOpenUpdates,
   onOpenSettings,
 }: HudHeaderProps) {
-  const modelName = splash?.model || "Qwen4-35B-A3B";
-  const isSplashOnline = Boolean(splash?.online);
+  const modelName = llm?.model || "Qwen4-35B-A3B";
+  const isOnline = Boolean(llm?.online);
   const problemLabel =
-    splash?.problem === "model_not_found"
+    llm?.problem === "model_not_found"
       ? "Model not found"
-      : splash?.problem === "key_rejected"
+      : llm?.problem === "key_rejected"
         ? "API key rejected"
-        : splash?.problem === "bad_response"
+        : llm?.problem === "bad_response"
           ? "Server error"
-          : !isSplashOnline
+          : !isOnline
             ? "Offline"
             : null;
 
@@ -82,17 +82,17 @@ export function HudHeader({
         </div>
 
         <div
-          title={splash?.error ?? modelName}
+          title={llm?.error ?? modelName}
           className="flex min-w-0 items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/80 px-2.5 py-1 text-xs"
         >
-          <span className="hidden text-slate-400 min-[960px]:inline">Splash:</span>
+          <span className="hidden text-slate-400 min-[960px]:inline">Model:</span>
           <span className="truncate font-mono font-medium text-slate-100">{modelName}</span>
           {problemLabel === null ? (
-            splash?.vision ? (
+            llm?.vision ? (
               <span className="hidden rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300 min-[960px]:inline">
                 [Vision ✓]
               </span>
-            ) : splash?.vision === false ? (
+            ) : llm?.vision === false ? (
               <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
                 [Text]
               </span>

@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from alfred.brain.agent import Agent
 from alfred.brain.client import (
-    SplashClient,
+    LLMClient,
     auth_headers,
     find_model,
     model_not_found_message,
@@ -24,11 +24,11 @@ from alfred.user_settings import SECRET_MASK, SETTING_SPECS, SettingsError, Sett
 # Settings the model client copies, so changing one means reconnecting.
 _ENDPOINT_KEYS = frozenset(
     {
-        "splash.base_url",
-        "splash.model",
-        "splash.api_key",
-        "splash.vision",
-        "splash.context_length",
+        "llm.base_url",
+        "llm.model",
+        "llm.api_key",
+        "llm.vision",
+        "llm.context_length",
     }
 )
 
@@ -135,9 +135,9 @@ class SettingsService:
         ):
             pipeline.reload_wake_words()
 
-        if changed & _ENDPOINT_KEYS and isinstance(self._client, SplashClient):
+        if changed & _ENDPOINT_KEYS and isinstance(self._client, LLMClient):
             self._client.set_endpoint(
-                settings.splash.base_url, settings.splash.model, settings.splash.api_key
+                settings.llm.base_url, settings.llm.model, settings.llm.api_key
             )
             # During a turn, the agent switches when the next one starts.
             if not self._has_active_turn():
@@ -161,13 +161,13 @@ def register_settings_routes(
     @app.post("/api/settings/test-model", dependencies=[Depends(require_auth)])
     async def test_model(body: ModelTestBody) -> dict[str, Any]:
         try:
-            base_url = SETTING_SPECS["splash.base_url"].validate(body.base_url)
+            base_url = SETTING_SPECS["llm.base_url"].validate(body.base_url)
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail={"splash.base_url": str(exc)}) from exc
-        api_key = service.settings.splash.api_key
+            raise HTTPException(status_code=422, detail={"llm.base_url": str(exc)}) from exc
+        api_key = service.settings.llm.api_key
         if body.api_key is not None and body.api_key != SECRET_MASK:
             try:
-                api_key = SETTING_SPECS["splash.api_key"].validate(body.api_key)
+                api_key = SETTING_SPECS["llm.api_key"].validate(body.api_key)
             except ValueError as exc:
-                raise HTTPException(status_code=422, detail={"splash.api_key": str(exc)}) from exc
+                raise HTTPException(status_code=422, detail={"llm.api_key": str(exc)}) from exc
         return await check_model_server(base_url, body.model, api_key=api_key)

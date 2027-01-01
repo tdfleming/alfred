@@ -7,7 +7,7 @@
 
 ## 1. Executive Summary & Vision
 
-**Alfred** is a 100% local, privacy-preserving desktop AI assistant for macOS on Apple Silicon. It pairs a local multimodal LLM (`Qwen4-35B-A3B` served via Splash on `127.0.0.1:8001/v1`) with on-device speech recognition (`mlx-whisper`), neural text-to-speech (`kokoro-onnx` with macOS `say` fallback), hardware acoustic echo cancellation (`AVAudioEngine` `VoiceProcessingIO`), multi-monitor Retina screen vision, safety-gated macOS control, and an unobtrusive Floating Orb + expandable Full HUD.
+**Alfred** is a 100% local, privacy-preserving desktop AI assistant for macOS on Apple Silicon. It pairs a local multimodal LLM (any OpenAI-compatible server on the Mac; `Qwen4-35B-A3B` on Splash by default) with on-device speech recognition (`mlx-whisper`), neural text-to-speech (`kokoro-onnx` with macOS `say` fallback), hardware acoustic echo cancellation (`AVAudioEngine` `VoiceProcessingIO`), multi-monitor Retina screen vision, safety-gated macOS control, and an unobtrusive Floating Orb + expandable Full HUD.
 
 ### Product North Star
 1. **Zero-Cloud Privacy:** Prompts, audio, screen captures, memories, and audit logs never leave the Mac.
@@ -27,7 +27,7 @@
 |---|---|---|---|
 | **Desktop Frontend** | `apps/desktop/src/` | Vite 6, React 19, TypeScript 5.7, Tailwind CSS v4, `@tauri-apps/api` v2, `react-markdown` + `remark-gfm`, Vitest | Single-bundle SPA routed by `?view=orb\|confirm\|hud`: audio-reactive `OrbCanvas`, `OrbConfirmPopover`, `HudWindow`, streaming GFM chat, telemetry/permissions rail, `SideDrawer` (`Logs`, `Memory`, `Chats`), `McpModal`, and `CodingJobsModal`. |
 | **Desktop Shell** | `apps/desktop/src-tauri/` | Rust (2021 edition), Tauri v2 (`tray-icon`, `macos-private-api`), `tauri-plugin-global-shortcut`, `sysinfo`, `reqwest`, `libc` | Spawns & supervises the `uv` Python sidecar in an isolated process group (`setpgid`), generates per-launch bearer auth token, manages `orb` / `confirm` / `hud` windows, persists multi-monitor-clamped Orb coordinates, owns global hotkeys (`Option+Space`, `Ctrl+Opt+Q`), serves menu-bar tray & Mac telemetry. |
-| **AI & OS Sidecar** | `sidecar/alfred/` | Python 3.12 (`uv`), FastAPI, Uvicorn, `openai` (`AsyncOpenAI`), Pydantic v2, SQLite3 | Loopback REST + WebSocket server (`alfred-server`) and standalone CLI (`alfred-cli`), Splash LLM streaming/vision client, dynamic `reasoning_effort` router, session & fact persistence, safety guard, MCP client, and coding job dispatcher. |
+| **AI & OS Sidecar** | `sidecar/alfred/` | Python 3.12 (`uv`), FastAPI, Uvicorn, `openai` (`AsyncOpenAI`), Pydantic v2, SQLite3 | Loopback REST + WebSocket server (`alfred-server`) and standalone CLI (`alfred-cli`), LLM streaming/vision client, dynamic `reasoning_effort` router, session & fact persistence, safety guard, MCP client, and coding job dispatcher. |
 | **On-Device Voice & Vision** | `sidecar/alfred/voice/`, `sidecar/alfred/tools/` | `mlx-whisper`, `kokoro-onnx`, `sounddevice`, Pillow, PyObjC (`AVFoundation`, `Quartz`, `ApplicationServices`) | Hardware-AEC duplex audio I/O, VAD speech segmentation, fuzzy wake-word + 5s follow-up window, sentence-streamed neural TTS, Quartz input injection, and Retina/multi-monitor screen capture & grounding. |
 | **Build & Tooling** | Repo root, `apps/desktop/`, `scripts/` | `pnpm`, `cargo` / `rustc`, `uv`, Bash (`install-macos.sh`, `download-kokoro.sh`) | Frontend/Tauri builds (`pnpm`), Rust compilation/tests (`cargo`), Python dependency locking/tests (`uv`), and local macOS `.app` installation + Keychain code signing. |
 
@@ -37,7 +37,7 @@
 Alfred/
 ├── .github/workflows/ci.yml          # Sidecar, Rust, and frontend CI
 ├── config/
-│   └── settings.yaml                 # Persona, Splash URL/model profiles, effort mode, voice, safety & coding config
+│   └── settings.yaml                 # Persona, model server, effort mode, voice, safety & coding config
 ├── apps/
 │   └── desktop/                      # pnpm workspace: Vite + React/TypeScript frontend + Tauri v2 Rust shell
 │       ├── package.json              # pnpm scripts (dev, build, test, tauri)
@@ -49,7 +49,7 @@ Alfred/
 │   │   ├── main.py                   # FastAPI + WebSocket entrypoint (alfred-server)
 │   │   ├── cli.py                    # Standalone text/voice CLI (alfred-cli)
 │   │   ├── config.py                 # Pydantic settings + ~/.alfred path resolution
-│   │   ├── brain/                    # SplashClient, Agent turn loop & effort router, SQLite MemoryStore
+│   │   ├── brain/                    # LLMClient, Agent turn loop & effort router, SQLite MemoryStore
 │   │   ├── voice/                    # AVAudioEngine AEC I/O, mlx-whisper STT, wake matcher, Kokoro/say TTS, pipeline
 │   │   ├── tools/                    # ToolRegistry, SafetyGuard, system, input, files, memory, eyes, mcp, rex, coding, plugins/
 │   │   └── server/                   # FastAPI routes (api.py) & WebSocket EventBus (ws.py)
@@ -82,7 +82,7 @@ Alfred/
        │ OpenAI HTTP (127.0.0.1:8001)  │ JSON-RPC 2.0 (stdio)      │ Subprocess exec (pgid)
        ▼                               ▼                           ▼
 ┌──────────────────┐         ┌───────────────────┐       ┌──────────────────────────┐
-│ Local Splash LLM │         │ Local MCP Servers │       │ Coding CLIs & Workspace  │
+│ Local LLM server │         │ Local MCP Servers │       │ Coding CLIs & Workspace  │
 │ Qwen4-35B-A3B    │         │ (e.g. Hyperbox)   │       │ agy, claude, Rex helper  │
 └──────────────────┘         └───────────────────┘       └──────────────────────────┘
 ```
@@ -110,7 +110,7 @@ All 5 foundational v1 stages plus six post-v1 milestones are implemented and tes
 
 | Milestone | Status | Key Deliverables |
 |---|---|---|
-| **Stage 1: Brain & Memory** | Complete | `SplashClient` streaming/tool-calling, British butler persona, `auto`/`low`/`high`/`xhigh` effort router, SQLite `MemoryStore`, `alfred-cli`. |
+| **Stage 1: Brain & Memory** | Complete | `LLMClient` streaming/tool-calling, British butler persona, `auto`/`low`/`high`/`xhigh` effort router, SQLite `MemoryStore`, `alfred-cli`. |
 | **Stage 2: Voice Pipeline** | Complete | `AVAudioEngine` `VoiceProcessingIO` hardware AEC, `mlx-whisper` + VAD, fuzzy `"Alfred"` wake word + 5s follow-up window, `kokoro-onnx` (`en-gb` phonemization + Markdown cleaning) + `say` fallback, speaker-safe barge-in, HUD voice picker & preview. |
 | **Stage 3: Hands & Safety** | Complete | `ToolRegistry` + plugin loader, macOS system/input/file/note/memory tools, `SAFE`/`CONFIRM`/`BLOCKED` enforcement, secret path/credential/shell guards, Click + Voice confirmation, redacted audit log, `Ctrl+Opt+Q` emergency stop. |
 | **Stage 4: Eyes (Vision)** | Complete | Active-display Quartz geometry + Retina scaling, WebSocket/IPC window self-hide handshake, `take_screenshot` inspection, and 5-step confirmation-gated `visual_click` loop. |
@@ -222,7 +222,7 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 **Goal:** Let someone else install and use Alfred without help.
 
 1. **License, contributor guide and security policy.**
-2. **Other local model servers:** Ollama, LM Studio, llama.cpp and MLX, with named profiles and detected capabilities.
+2. **Other local model servers:** test and document Ollama, LM Studio, llama.cpp and MLX. ✅ Alfred already adapts to what a server supports; add named profiles if switching often proves useful.
 3. **First-run setup** for the model, vision, Kokoro voice files and macOS permissions; optional start at login.
 4. **Documented interfaces** for skills and plugins.
 5. **Notarized builds** with a bundled Python environment. ✅ Signed GitHub releases and in-app updates are done for this private repository; public downloads must work without a GitHub login.

@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 import pytest
 
-from alfred.brain.client import SplashClient, _context_length
+from alfred.brain.client import LLMClient, _context_length
 from alfred.brain.history import (
     MAX_HISTORY_TOKENS,
     UNKNOWN_CONTEXT_HISTORY_TOKENS,
@@ -81,8 +81,8 @@ async def test_context_length_is_asked_once_per_server(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(httpx.AsyncClient, "get", _get)
     settings = Settings()
-    settings.splash.model = "m"
-    client = SplashClient(settings)
+    settings.llm.model = "m"
+    client = LLMClient(settings)
     assert await client.get_context_length() is None
     assert await client.get_context_length() == 4_096
     assert await client.get_context_length() == 4_096

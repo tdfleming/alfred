@@ -1,4 +1,4 @@
-"""Tests for Splash client, effort routing, and Agent turn loop."""
+"""Tests for the model client, effort routing, and Agent turn loop."""
 
 from __future__ import annotations
 
@@ -13,20 +13,20 @@ from typing import Any
 import pytest
 
 from alfred.brain.agent import Agent, resolve_effort
-from alfred.brain.client import ChatChunk, SplashClient, SplashStatus, ToolCallRequest
+from alfred.brain.client import ChatChunk, LLMClient, LLMStatus, ToolCallRequest
 from alfred.brain.memory import MemoryStore
 from alfred.config import Settings
 
 
 class _FakeStreamingClient:
-    """Fake SplashClient for testing Agent without network calls."""
+    """Fake LLMClient for testing Agent without network calls."""
 
     def __init__(self, chunks: list[ChatChunk]) -> None:
         self._chunks = chunks
         self.calls: list[dict[str, Any]] = []
 
-    async def check_health(self) -> SplashStatus:
-        return SplashStatus(
+    async def check_health(self) -> LLMStatus:
+        return LLMStatus(
             online=True,
             model="Qwen4-35B-A3B",
             vision=True,
@@ -134,17 +134,17 @@ async def test_agent_injects_memories_streams_and_persists_turn(tmp_path: Path) 
     assert fake_client.calls[1]["effort"] == "high"
 
 
-async def test_splash_unreachable_returns_graceful_status_and_reply(tmp_path: Path) -> None:
+async def test_llm_unreachable_returns_graceful_status_and_reply(tmp_path: Path) -> None:
     settings = Settings(data_dir=str(tmp_path))
-    settings.splash.base_url = "http://127.0.0.1:19999/v1"
-    settings.splash.timeout_seconds = 1.0
+    settings.llm.base_url = "http://127.0.0.1:19999/v1"
+    settings.llm.timeout_seconds = 1.0
 
     memory = MemoryStore(settings.db_path)
-    client = SplashClient(settings)
+    client = LLMClient(settings)
     agent = Agent(client=client, memory=memory, settings=settings, registry=None)
 
     status = await client.check_health()
-    assert isinstance(status, SplashStatus)
+    assert isinstance(status, LLMStatus)
     assert status.online is False
     assert status.vision is None
     assert status.error
@@ -153,15 +153,15 @@ async def test_splash_unreachable_returns_graceful_status_and_reply(tmp_path: Pa
     reply = await agent.run_turn("Hello Alfred", on_delta=deltas.append)
     assert isinstance(reply, str)
     assert reply.strip() != ""
-    assert any(word in reply.lower() for word in ("offline", "unreachable", "splash", "connect"))
+    assert any(word in reply.lower() for word in ("offline", "unreachable", "llm", "connect"))
     assert "".join(deltas) == reply
 
 
-async def test_splash_client_accumulates_tool_calls_and_formats_vision(
+async def test_llm_client_accumulates_tool_calls_and_formats_vision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings = Settings(data_dir=str(tmp_path))
-    client = SplashClient(settings)
+    client = LLMClient(settings)
 
     raw_chunks = [
         SimpleNamespace(
@@ -451,7 +451,7 @@ async def test_match_direct_window_mode_and_agent_fast_path(tmp_path: Path) -> N
 
 
 class _ScriptedClient:
-    """Fake SplashClient that plays back one scripted list of chunks per completion."""
+    """Fake LLMClient that plays back one scripted list of chunks per completion."""
 
     def __init__(self, *rounds: list[ChatChunk] | Exception) -> None:
         self._rounds = list(rounds)

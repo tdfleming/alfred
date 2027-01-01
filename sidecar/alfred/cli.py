@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from alfred.brain.agent import VALID_EFFORT_MODES, Agent
-from alfred.brain.client import SplashClient, ToolCallRequest
+from alfred.brain.client import LLMClient, ToolCallRequest
 from alfred.brain.memory import MemoryStore
 from alfred.config import Settings, load_settings
 from alfred.tools.approvals import ApprovalStore
@@ -42,7 +42,7 @@ def build_tool_registry(
     settings: Settings,
     memory: MemoryStore,
     *,
-    client: SplashClient | None = None,
+    client: LLMClient | None = None,
     confirm_mgr: ConfirmationManager | None = None,
     visibility_hook: WindowVisibilityHook | None = None,
     rex_client: RexClient | None = None,
@@ -54,7 +54,7 @@ def build_tool_registry(
     mgr = confirm_mgr or ConfirmationManager(
         timeout_seconds=float(settings.safety.confirm_timeout_seconds)
     )
-    vision_client = client or SplashClient(settings)
+    vision_client = client or LLMClient(settings)
     resolved_rex = rex_client or RexClient(settings, guard)
     resolved_coding = coding_manager or CodingJobManager(
         settings, memory, guard, resolved_rex
@@ -91,7 +91,7 @@ def _print_help() -> None:
     print("  /permissions                   Check macOS permissions")
     print("  /stop                          Emergency stop active turn and pending confirmations")
     print("  /listen                        Run microphone diagnostic or trigger voice listen")
-    print("  /status                        Check Splash server health")
+    print("  /status                        Check model server health")
     print("  /quit                          Exit Alfred CLI")
 
 
@@ -693,7 +693,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
         settings.effort_mode = args.effort
 
     memory = MemoryStore(settings.db_path)
-    client = SplashClient(settings)
+    client = LLMClient(settings)
     loop = asyncio.get_running_loop()
 
     # Placeholder agent is replaced immediately after registry construction.
@@ -760,14 +760,14 @@ async def _run_cli(args: argparse.Namespace) -> int:
             vision = {True: "yes", False: "no", None: "unknown"}[status.vision]
             vision_badge = f"vision={vision}"
             print(
-                f"Alfred CLI ready | Splash: online ({status.model}, {vision_badge}) "
+                f"Alfred CLI ready | Model server: online ({status.model}, {vision_badge}) "
                 f"| effort={agent.effort_mode} | tools={len(registry.tools)}"
             )
             if status.error:
                 print(f"Warning: {status.error}")
         else:
             print(
-                f"Alfred CLI ready | Splash: offline ({status.error or 'unreachable'}) "
+                f"Alfred CLI ready | Model server: offline ({status.error or 'unreachable'}) "
                 f"| effort={agent.effort_mode} | tools={len(registry.tools)}"
             )
 

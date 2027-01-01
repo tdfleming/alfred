@@ -192,7 +192,7 @@ Start with read-only routines. Allow changes only after rules, sandboxing and un
 - **Run details (S–M).** Show tool calls, timing and tokens per reply. Tool records are already stored.
 - **MCP update (M),** then remote servers with OAuth (**L**).
 - **Restart sidecar (S)** and **first-run checks (M)**, both already planned.
-- **Other local servers (M):** Ollama, LM Studio, llama.cpp, MLX. Detect vision and effort support instead of assuming Splash.
+- **Other local servers (M):** Ollama, LM Studio, llama.cpp, MLX. Alfred now adapts to what each server supports; testing against each one remains.
 - **Release basics (S–L):** choose a license (the repository has none), contributor and security guides, documented plugin interface, signed builds.
 
 ## 5. Proposed phases

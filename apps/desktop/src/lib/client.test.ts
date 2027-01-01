@@ -49,7 +49,7 @@ describe("AlfredClient", () => {
       ok: true,
       status: 200,
       json: async () => ({
-        splash: {
+        llm: {
           online: true,
           model: "Qwen4-35B-A3B",
           vision: true,
@@ -78,7 +78,7 @@ describe("AlfredClient", () => {
     });
 
     const status = await client.getStatus();
-    expect(status.splash.model).toBe("Qwen4-35B-A3B");
+    expect(status.llm.model).toBe("Qwen4-35B-A3B");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];

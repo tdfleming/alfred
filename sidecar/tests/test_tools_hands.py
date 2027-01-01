@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from alfred.brain.agent import Agent
-from alfred.brain.client import ChatChunk, SplashStatus, ToolCallRequest
+from alfred.brain.client import ChatChunk, LLMStatus, ToolCallRequest
 from alfred.brain.memory import MemoryStore
 from alfred.config import Settings, load_settings
 from alfred.tools import (
@@ -61,14 +61,14 @@ def _make_harness(
 
 
 class _SequenceFakeClient:
-    """Fake SplashClient emitting a predetermined sequence of round chunk lists."""
+    """Fake LLMClient emitting a predetermined sequence of round chunk lists."""
 
     def __init__(self, rounds: list[list[ChatChunk]]) -> None:
         self._rounds = rounds
         self.calls: list[dict[str, Any]] = []
 
-    async def check_health(self) -> SplashStatus:
-        return SplashStatus(online=True, model="Qwen4-35B-A3B", vision=True)
+    async def check_health(self) -> LLMStatus:
+        return LLMStatus(online=True, model="Qwen4-35B-A3B", vision=True)
 
     async def stream_chat(
         self,
