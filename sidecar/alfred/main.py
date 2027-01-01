@@ -70,6 +70,19 @@ def resolve_auth_token(env_token: str | None = None) -> str:
     return generated
 
 
+def read_token_from_stdin() -> str:
+    """Read the auth token from a pipe, then detach from it.
+
+    Other programs run by the same user can read a process's original environment and arguments,
+    even after it has changed them, but not what it was sent through a pipe.
+    """
+    token = sys.stdin.readline().strip()
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, sys.stdin.fileno())
+    os.close(null)
+    return token
+
+
 def build_uvicorn_config(app: object, host: str, port: int) -> uvicorn.Config:
     """Build a loopback uvicorn Config with access logging disabled to avoid leaking WS tokens."""
     validated_host = validate_loopback_host(host)
@@ -104,6 +117,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Replace a server that stopped, keeping voice off if it was off",
     )
+    parser.add_argument(
+        "--token-stdin",
+        action="store_true",
+        help="Read the auth token from standard input instead of ALFRED_AUTH_TOKEN",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -113,7 +131,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     settings = load_settings(Path(args.config) if args.config else None)
-    auth_token = resolve_auth_token()
+    if args.token_stdin:
+        auth_token = read_token_from_stdin()
+        if not auth_token:
+            print("No auth token was received on standard input.", file=sys.stderr)
+            return 2
+    else:
+        auth_token = resolve_auth_token()
     app = create_app(
         settings, auth_token=auth_token, start_voice=not args.no_voice, resume=args.resume
     )

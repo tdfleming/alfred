@@ -40,6 +40,11 @@ Tick each one off, or note what went wrong. Update Alfred first, in **Settings �
 - [ ] Ask Alfred to save a note or remember something, then check that it was really saved.
 - [ ] Note anything Alfred gets wrong, so it can become a new evaluation case.
 
+## Cleanup (0.8.1)
+
+- [ ] Alfred starts and connects as usual. The HUD's chats, memory, logs, MCP and coding screens all
+      load.
+
 ## Earlier items
 
 - [ ] **Settings → Voice → Hear this voice** plays the chosen voice.
