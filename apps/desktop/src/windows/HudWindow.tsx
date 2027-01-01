@@ -57,6 +57,8 @@ export function HudWindow() {
     startNewChat,
     deleteSession,
     history,
+    skills,
+    skillActions,
     refreshMcpServers,
     addMcpServers,
     reloadMcpServer,
@@ -192,6 +194,8 @@ export function HudWindow() {
       void refreshSessions({ hydrateIfEmpty: true });
       void refreshMcpServers();
       void refreshCodingJobs();
+      // Without the list, the "/" menu is empty until Settings is opened.
+      skillActions.refresh().catch(() => {});
     } else if (
       stateSettled ||
       sendingFinished ||
@@ -212,6 +216,7 @@ export function HudWindow() {
     refreshSessions,
     refreshMcpServers,
     refreshCodingJobs,
+    skillActions,
   ]);
 
   // Press Escape to close open modals first, otherwise collapse back to the floating Orb.
@@ -305,6 +310,7 @@ export function HudWindow() {
             sidecarPhase={sidecarPhase}
             onRestartSidecar={restartSidecar}
             lastError={lastError}
+            skills={skills}
             onSendMessage={sendMessage}
             onResolveConfirm={resolveConfirm}
             onClearError={clearError}
@@ -335,6 +341,8 @@ export function HudWindow() {
           mcpServers={mcpServers}
           updateStatus={updater.status}
           approvals={approvals}
+          skills={skills}
+          skillActions={skillActions}
           covered={mcpOpen || updatesOpen}
           onLoad={loadSettings}
           onSave={saveSettings}

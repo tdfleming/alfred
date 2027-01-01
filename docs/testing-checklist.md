@@ -40,6 +40,15 @@ Tick each one off, or note what went wrong. Update Alfred first, in **Settings �
 - [ ] Ask Alfred to save a note or remember something, then check that it was really saved.
 - [ ] Note anything Alfred gets wrong, so it can become a new evaluation case.
 
+## Skills (0.14.0)
+
+- [ ] Type `/` in the HUD. The skills are listed, and choosing one fills in its name.
+- [ ] Ask Alfred to research something. The chat shows **✦ research**, and the answer has sources.
+- [ ] By voice, say "use the research skill to …".
+- [ ] **Settings → Skills → Add folder…** opens a folder chooser, in front of Alfred. The new skill
+      is shown for review and is off.
+- [ ] Turn it on, then edit its `SKILL.md`. Settings shows it as off, and says what changed.
+
 ## Better memory (0.13.0)
 
 - [ ] Ask Alfred to remember something. The **Memory** tab shows it with the chat's name, which

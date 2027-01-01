@@ -16,6 +16,8 @@ import type {
   PermissionKind,
   PermissionsStatus,
   SearchResults,
+  SkillInfo,
+  SkillReview,
   SessionMessagesResponse,
   SessionSummary,
   SessionsResponse,
@@ -340,6 +342,29 @@ export class AlfredClient {
 
   openNote(name: string): Promise<{ opened: boolean }> {
     return this.request("/api/notes/open", { method: "POST", body: JSON.stringify({ name }) });
+  }
+
+  getSkills(): Promise<{ skills: SkillInfo[] }> {
+    return this.request("/api/skills");
+  }
+
+  reviewSkill(id: string): Promise<SkillReview> {
+    return this.request("/api/skills/review", { method: "POST", body: JSON.stringify({ id }) });
+  }
+
+  setSkillOn(id: string, on: boolean, digest = ""): Promise<{ skills: SkillInfo[] }> {
+    return this.request("/api/skills", {
+      method: "PATCH",
+      body: JSON.stringify({ id, on, digest }),
+    });
+  }
+
+  addSkill(): Promise<{ added: string | null; skills: SkillInfo[] }> {
+    return this.request("/api/skills/add", { method: "POST" });
+  }
+
+  revealSkill(id: string): Promise<{ opened: boolean }> {
+    return this.request("/api/skills/reveal", { method: "POST", body: JSON.stringify({ id }) });
   }
 
   newSession(): Promise<{ session_id: null }> {

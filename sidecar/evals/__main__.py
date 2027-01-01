@@ -39,8 +39,13 @@ async def _run(args: argparse.Namespace) -> int:
     async def attempt(index: int) -> tuple[int, list[str], Outcome]:
         case = all_cases()[index]
         async with slots:
-            outcome = await run_case(case, client, settings)
-        return index, judge(case, outcome), outcome
+            outcome = await run_case(
+                case, client, settings, built_in_skills=not args.without_skills
+            )
+        problems = judge(case, outcome)
+        if args.without_skills:
+            problems = [item for item in problems if item != "did not use use_skill"]
+        return index, problems, outcome
 
     cases = all_cases()
     chosen = [i for i, c in enumerate(cases) if not args.only or args.only in (c.name, c.group)]
@@ -90,12 +95,17 @@ def main() -> int:
     parser.add_argument("--parallel", type=int, default=2, help="cases at once (default: 2)")
     parser.add_argument("--model", help="model name, if not the default")
     parser.add_argument("--base-url", help="model server address, if not the default")
+    parser.add_argument(
+        "--without-skills", action="store_true", help="turn off the skills that come with Alfred"
+    )
     parser.add_argument("--save", action="store_true", help="save the results as the baseline")
     args = parser.parse_args()
     if args.repeat < 1 or args.parallel < 1:
         parser.error("--repeat and --parallel must be at least 1")
     if args.save and args.only:
         parser.error("--save needs every case, so it can't be combined with --only")
+    if args.save and args.without_skills:
+        parser.error("--save needs the built-in skills")
     return asyncio.run(_run(args))
 
 

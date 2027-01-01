@@ -5,10 +5,13 @@ import type {
   ModelTestResult,
   SettingEntry,
   SettingsSnapshot,
+  SkillActions,
+  SkillInfo,
   UpdateStatus,
   VoiceOption,
 } from "../lib/types";
 import { ApprovalsSection, type ApprovalActions } from "./ApprovalsSection";
+import { SkillsSection } from "./SkillsSection";
 import { BUTTON_CLASS, INPUT_CLASS } from "./settingsStyles";
 
 export interface SettingsModalProps {
@@ -19,6 +22,8 @@ export interface SettingsModalProps {
   mcpServers: MCPServerStatus[];
   updateStatus: UpdateStatus | null;
   approvals: ApprovalActions;
+  skills: SkillInfo[];
+  skillActions: SkillActions;
   /** True while another dialog is open on top, which then owns the Escape key. */
   covered: boolean;
   onLoad: () => Promise<SettingsSnapshot>;
@@ -233,6 +238,7 @@ const SECTIONS: Section[] = [
       },
     ],
   },
+  { id: "skills", label: "Skills", fields: [] },
   { id: "approvals", label: "Approvals", fields: [] },
   { id: "privacy", label: "Privacy", fields: [] },
   { id: "about", label: "About", fields: [] },
@@ -373,6 +379,8 @@ export function SettingsModal({
   mcpServers,
   updateStatus,
   approvals,
+  skills,
+  skillActions,
   covered,
   onLoad,
   onSave,
@@ -772,6 +780,7 @@ export function SettingsModal({
                 )}
               </div>
             )}
+            {section.id === "skills" && <SkillsSection skills={skills} actions={skillActions} />}
             {section.id === "approvals" && <ApprovalsSection actions={approvals} />}
             {section.id === "privacy" && (
               <PrivacySection

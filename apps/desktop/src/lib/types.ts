@@ -150,6 +150,39 @@ export interface SessionSummary {
   pinned?: boolean;
 }
 
+export interface SkillInfo {
+  id: string;
+  name: string;
+  description: string;
+  source: "alfred" | "agents" | "claude" | "built-in";
+  on: boolean;
+  /** Why it can't be used, or "". */
+  problem: string;
+  /** Files that changed since it was turned on, which turned it off. */
+  changed: string[];
+  /** Another skill with the same name is used instead. */
+  hidden: boolean;
+}
+
+export interface SkillReview {
+  id: string;
+  instructions: string;
+  files: string[];
+  folder: string;
+  /** Identifies exactly what was shown, so nothing else can be turned on. */
+  digest: string;
+  too_long: boolean;
+}
+
+export interface SkillActions {
+  refresh: () => Promise<void>;
+  review: (id: string) => Promise<SkillReview>;
+  setOn: (id: string, on: boolean, digest?: string) => Promise<void>;
+  /** Opens the Mac's folder chooser. Returns the new skill's ID, or null if cancelled. */
+  add: () => Promise<string | null>;
+  reveal: (id: string) => Promise<void>;
+}
+
 export interface SearchMatch {
   /** A chat's ID, a memory's ID, or a note's file name. */
   id: string;

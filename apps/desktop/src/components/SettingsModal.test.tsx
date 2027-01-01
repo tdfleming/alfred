@@ -44,6 +44,11 @@ async function open(overrides: Partial<SettingsModalProps> = {}) {
     mcpServers: [],
     updateStatus: null,
     approvals: { load: vi.fn(), add: vi.fn(), remove: vi.fn() },
+    skills: [],
+    skillActions: {
+      refresh: vi.fn().mockResolvedValue(undefined), review: vi.fn(), setOn: vi.fn(),
+      add: vi.fn(), reveal: vi.fn(),
+    },
     covered: false,
     onLoad: vi.fn().mockResolvedValue(makeSnapshot()),
     onSave: vi.fn().mockResolvedValue(makeSnapshot()),

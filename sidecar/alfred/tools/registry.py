@@ -70,6 +70,8 @@ class Tool:
     gives_source: bool = False
     # Whether the chat keeps a shortened copy of the result for later turns.
     keep_result: bool = True
+    # Whether the model is told about this tool now. None means always.
+    available: Callable[[], bool] | None = None
     # Given the arguments and the user's message, whether this call can send data to the web
     # that the user did not write themselves.
     sends_out: Callable[[dict[str, Any], str], bool] | None = None
@@ -165,8 +167,12 @@ class ToolRegistry:
         return loaded
 
     def openai_schemas(self) -> list[dict[str, Any]]:
-        """Export OpenAI tool schemas for all registered tools."""
-        return [tool.to_openai_schema() for tool in self._tools.values()]
+        """Export OpenAI tool schemas for the registered tools that are available now."""
+        return [
+            tool.to_openai_schema()
+            for tool in self._tools.values()
+            if tool.available is None or tool.available()
+        ]
 
     @staticmethod
     def _build_summary(tool: Tool, args: dict[str, Any]) -> str:

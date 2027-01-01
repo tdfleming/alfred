@@ -33,6 +33,7 @@ from alfred.tools.safety import (
     SafetyGuard,
 )
 from alfred.tools.search import SearchToolProvider
+from alfred.tools.skills import SkillStore, SkillToolProvider
 from alfred.tools.system import SystemToolProvider, check_macos_permissions
 from alfred.tools.web import WebToolProvider
 
@@ -78,6 +79,7 @@ def build_tool_registry(
     registry.register_provider(SearchToolProvider(settings))
     registry.register_provider(MemoryToolProvider(memory))
     registry.register_provider(HistoryToolProvider(settings, memory, guard))
+    registry.register_provider(SkillToolProvider(SkillStore(settings, memory)))
     registry.register_provider(RexToolProvider(resolved_rex, guard))
     registry.register_provider(CodingToolProvider(settings, memory, guard, resolved_coding))
 

@@ -23,6 +23,8 @@ import type {
   SidecarConnection,
   SidecarStatus,
   SettingsSnapshot,
+  SkillActions,
+  SkillInfo,
   LLMStatus,
   StatusResponse,
   StoredMessage,
@@ -33,6 +35,7 @@ import { useActivity } from "./useActivity";
 import { useCodingJobs } from "./useCodingJobs";
 import { useHistoryActions } from "./useHistoryActions";
 import { useMcpServers } from "./useMcpServers";
+import { useSkills } from "./useSkills";
 import { useSettingsActions } from "./useSettingsActions";
 
 export interface UseAlfredOptions {
@@ -96,6 +99,8 @@ export interface UseAlfredResult {
   startNewChat: () => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
   history: HistoryActions;
+  skills: SkillInfo[];
+  skillActions: SkillActions;
   refreshMcpServers: () => Promise<void>;
   addMcpServers: (payload: MCPServerUpsertPayload) => Promise<void>;
   reloadMcpServer: (name: string) => Promise<void>;
@@ -834,6 +839,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     [setActiveSession],
   );
 
+  const { skills, skillActions } = useSkills(clientRef);
   const history = useHistoryActions(clientRef, refreshSessions, refreshMemory);
 
   const resolveConfirm = useCallback<ResolveConfirm>(async (requestId, approved, optionId) => {
@@ -945,6 +951,8 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     startNewChat,
     deleteSession,
     history,
+    skills,
+    skillActions,
     refreshMcpServers,
     addMcpServers,
     reloadMcpServer,
