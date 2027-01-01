@@ -177,6 +177,8 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 
 **Goal:** Add new abilities without changing Alfred's core, and answer from sources Alfred has actually read.
 
+**Proposed design and build order:** [`2026-12-31-research-and-knowledge-design.md`](superpowers/specs/2026-12-31-research-and-knowledge-design.md). Page reading and search come first.
+
 1. **Skills** in the open `SKILL.md` format, loaded when needed, by name or by voice. Skills never grant permission. Starter skills cover inbox triage, reply drafting, morning briefing, coding job review, research and meeting preparation.
 2. **Built-in page reading and search results,** so research works without an MCP server such as Firecrawl.
    - Search uses a search service. Pages are fetched directly first, with an agent browser only for pages that need JavaScript.
