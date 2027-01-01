@@ -108,7 +108,7 @@ Results need a search service. These facts were read on the services' own pages 
 
 **6. Folder search.** [Designed separately](2027-01-01-folder-search-design.md). Only folders the user picks. Full-text search first, with citations to the file and page. Protected files are never indexed.
 
-**7. Agent browser trial.** [agent-browser](https://github.com/vercel-labs/agent-browser) and [Obscura](https://github.com/h4ckf0r0day/obscura) on the same tasks, including the five pages that step 1 could not read. agent-browser can [limit which sites it contacts](https://agent-browser.dev/security), though its documentation says this is not a full firewall.
+**7. Agent browser trial.** [Planned separately](2027-01-01-browser-trial-plan.md), with macOS's own WebKit tried first. [agent-browser](https://github.com/vercel-labs/agent-browser) and [Obscura](https://github.com/h4ckf0r0day/obscura) on the same tasks, including the five pages that step 1 could not read. agent-browser can [limit which sites it contacts](https://agent-browser.dev/security), though its documentation says this is not a full firewall.
 
 Obscura replaces Blood Browser as the second candidate. From its documentation and source on 2026-12-31, not yet run: it is a 40 MB download with its own engine, returns Markdown, and blocks local addresses, though not the home network's own public IPv6 range. It could serve only the pages `read_page` cannot read. Run it sandboxed, without its stealth mode, and with Alfred's own name as the user agent.
 
