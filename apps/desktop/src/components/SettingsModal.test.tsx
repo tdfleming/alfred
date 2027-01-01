@@ -97,14 +97,14 @@ describe("SettingsModal", () => {
   });
 
   it("shows the sidecar's message beside the rejected setting and keeps the edit", async () => {
-    const body = JSON.stringify({ detail: { "llm.base_url": "must be on this Mac" } });
+    const body = JSON.stringify({ detail: { "llm.base_url": "must be an address" } });
     await open({ onSave: vi.fn().mockRejectedValue(new SidecarRequestError("failed", body)) });
     go("Model");
-    type("Server address", "https://example.com");
+    type("Server address", "example.com");
     go("General");
     save();
-    expect(await screen.findByText("must be on this Mac")).toBeInTheDocument();
-    expect(screen.getByLabelText("Server address")).toHaveValue("https://example.com");
+    expect(await screen.findByText("must be an address")).toBeInTheDocument();
+    expect(screen.getByLabelText("Server address")).toHaveValue("example.com");
   });
 
   it("plays the chosen voice and speed before they are saved", async () => {
@@ -175,6 +175,18 @@ describe("SettingsModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
     expect(await screen.findByText("No server")).toBeInTheDocument();
     expect(onTestModel).toHaveBeenCalledWith("http://localhost:9/v1", "FromEnv", "••••");
+  });
+
+  it.each([
+    ["http://127.0.0.1:8001/v1", "Your chats with the model"],
+    ["https://api.example.com/v1", "The model server"],
+  ])("says where chats go when the model is at %s", async (url, text) => {
+    const snapshot = makeSnapshot();
+    snapshot.settings["llm.base_url"] = entry(url);
+    await open({ onLoad: vi.fn().mockResolvedValue(snapshot) });
+    go("Privacy");
+    expect(screen.getByText(new RegExp(text))).toBeInTheDocument();
+    expect(screen.queryByText("api.example.com") !== null).toBe(url.includes("example"));
   });
 
   it("hides the saved API key and can remove it", async () => {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException
@@ -48,6 +49,19 @@ class ModelTestBody(BaseModel):
     api_key: str | None = None
 
 
+def _same_server(first: str, second: str) -> bool:
+    """Return whether two addresses share a scheme, host and port."""
+    default_ports = {"http": 80, "https": 443}
+    try:
+        origins = [
+            (url.scheme, url.hostname, url.port or default_ports.get(url.scheme))
+            for url in (urlsplit(first), urlsplit(second))
+        ]
+    except ValueError:
+        return False
+    return origins[0] == origins[1]
+
+
 async def check_model_server(
     base_url: str,
     model: str,
@@ -57,7 +71,7 @@ async def check_model_server(
 ) -> dict[str, Any]:
     """Report whether a model server responds and offers the named model."""
     try:
-        async with httpx.AsyncClient(timeout=5.0, trust_env=False, transport=transport) as http:
+        async with httpx.AsyncClient(timeout=5.0, transport=transport) as http:
             response = await http.get(
                 f"{base_url.rstrip('/')}/models", headers=auth_headers(api_key)
             )
@@ -106,6 +120,11 @@ class SettingsService:
 
     async def update(self, changes: dict[str, Any]) -> None:
         """Save changes and apply them, raising an HTTP error if they are rejected."""
+        if "llm.base_url" in changes and "llm.api_key" not in changes and self.settings.llm.api_key:
+            new_url = changes["llm.base_url"] or self.store.default("llm.base_url")
+            # A key belongs to one server, so never send it to another.
+            if not _same_server(str(new_url), self.settings.llm.base_url):
+                changes = {**changes, "llm.api_key": ""}
         try:
             changed = self.store.update(changes)
         except SettingsError as exc:
@@ -164,7 +183,8 @@ def register_settings_routes(
             base_url = SETTING_SPECS["llm.base_url"].validate(body.base_url)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail={"llm.base_url": str(exc)}) from exc
-        api_key = service.settings.llm.api_key
+        saved = service.settings.llm
+        api_key = saved.api_key if _same_server(base_url, saved.base_url) else ""
         if body.api_key is not None and body.api_key != SECRET_MASK:
             try:
                 api_key = SETTING_SPECS["llm.api_key"].validate(body.api_key)

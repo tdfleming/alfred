@@ -1,6 +1,6 @@
 data_dir: "~/.alfred"
 
-# Any OpenAI-compatible server on this Mac with streaming and tool calling.
+# Any OpenAI-compatible server with streaming and tool calling.
 llm:
   base_url: "http://127.0.0.1:8001/v1"
   model: "Qwen4-35B-A3B"

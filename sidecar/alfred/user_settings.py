@@ -32,8 +32,6 @@ SECRET_MASK = "•" * 8
 # Model server settings were saved under this prefix until 0.9.1.
 _OLD_LLM_PREFIX = "splash."
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-
 
 def _not_blank(value: str) -> str:
     cleaned = value.strip()
@@ -55,11 +53,11 @@ def _spoken(value: str) -> str:
     return cleaned
 
 
-def _loopback_url(value: str) -> str:
+def _server_url(value: str) -> str:
     cleaned = _not_blank(value)
     parts = urlsplit(cleaned)
-    if parts.scheme not in {"http", "https"} or parts.hostname not in _LOOPBACK_HOSTS:
-        raise ValueError("must be an http(s) address on this Mac, such as http://127.0.0.1:8001/v1")
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise ValueError("must be an http(s) address, such as http://127.0.0.1:8001/v1")
     if parts.username is not None or parts.password is not None:
         raise ValueError("must not contain a username or password")
     _ = parts.port  # raises ValueError if out of range
@@ -125,7 +123,7 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         SettingSpec("effort_mode", Literal["auto", "low", "high", "xhigh"], "next_turn"),
         SettingSpec(
             "llm.base_url",
-            Annotated[str, Field(max_length=500), AfterValidator(_loopback_url)],
+            Annotated[str, Field(max_length=500), AfterValidator(_server_url)],
             "next_turn",
         ),
         SettingSpec("llm.model", _Text, "next_turn"),
@@ -314,11 +312,12 @@ class SettingsStore:
             if spec.applies == "restart"
         }
 
-    def _default(self, key: str) -> Any:
+    def default(self, key: str) -> Any:
+        """Return a setting's value before the user's changes."""
         return copy.deepcopy(get_value(self._defaults, key))
 
     def _effective(self, key: str) -> Any:
-        default = self._default(key)
+        default = self.default(key)
         if key not in self._values:
             return default
         return _merge_default(SETTING_SPECS[key], default, self._values[key])
@@ -332,7 +331,7 @@ class SettingsStore:
         moved = {
             key: value
             for key, value in legacy.items()
-            if key not in self._raw and value != self._default(key)
+            if key not in self._raw and value != self.default(key)
         }
         try:
             if moved:
@@ -369,7 +368,7 @@ class SettingsStore:
             return None
         spec = SETTING_SPECS[key]
         cleaned = spec.validate(value)
-        default = self._default(key)
+        default = self.default(key)
         if spec.additive:
             if any(item not in cleaned for item in default):
                 raise ValueError("must keep every built-in entry")
@@ -420,7 +419,7 @@ class SettingsStore:
             entries = {
                 key: {
                     "value": shown(key, get_value(self.settings, key)),
-                    "default": shown(key, self._default(key)),
+                    "default": shown(key, self.default(key)),
                     "source": (
                         "environment"
                         if key in self._env_keys

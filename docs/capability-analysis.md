@@ -20,7 +20,7 @@ The five most valuable additions, in build order:
 | Question | Answer |
 |---|---|
 | Audience | Tony first, then open source |
-| Cloud models | Strictly local. Cloud use only through tools the user calls, such as `claude` or an MCP server |
+| Cloud models | Any OpenAI-compatible server the user chooses, local by default (changed 2026-12-31; first decided as strictly local) |
 | Autonomy | Act unattended within set limits |
 | Main jobs | Mac control, directing coding agents, email and calendar, research and knowledge, with room to expand |
 

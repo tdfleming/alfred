@@ -1,4 +1,4 @@
-"""Async client for a local OpenAI-compatible model server."""
+"""Async client for an OpenAI-compatible model server."""
 
 from __future__ import annotations
 

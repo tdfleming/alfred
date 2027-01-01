@@ -7,10 +7,10 @@
 
 ## 1. Executive Summary & Vision
 
-**Alfred** is a 100% local, privacy-preserving desktop AI assistant for macOS on Apple Silicon. It pairs a local multimodal LLM (any OpenAI-compatible server on the Mac; `Qwen4-35B-A3B` on Splash by default) with on-device speech recognition (`mlx-whisper`), neural text-to-speech (`kokoro-onnx` with macOS `say` fallback), hardware acoustic echo cancellation (`AVAudioEngine` `VoiceProcessingIO`), multi-monitor Retina screen vision, safety-gated macOS control, and an unobtrusive Floating Orb + expandable Full HUD.
+**Alfred** is a privacy-preserving desktop AI assistant for macOS on Apple Silicon. It pairs a multimodal LLM (any OpenAI-compatible server; `Qwen4-35B-A3B` on Splash by default) with on-device speech recognition (`mlx-whisper`), neural text-to-speech (`kokoro-onnx` with macOS `say` fallback), hardware acoustic echo cancellation (`AVAudioEngine` `VoiceProcessingIO`), multi-monitor Retina screen vision, safety-gated macOS control, and an unobtrusive Floating Orb + expandable Full HUD.
 
 ### Product North Star
-1. **Zero-Cloud Privacy:** Prompts, audio, screen captures, memories, and audit logs never leave the Mac.
+1. **Private by Default:** With the default local model, prompts, audio, screen captures, memories, and audit logs never leave the Mac. If the user chooses a model server elsewhere, it receives what the model is given, and the Privacy screen says so.
 2. **Low-Latency Voice & Desktop Ergonomics:** Sub-second `low`-effort routing for quick voice/tool turns, speaker-safe hands-free barge-in, and a compact always-on-top Orb that stays out of the way until expanded.
 3. **Daily Workflow Leverage:** Evolve beyond basic desktop control into a trusted daily operator for **managing email/communications** (via stdio MCP integrations) and **guiding software development** (orchestrating local `agy` and `claude` coding agents alongside the **Rex** terminal multiplexer).
 4. **Defense-in-Depth Safety:** Explicit `SAFE` / `CONFIRM` / `BLOCKED` tool tiers, dual Click + Voice confirmation, hard secret/credential guards and redaction, dual JSONL + SQLite auditing, and an OS-level `Ctrl+Opt+Q` emergency stop owned by the Rust shell.
@@ -82,7 +82,7 @@ Alfred/
        │ OpenAI HTTP (127.0.0.1:8001)  │ JSON-RPC 2.0 (stdio)      │ Subprocess exec (pgid)
        ▼                               ▼                           ▼
 ┌──────────────────┐         ┌───────────────────┐       ┌──────────────────────────┐
-│ Local LLM server │         │ Local MCP Servers │       │ Coding CLIs & Workspace  │
+│    LLM server    │         │ Local MCP Servers │       │ Coding CLIs & Workspace  │
 │ Qwen4-35B-A3B    │         │ (e.g. Hyperbox)   │       │ agy, claude, Rex helper  │
 └──────────────────┘         └───────────────────┘       └──────────────────────────┘
 ```
@@ -154,7 +154,7 @@ All 5 foundational v1 stages plus six post-v1 milestones are implemented and tes
 
 This order replaces the earlier Phases 1–4. The reasoning, comparisons and sizes are in [`capability-analysis.md`](capability-analysis.md).
 
-**Direction:** built for Tony first, then open source; strictly local models; able to act unattended within set limits. Search queries may leave the Mac when a search is requested, with the provider shown.
+**Direction:** built for Tony first, then open source; any OpenAI-compatible model server, local by default; able to act unattended within set limits. Search queries may leave the Mac when a search is requested, with the provider shown.
 
 **Already done from the earlier plan:** git ignores for `.pnpm-store/` and `.DS_Store`; CI for all three layers (PR #3); safety boundary fixes and grounded replies (PRs #3 and #4); storage of tool records (PR #4).
 

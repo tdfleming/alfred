@@ -85,14 +85,14 @@ const SECTIONS: Section[] = [
       {
         key: "llm.base_url",
         label: "Server address",
-        help: "Must be a model server on this Mac.",
+        help: "Any OpenAI-compatible server. If it is not on this Mac, your chats are sent to it.",
         kind: "text",
       },
       { key: "llm.model", label: "Model name", kind: "text" },
       {
         key: "llm.api_key",
         label: "API key",
-        help: "Only if the server requires one.",
+        help: "Only if the server requires one. Cleared when you switch to another server.",
         kind: "secret",
       },
       {
@@ -260,27 +260,49 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** Host of a model server elsewhere, or null if it is on this Mac. */
+function remoteHost(url: string): string | null {
+  try {
+    const { hostname, host } = new URL(url);
+    return ["127.0.0.1", "localhost", "[::1]"].includes(hostname) ? null : host;
+  } catch {
+    return url;
+  }
+}
+
 function PrivacySection({
+  modelUrl,
   servers,
   onOpenMcp,
 }: {
+  modelUrl: string;
   servers: MCPServerStatus[];
   onOpenMcp: () => void;
 }) {
+  const modelHost = remoteHost(modelUrl);
   const enabled = servers.filter((server) => server.enabled).map((server) => server.name);
   return (
     <div className="space-y-4 text-xs leading-relaxed text-slate-300">
       <div>
         <h4 className="font-semibold text-slate-100">Stays on this Mac</h4>
         <p className="mt-1">
-          Your chats with the local model, microphone audio, screenshots, memories, notes and
-          activity log. Alfred keeps its data in{" "}
+          {modelHost === null
+            ? "Your chats with the model, microphone audio, screenshots, memories, notes and activity log."
+            : "Microphone audio, and the stored copies of your chats, memories, notes and activity log."}{" "}
+          Alfred keeps its data in{" "}
           <code className="text-sky-300">~/.alfred</code>.
         </p>
       </div>
       <div>
         <h4 className="font-semibold text-slate-100">Can leave this Mac</h4>
         <ul className="mt-1 list-disc space-y-1 pl-4">
+          {modelHost !== null && (
+            <li>
+              <strong>The model server</strong> at <code className="text-sky-300">{modelHost}</code>{" "}
+              receives your messages and everything Alfred gives the model to work with, including
+              memories, screenshots, and the contents of files and emails it reads.
+            </li>
+          )}
           <li>
             <strong>Web searches and links</strong> open in your browser. Searches go to
             DuckDuckGo.
@@ -719,7 +741,11 @@ export function SettingsModal({
             )}
             {section.id === "approvals" && <ApprovalsSection actions={approvals} />}
             {section.id === "privacy" && (
-              <PrivacySection servers={mcpServers} onOpenMcp={onOpenMcp} />
+              <PrivacySection
+                modelUrl={String(snapshot?.settings["llm.base_url"]?.value ?? "")}
+                servers={mcpServers}
+                onOpenMcp={onOpenMcp}
+              />
             )}
             {section.id === "about" && (
               <div className="space-y-3 text-xs text-slate-300">
