@@ -163,7 +163,7 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 **Goal:** Make Alfred configurable, stop repeated approvals, and close safety gaps. Design: [`2026-12-31-settings-and-approvals-design.md`](superpowers/specs/2026-12-31-settings-and-approvals-design.md).
 
 1. ✅ **Settings store and modal** for persona, model, voice, safety, coding and privacy. Approval rules are added with item 2, and mail and calendar choices with Phase C.
-2. **Approval rules:** allow once, for this chat, or always within a shown scope. Built-in blocks cannot be overridden. ✅ Rules, decision logic and API. Next: card buttons and the Approvals section in Settings.
+2. ✅ **Approval rules:** allow once, for this chat, or always within a shown scope. Built-in blocks cannot be overridden.
 3. **Safety gaps:** private data check before outbound tools, per-project approval for coding agents, destructive MCP tools always ask, reduced MCP environment, launcher token, and the recursive delete change.
 4. **Agent reliability:** token-based history instead of a 30-message cutoff, tool argument validation, and a first evaluation suite against the local model.
 5. **Sidecar recovery:** `restart_sidecar` command and tray action.

@@ -8,6 +8,8 @@ import type {
   UpdateStatus,
   VoiceOption,
 } from "../lib/types";
+import { ApprovalsSection, type ApprovalActions } from "./ApprovalsSection";
+import { BUTTON_CLASS, INPUT_CLASS } from "./settingsStyles";
 
 export interface SettingsModalProps {
   /** Changes whenever settings were saved anywhere, so the modal reloads. */
@@ -16,6 +18,7 @@ export interface SettingsModalProps {
   ttsEngine: string;
   mcpServers: MCPServerStatus[];
   updateStatus: UpdateStatus | null;
+  approvals: ApprovalActions;
   /** True while another dialog is open on top, which then owns the Escape key. */
   covered: boolean;
   onLoad: () => Promise<SettingsSnapshot>;
@@ -182,16 +185,13 @@ const SECTIONS: Section[] = [
       },
     ],
   },
+  { id: "approvals", label: "Approvals", fields: [] },
   { id: "privacy", label: "Privacy", fields: [] },
   { id: "about", label: "About", fields: [] },
 ];
 
 const ALL_FIELDS = SECTIONS.flatMap((section) => section.fields);
 
-const INPUT_CLASS =
-  "w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-xs text-slate-100 outline-none transition focus:border-sky-500 disabled:cursor-not-allowed disabled:opacity-60";
-const BUTTON_CLASS =
-  "rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50";
 const PRIMARY_BUTTON_CLASS =
   "rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-50";
 
@@ -291,6 +291,7 @@ export function SettingsModal({
   ttsEngine,
   mcpServers,
   updateStatus,
+  approvals,
   covered,
   onLoad,
   onSave,
@@ -682,6 +683,7 @@ export function SettingsModal({
                 )}
               </div>
             )}
+            {section.id === "approvals" && <ApprovalsSection actions={approvals} />}
             {section.id === "privacy" && (
               <PrivacySection servers={mcpServers} onOpenMcp={onOpenMcp} />
             )}

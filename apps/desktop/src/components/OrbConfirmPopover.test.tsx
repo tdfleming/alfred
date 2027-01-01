@@ -28,7 +28,7 @@ describe("OrbConfirmPopover", () => {
 
   it("renders tool name, summary, redacted args, and live countdown", () => {
     const onResolve = vi.fn();
-    render(<OrbConfirmPopover request={makeRequest()} onResolve={onResolve} />);
+    render(<OrbConfirmPopover request={makeRequest()} onResolve={onResolve} onMore={vi.fn()} />);
 
     expect(screen.getByText(/run_shell/)).toBeInTheDocument();
     expect(screen.getByText("Run ls -la ~/Desktop")).toBeInTheDocument();
@@ -43,13 +43,29 @@ describe("OrbConfirmPopover", () => {
 
   it("calls onResolve(id, true) when Allow is clicked and onResolve(id, false) when Deny is clicked", () => {
     const onResolve = vi.fn();
-    render(<OrbConfirmPopover request={makeRequest()} onResolve={onResolve} />);
+    render(<OrbConfirmPopover request={makeRequest()} onResolve={onResolve} onMore={vi.fn()} />);
 
     fireEvent.click(screen.getByRole("button", { name: /allow/i }));
     expect(onResolve).toHaveBeenCalledWith("req-42", true);
 
     fireEvent.click(screen.getByRole("button", { name: /deny/i }));
     expect(onResolve).toHaveBeenCalledWith("req-42", false);
+  });
+
+  it("offers More only when a longer approval is available", () => {
+    const onMore = vi.fn();
+    const onResolve = vi.fn();
+    const { rerender } = render(
+      <OrbConfirmPopover request={makeRequest()} onResolve={onResolve} onMore={onMore} />,
+    );
+    expect(screen.queryByRole("button", { name: "More…" })).not.toBeInTheDocument();
+    const options = [{ id: "always", label: "Always let Alfred run it" }];
+    rerender(
+      <OrbConfirmPopover request={makeRequest({ options })} onResolve={onResolve} onMore={onMore} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "More…" }));
+    expect(onMore).toHaveBeenCalledOnce();
+    expect(onResolve).not.toHaveBeenCalled();
   });
 
   it("shows destructive warning styling when destructive is true", () => {
@@ -63,6 +79,7 @@ describe("OrbConfirmPopover", () => {
           destructive: true,
         })}
         onResolve={onResolve}
+        onMore={vi.fn()}
       />,
     );
 
@@ -72,7 +89,7 @@ describe("OrbConfirmPopover", () => {
 
   it("renders nothing when request is null", () => {
     const { container } = render(
-      <OrbConfirmPopover request={null} onResolve={vi.fn()} />,
+      <OrbConfirmPopover request={null} onResolve={vi.fn()} onMore={vi.fn()} />,
     );
     expect(container.firstChild).toBeNull();
   });

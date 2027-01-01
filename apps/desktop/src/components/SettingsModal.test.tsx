@@ -42,6 +42,7 @@ async function open(overrides: Partial<SettingsModalProps> = {}) {
     ttsEngine: "kokoro",
     mcpServers: [],
     updateStatus: null,
+    approvals: { load: vi.fn(), add: vi.fn(), remove: vi.fn() },
     covered: false,
     onLoad: vi.fn().mockResolvedValue(makeSnapshot()),
     onSave: vi.fn().mockResolvedValue(makeSnapshot()),

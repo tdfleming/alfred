@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import emblemUrl from "../assets/alfred-emblem.webp";
 import type { AlfredState, ChatMessage, ConfirmRequest } from "../lib/types";
+import type { ResolveConfirm } from "../lib/confirm";
 import { ConfirmCard } from "./ConfirmCard";
 import { MarkdownContent } from "./MarkdownContent";
 import { OrbCanvas } from "./OrbCanvas";
@@ -16,7 +17,7 @@ export interface ChatPanelProps {
   sidecarError: string | null;
   lastError: string | null;
   onSendMessage: (text: string) => void | Promise<void>;
-  onResolveConfirm: (requestId: string, approved: boolean) => void | Promise<void>;
+  onResolveConfirm: ResolveConfirm;
   onClearError: () => void;
 }
 
@@ -160,7 +161,11 @@ export function ChatPanel({
       {/* Inline Confirmation Card */}
       {pendingConfirm && (
         <div className="shrink-0 px-4 pb-2.5">
-          <ConfirmCard request={pendingConfirm} onResolve={onResolveConfirm} />
+          <ConfirmCard
+            key={pendingConfirm.request_id}
+            request={pendingConfirm}
+            onResolve={onResolveConfirm}
+          />
         </div>
       )}
 

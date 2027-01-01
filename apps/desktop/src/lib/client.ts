@@ -1,6 +1,7 @@
 import type {
   ActionLogEntry,
   AlfredState,
+  ApprovalsResponse,
   ChatResponse,
   CodingJobRecord,
   CodingJobsResponse,
@@ -130,11 +131,27 @@ export class AlfredClient {
   resolveConfirm(
     requestId: string,
     approved: boolean,
+    optionId?: string,
   ): Promise<{ request_id: string; approved: boolean; resolved: boolean }> {
     return this.request("/api/confirm", {
       method: "POST",
-      body: JSON.stringify({ request_id: requestId, approved }),
+      body: JSON.stringify({ request_id: requestId, approved, option_id: optionId }),
     });
+  }
+
+  getApprovals(): Promise<ApprovalsResponse> {
+    return this.request<ApprovalsResponse>("/api/approvals");
+  }
+
+  addApprovalRule(toolName: string, effect: "ask" | "deny"): Promise<{ id: number }> {
+    return this.request("/api/approvals", {
+      method: "POST",
+      body: JSON.stringify({ tool_name: toolName, effect }),
+    });
+  }
+
+  deleteApprovalRule(ruleId: number): Promise<{ deleted: boolean }> {
+    return this.request(`/api/approvals/${ruleId}`, { method: "DELETE" });
   }
 
   emergencyStop(): Promise<{ state: string; cancelled_confirmations: number }> {

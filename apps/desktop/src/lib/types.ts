@@ -77,6 +77,12 @@ export interface StatusResponse {
   available_voices?: VoiceOption[];
 }
 
+/** A longer-lasting approval offered with a request, such as for this chat. */
+export interface ConfirmOption {
+  id: string;
+  label: string;
+}
+
 export interface ConfirmRequest {
   request_id: string;
   tool_name: string;
@@ -84,6 +90,21 @@ export interface ConfirmRequest {
   args_redacted: Record<string, unknown>;
   destructive: boolean;
   expires_at: number;
+  options?: ConfirmOption[];
+}
+
+export interface ApprovalRule {
+  id: number;
+  effect: "allow" | "ask" | "deny";
+  tool_name: string;
+  label: string;
+  last_used_at: string | null;
+  use_count: number;
+}
+
+export interface ApprovalsResponse {
+  rules: ApprovalRule[];
+  tools: string[];
 }
 
 export interface ConfirmResolvedPayload {
