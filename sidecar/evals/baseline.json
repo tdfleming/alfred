@@ -26,7 +26,7 @@
     "compare pages": 1.0,
     "quote a PDF": 1.0,
     "search a long page": 1.0,
-    "unreadable page": 0.75,
+    "unreadable page": 1.0,
     "missing app": 1.0,
     "declined": 1.0,
     "half done": 1.0,

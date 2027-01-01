@@ -45,7 +45,7 @@ _HEADERS = {
 }
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _EXTRACTOR = Path(__file__).with_name("web_extract.py")
-_SUGGEST_BROWSER = "Offer to open it in the user's browser with open_url instead."
+_SUGGEST_BROWSER = "Tell the user, and do not open it in their browser unless they say so."
 
 
 class PageError(Exception):
