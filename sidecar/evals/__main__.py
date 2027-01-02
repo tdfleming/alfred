@@ -11,6 +11,7 @@ from pathlib import Path
 
 from alfred.brain.client import LLMClient
 from alfred.config import load_settings
+from alfred.tools.accessibility import Apps
 from alfred.user_settings import SETTING_SPECS
 from evals.cases import all_cases
 from evals.runner import CONFIG, Outcome, judge, run_case
@@ -49,6 +50,9 @@ async def _run(args: argparse.Namespace) -> int:
 
     cases = all_cases()
     chosen = [i for i, c in enumerate(cases) if not args.only or args.only in (c.name, c.group)]
+    if any(cases[i].app for i in chosen) and not Apps().trusted():
+        print("Left out the cases with an app, which need Accessibility permission.", file=sys.stderr)
+        chosen = [i for i in chosen if cases[i].app is None]
     if not chosen:
         print(f"No case or group is named {args.only!r}.", file=sys.stderr)
         return 2

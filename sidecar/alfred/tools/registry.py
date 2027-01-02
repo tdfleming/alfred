@@ -38,6 +38,7 @@ from alfred.tools.services import Services
 from alfred.tools.safety import AuditLogger, ConfirmationManager, SafetyGuard, SafetyTier
 
 if TYPE_CHECKING:
+    from alfred.tools.mac_apps import MacApps
     from alfred.tools.websites import Websites
 
 logger = logging.getLogger(__name__)
@@ -169,6 +170,7 @@ class ToolRegistry:
         self._tools: dict[str, Tool] = {}
         self.services: Services | None = None
         self.websites: Websites | None = None
+        self.mac_apps: MacApps | None = None
 
     @property
     def tools(self) -> dict[str, Tool]:

@@ -19,7 +19,13 @@ from typing import Any, Protocol, runtime_checkable
 
 from PIL import Image
 
-from alfred.tools.input import ACCESSIBILITY_ERROR, InputToolProvider, is_accessibility_trusted
+from alfred.tools.accessibility import Apps
+from alfred.tools.input import (
+    ACCESSIBILITY_ERROR,
+    InputToolProvider,
+    click_target,
+    is_accessibility_trusted,
+)
 from alfred.tools.approvals import PRIVATE_AND_UNTRUSTED
 from alfred.tools.registry import Tool
 from alfred.tools.safety import ConfirmationManager, SafetyGuard, SafetyTier
@@ -341,7 +347,9 @@ class EyesToolProvider:
         max_steps: int = _DEFAULT_MAX_STEPS,
         hide_delay_seconds: float = _HIDE_DELAY_SECONDS,
         settle_delay_seconds: float = _SETTLE_DELAY_SECONDS,
+        apps: Apps | None = None,
     ) -> None:
+        self.apps = apps or Apps()
         self.client = client
         self.confirm_mgr = confirm_mgr
         self.safety_guard = safety_guard
@@ -564,11 +572,15 @@ class EyesToolProvider:
                 else raw_label
             )
 
+            app, refusal = self._target(screen_x, screen_y)
+            if refusal:
+                return {"ok": False, "status": "blocked", "error": refusal, "steps": executed_steps}
+
             approved, source = await self.confirm_mgr.request(
                 tool_name="visual_click",
                 summary=(
                     f"Step {step}/{self.max_steps}: {action} "
-                    f"at ({screen_x:.1f}, {screen_y:.1f}) on display {geom.display_id} — {label}"
+                    f"at ({screen_x:.1f}, {screen_y:.1f}) on display {geom.display_id}{app} — {label}"
                 ),
                 args_redacted={
                     "step": step,
@@ -597,6 +609,15 @@ class EyesToolProvider:
                     "steps": executed_steps,
                 }
 
+            # A window may have moved there since.
+            now, refusal = self._target(screen_x, screen_y)
+            if refusal or now != app:
+                return {
+                    "ok": False,
+                    "status": "blocked",
+                    "error": refusal or "Another app is at that place now, so nothing was clicked.",
+                    "steps": executed_steps,
+                }
             click_result = (
                 await _maybe_await(self._click_fn(screen_x, screen_y, action))
                 if self._click_fn is not None
@@ -634,6 +655,13 @@ class EyesToolProvider:
             ),
             "steps": executed_steps,
         }
+
+    def _target(self, x: float, y: float) -> tuple[str, str | None]:
+        """Return the app at a point, for the card, and why it must not be clicked, if so."""
+        if self._click_fn is not None:
+            return "", None  # Nothing on this Mac is clicked.
+        app, refusal = click_target(self.apps, x, y)
+        return f" in {app.name}" if app is not None else "", refusal
 
     def _build_step_prompt(
         self, goal: str, step: int, executed_steps: list[dict[str, Any]]

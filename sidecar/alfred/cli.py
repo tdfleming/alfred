@@ -17,6 +17,7 @@ from alfred.brain.client import LLMClient, ToolCallRequest
 from alfred.brain.memory import MemoryStore
 from alfred.config import Settings, load_settings
 from alfred.paths import add_usual_tool_folders
+from alfred.tools.accessibility import Apps
 from alfred.tools.apple_calendar import AppleCalendarProvider
 from alfred.tools.apple_mail import AppleMailProvider
 from alfred.tools.approvals import ApprovalStore
@@ -26,6 +27,7 @@ from alfred.tools.eyes import EyesToolProvider, WindowVisibilityHook
 from alfred.tools.files import FilesToolProvider
 from alfred.tools.history import HistoryToolProvider
 from alfred.tools.input import InputToolProvider, is_accessibility_trusted
+from alfred.tools.mac_apps import MacApps, MacAppToolProvider
 from alfred.tools.mcp import MCPManager
 from alfred.tools.memory_tools import MemoryToolProvider
 from alfred.tools.registry import ToolRegistry
@@ -74,19 +76,23 @@ def build_tool_registry(
     registry.services = Services(settings, memory)
     registry.websites = Websites()
     registry.register_provider(SystemToolProvider(window_mode_hook=visibility_hook))
-    registry.register_provider(InputToolProvider(guard))
+    apps = Apps()
+    registry.register_provider(InputToolProvider(guard, apps))
     registry.register_provider(
         EyesToolProvider(
             client=vision_client,
             confirm_mgr=mgr,
             safety_guard=guard,
             visibility_hook=visibility_hook,
+            apps=apps,
         )
     )
     registry.register_provider(FilesToolProvider(settings, guard))
     registry.register_provider(WebToolProvider(settings))
     registry.register_provider(SearchToolProvider(settings))
     registry.register_provider(WebsiteToolProvider(registry.websites, guard))
+    registry.mac_apps = MacApps(apps)
+    registry.register_provider(MacAppToolProvider(registry.mac_apps, guard))
     registry.register_provider(DocumentToolProvider(settings, guard))
     registry.register_provider(AppleMailProvider(registry.services))
     registry.register_provider(AppleCalendarProvider(registry.services))

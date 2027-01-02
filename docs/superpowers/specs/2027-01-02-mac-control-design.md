@@ -1,6 +1,6 @@
 # Phase C, step 5: Mac control
 
-**Status:** trial finished on 1 January 2027 and passed. Nothing is built. See [Trial results](#trial-results).
+**Status:** built in 0.23.0. See [As built](#as-built) and [Trial results](#trial-results).
 
 ## Goal
 
@@ -142,6 +142,18 @@ I wrote these steps by hand. The model has not used a real app yet.
 - Save windows open in the folder you last used, so the card must show where something will be saved.
 - A menu item can look turned off until its app has updated it, so he has to look twice.
 - Opening an app can show personal content. Visual Studio Code listed recent projects, even in a separate profile.
+
+---
+
+## As built
+
+- **The older tools:** the cards for typing and shortcuts now show the text and the app. Approving a card puts Alfred's own window in front, so he first gives the keyboard back to the app on the card, or stops if another app has come forward.
+- **Commands:** reading or changing the keychain, resetting permissions, pressing and typing through System Events, and AppleScript for an off-limits app are refused. This catches the usual ways, not every possible one.
+- **Dialogs:** every button except Cancel and Close asks each time, and the card shows what the dialog says.
+- **Privacy & Security** is also recognized on its inner pages, which have titles of their own.
+- **Terminals inside other apps** are recognized by name. An app that draws its own window, such as Zed, doesn't name its terminal, so there the approval card is the only protection.
+- **Steps that need the front:** the card for a menu says that the app may come forward. He can't know for certain before trying.
+- **Sliders and steppers** can't be moved.
 
 ---
 

@@ -377,7 +377,7 @@ function PrivacySection({
             <li>
               <strong>The model server</strong> at <code className="text-sky-300">{modelHost}</code>{" "}
               receives your messages and everything Alfred gives the model to work with, including
-              memories, screenshots, and the contents of files and emails it reads or searches.
+              memories, screenshots, and the contents of apps, files and emails it reads or searches.
             </li>
           )}
           <li>

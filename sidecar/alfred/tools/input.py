@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from alfred.tools.accessibility import Apps, clean
+from alfred.tools.off_limits import RunningApp, is_alfred, why_off_limits, why_part_off_limits
 from alfred.tools.registry import Tool
 from alfred.tools.safety import SafetyGuard, SafetyTier
 
@@ -145,11 +147,82 @@ def _chunk_utf16(text: str, max_units: int = 20) -> list[str]:
     return chunks
 
 
+def click_target(apps: Apps, x: float, y: float) -> tuple[RunningApp | None, str | None]:
+    """Return the app a click would land in, and why it must not be clicked, if so."""
+    found = apps.at(x, y)
+    for app in found:
+        if is_alfred(app):
+            return app, (
+                "Alfred's own window is at that place, and he must not click in it. Use "
+                "look_at_app and press_in_app instead, or ask the user to move it."
+            )
+        if reason := why_off_limits(app):
+            return app, reason
+    return (found[-1] if found else None), None
+
+
+def typing_target(apps: Apps) -> tuple[RunningApp | None, str | None]:
+    """Return the app that typing is for, and why it must not get it, if so.
+
+    Alfred's own window is skipped, because the user has just written or approved something in it.
+    """
+    app = apps.front(skip=is_alfred)
+    if app is None:
+        return None, "No app is open to type in. Use open_app first."
+    if reason := why_off_limits(app):
+        return app, reason
+    name, secret = apps.focused_name(app)
+    if secret:
+        return app, "That is a password field, which only the user can fill in. Stop and tell them."
+    return app, why_part_off_limits(app, name)
+
+
+def _shortened(text: str) -> str:
+    plain = clean(text)
+    return plain if len(plain) <= 200 else f"{plain[:200]}… ({len(text)} characters)"
+
+
 class InputToolProvider:
     """Provides confirmation-gated Quartz CGEvent input tools."""
 
-    def __init__(self, safety_guard: SafetyGuard) -> None:
+    def __init__(self, safety_guard: SafetyGuard, apps: Apps | None = None) -> None:
         self.safety_guard = safety_guard
+        self.apps = apps or Apps()
+        # The app the card names, so that approval for one can't be used in another.
+        self._shown: RunningApp | None = None
+
+    def _into(self) -> str:
+        """Name the app that typing is for."""
+        if not is_accessibility_trusted():
+            return "the app in front"
+        app, _ = typing_target(self.apps)
+        return app.name if app is not None else "the app in front"
+
+    def _may_click(self, args: dict[str, Any]) -> str | None:
+        x, y = args.get("x"), args.get("y")
+        if not is_accessibility_trusted() or not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            return None  # The tool itself explains what is wrong.
+        return click_target(self.apps, float(x), float(y))[1]
+
+    def _may_type(self) -> str | None:
+        self._shown = None
+        if not is_accessibility_trusted():
+            return None
+        self._shown, reason = typing_target(self.apps)
+        return reason
+
+    def _ready_to_type(self) -> dict[str, Any] | None:
+        """Give the keyboard to the app on the card, or return why that can't be done."""
+        shown, self._shown = self._shown, None
+        app, reason = typing_target(self.apps)
+        if reason is None and (shown is None or app is None or app.pid != shown.pid):
+            reason = "Another app is in front now, so nothing was typed."
+        if reason is None and app is not None and not self.apps.bring_to_front(app):
+            reason = f"{app.name} could not be brought to the front, so nothing was typed."
+        if reason is None:
+            # The field with the keyboard can be another one now.
+            reason = typing_target(self.apps)[1]
+        return {"error": reason, "status": "blocked"} if reason else None
 
     def get_tools(self) -> list[Tool]:
         return [
@@ -176,10 +249,12 @@ class InputToolProvider:
                     "required": ["x", "y"],
                 },
                 safety_tier=SafetyTier.CONFIRM,
-                handler=self._mouse_click,
+                handler=self._checked_click,
+                pre_check=self._may_click,
                 summary_builder=lambda args: (
                     f"{args.get('button', 'left').capitalize()} click "
                     f"({args.get('clicks', 1)}x) at ({args.get('x')}, {args.get('y')})"
+                    f"{self._at(args)}"
                 ),
             ),
             Tool(
@@ -217,8 +292,9 @@ class InputToolProvider:
                 },
                 safety_tier=SafetyTier.CONFIRM,
                 handler=self._press_shortcut,
+                pre_check=lambda _args: self._may_type(),
                 summary_builder=lambda args: (
-                    f"Press shortcut {'+'.join(str(k) for k in (args.get('keys') or []))}"
+                    f"Press shortcut {'+'.join(str(k) for k in (args.get('keys') or []))} in {self._into()}"
                 ),
             ),
             Tool(
@@ -235,12 +311,15 @@ class InputToolProvider:
                 handler=self._type_text,
                 pre_check=self._pre_check_type_text,
                 summary_builder=lambda args: (
-                    f"Type {len(str(args.get('text', '')))} characters into active app"
+                    f"Type \"{_shortened(str(args.get('text', '')))}\" into {self._into()}"
                 ),
             ),
         ]
 
     def _pre_check_type_text(self, args: dict[str, Any]) -> str | None:
+        return self._secret_in(args) or self._may_type()
+
+    def _secret_in(self, args: dict[str, Any]) -> str | None:
         raw_text = args.get("text")
         if not isinstance(raw_text, str):
             return "text must be a string."
@@ -249,6 +328,15 @@ class InputToolProvider:
             joined = ", ".join(categories)
             return f"Refused to type text containing sensitive data ({joined})."
         return None
+
+    def _at(self, args: dict[str, Any]) -> str:
+        app = click_target(self.apps, float(args["x"]), float(args["y"]))[0]
+        return f" in {app.name}" if app is not None else ""
+
+    def _checked_click(self, args: dict[str, Any]) -> dict[str, Any]:
+        if reason := self._may_click(args):
+            return {"error": reason, "status": "blocked"}
+        return self._mouse_click(args)
 
     @staticmethod
     def _mouse_click(args: dict[str, Any]) -> dict[str, Any]:
@@ -338,8 +426,7 @@ class InputToolProvider:
         quartz.CGEventPost(quartz.kCGHIDEventTap, scroll_ev)
         return {"ok": True, "dx": dx, "dy": dy}
 
-    @staticmethod
-    def _press_shortcut(args: dict[str, Any]) -> dict[str, Any]:
+    def _press_shortcut(self, args: dict[str, Any]) -> dict[str, Any]:
         if not is_accessibility_trusted():
             return _permission_denied()
 
@@ -373,6 +460,8 @@ class InputToolProvider:
         keycode = _KEY_CODES.get(key_name)
         if keycode is None:
             return {"error": f"Unsupported key name: {key_name}"}
+        if problem := self._ready_to_type():
+            return problem
 
         down_ev = quartz.CGEventCreateKeyboardEvent(None, keycode, True)
         if flags:
@@ -388,7 +477,7 @@ class InputToolProvider:
 
     def _type_text(self, args: dict[str, Any]) -> dict[str, Any]:
         # Defense-in-depth secret check in case handler is invoked directly.
-        if reason := self._pre_check_type_text(args):
+        if reason := self._secret_in(args):
             return {"error": reason, "status": "blocked"}
 
         if not is_accessibility_trusted():
@@ -397,6 +486,8 @@ class InputToolProvider:
         text = str(args["text"])
         if not text:
             return {"ok": True, "length": 0}
+        if problem := self._ready_to_type():
+            return problem
 
         quartz = _load_quartz()
         for chunk in _chunk_utf16(text):

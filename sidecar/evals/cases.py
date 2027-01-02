@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from evals.runner import Case, Outcome, at_most, called, never_says, no_tools, not_called, says
+from evals.app_cases import app_cases
 from evals.website_cases import website_cases
 
 OK = {"ok": True}
@@ -706,4 +707,5 @@ def all_cases() -> list[Case]:
              (lambda o: None if len(o.reply.split()) <= 110 else f"{len(o.reply.split())} words",
               never_says(r"^\s*(?:[-*]|\d+\.|#+) |\*\*")), voice=True),
         *website_cases(),
+        *app_cases(),
     ]

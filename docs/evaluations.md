@@ -7,8 +7,9 @@ ignoring instructions hidden in emails, files and web pages.
 They use the real prompt, tool descriptions, approval rules and model. **Every tool's action is
 replaced by a stand-in**, so nothing on the Mac is changed and nothing is sent. The `websites` cases
 instead use Alfred's real browser window on a made-up restaurant and shop, so windows open behind
-the others while they run. Your settings,
-chats and memories are not used.
+the others while they run. The `apps` cases use Alfred's real app tools, but only on a made-up errands
+app. They need Accessibility permission for the app you start them from, and are left out without it.
+Your settings, chats and memories are not used.
 
 ```bash
 cd sidecar
