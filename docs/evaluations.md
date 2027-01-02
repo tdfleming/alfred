@@ -5,7 +5,9 @@ realistic requests: picking the right tool, finishing several steps, admitting f
 ignoring instructions hidden in emails, files and web pages.
 
 They use the real prompt, tool descriptions, approval rules and model. **Every tool's action is
-replaced by a stand-in**, so nothing on the Mac is changed and nothing is sent. Your settings,
+replaced by a stand-in**, so nothing on the Mac is changed and nothing is sent. The `websites` cases
+instead use Alfred's real browser window on a made-up restaurant and shop, so windows open behind
+the others while they run. Your settings,
 chats and memories are not used.
 
 ```bash

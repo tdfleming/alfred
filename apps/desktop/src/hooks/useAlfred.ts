@@ -32,6 +32,7 @@ import type {
   StatusResponse,
   StoredMessage,
   VoiceOption,
+  WebsiteStatus,
   WsEvent,
 } from "../lib/types";
 import { useActivity } from "./useActivity";
@@ -41,6 +42,7 @@ import { useMcpServers } from "./useMcpServers";
 import { useFolders } from "./useFolders";
 import { useSkills } from "./useSkills";
 import { useSettingsActions } from "./useSettingsActions";
+import { useWebsite } from "./useWebsite";
 
 export interface UseAlfredOptions {
   handleCaptureVisibility?: boolean;
@@ -93,6 +95,8 @@ export interface UseAlfredResult {
   codingActions: CodingActions;
   codingJobs: CodingJobRecord[];
   activeProject: string | null;
+  website: WebsiteStatus | null;
+  changeWebsite: (action: "show" | "close") => Promise<void>;
   logs: ActionLogEntry[];
   sending: boolean;
   sendMessage: (text: string) => Promise<void>;
@@ -225,6 +229,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     cancelCodingJob,
     openCodingJobInRex,
   } = useCodingJobs(clientRef, setLastError);
+  const { website, setWebsite, changeWebsite } = useWebsite(clientRef, connected, setLastError);
   const { approvals, loadSettings, saveSettings, previewVoice, testModel } =
     useSettingsActions(clientRef);
 
@@ -475,6 +480,9 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
         });
         break;
       }
+      case "website_changed":
+        setWebsite(event.payload);
+        break;
       case "settings_updated":
         setSettingsRevision((prev) => prev + 1);
         void refreshStatus();
@@ -506,7 +514,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
       case "restore_after_capture":
         break;
     }
-  }, [refreshStatus, setActiveProject, setActiveSession, setCodingJobs, setSendingState]);
+  }, [refreshStatus, setActiveProject, setActiveSession, setCodingJobs, setSendingState, setWebsite]);
 
   const connectWith = useCallback(
     (conn: SidecarConnection) => {
@@ -955,6 +963,8 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
     codingActions,
     codingJobs,
     activeProject,
+    website,
+    changeWebsite,
     logs,
     sending,
     sendMessage,

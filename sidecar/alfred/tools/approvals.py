@@ -59,6 +59,8 @@ class ApprovalScope:
     label: str
     # Changes when the tool itself changes, so rules for the old version stop applying.
     tool_hash: str = ""
+    # Whether this can only be allowed for one chat, never always.
+    chat_only: bool = False
 
     def covers(self, other: ApprovalScope) -> bool:
         """Return whether approval for this scope also applies to another call's scope."""
@@ -161,7 +163,7 @@ class ApprovalStore:
         self, option_id: str, tool_name: str, scope: ApprovalScope, session_id: str | None
     ) -> None:
         """Keep the approval the user chose on a confirmation card."""
-        if option_id == ALWAYS_OPTION:
+        if option_id == ALWAYS_OPTION and not scope.chat_only:
             self._save("allow", tool_name, scope)
         elif option_id == CHAT_OPTION and session_id:
             with self._lock:
@@ -230,9 +232,8 @@ class ApprovalStore:
 
         always = ConfirmOption(id=ALWAYS_OPTION, label=f"Always let Alfred {scope.label}")
         chat = ConfirmOption(id=CHAT_OPTION, label=f"For this chat, let Alfred {scope.label}")
-        return ApprovalVerdict(
-            "ask", options=(chat, always) if session_id else (always,), scope=scope
-        )
+        options = (*((chat,) if session_id else ()), *(() if scope.chat_only else (always,)))
+        return ApprovalVerdict("ask", options=options, scope=scope)
 
     @staticmethod
     def _row_scope(row: sqlite3.Row) -> ApprovalScope:

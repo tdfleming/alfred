@@ -7,6 +7,7 @@ import hmac
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -28,6 +29,7 @@ from alfred.server.session_routes import register_session_routes
 from alfred.server.service_routes import register_service_routes
 from alfred.server.settings_routes import SettingsService, register_settings_routes
 from alfred.server.skill_routes import register_skill_routes
+from alfred.server.website_routes import register_website_routes
 from alfred.server.voice_routes import VOICE_ENABLED_KEY, register_voice_routes
 from alfred.server.ws import EventBus
 from alfred.tools.outgoing import InvalidEdit
@@ -176,7 +178,10 @@ def create_app(
         confirm_mgr=resolved_confirm,
         voice_pipeline=voice_pipeline,
         coding_manager=resolved_coding,
+        websites=registry.websites,
     )
+    if registry.websites is not None:
+        registry.websites.on_change = partial(bus.broadcast, "website_changed")
 
     settings_service = SettingsService(
         settings_store,
@@ -485,6 +490,8 @@ def create_app(
     register_folder_routes(app, settings_service, registry.safety_guard, require_auth)
     if registry.services is not None:
         register_service_routes(app, registry.services, require_auth)
+    if registry.websites is not None:
+        register_website_routes(app, registry.websites, require_auth)
     register_voice_routes(app, runtime, settings_service, resolved_memory, require_auth)
     register_session_routes(app, runtime, resolved_memory, registry.safety_guard, require_auth)
     register_mcp_routes(app, resolved_mcp, require_auth)

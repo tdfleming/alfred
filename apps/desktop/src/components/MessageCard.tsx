@@ -28,7 +28,10 @@ function Field({
   onChange: (value: string) => void;
 }) {
   const id = `message-${field.key}`;
-  const day = field.label === "Starts" || field.label === "Ends" ? dayOf(value) : "";
+  const day =
+    field.label === "Starts" || field.label === "Ends" || field.key.startsWith("field-")
+      ? dayOf(value)
+      : "";
   if (!field.editable) {
     return (
       <div>
@@ -36,6 +39,29 @@ function Field({
         <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-slate-200">
           {field.value}
         </pre>
+      </div>
+    );
+  }
+  if (field.options?.length) {
+    const tick = field.options.join() === "on,off";
+    return (
+      <div>
+        <label htmlFor={id} className="text-[11px] text-slate-400">
+          {field.label}
+        </label>
+        <select
+          id={id}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          className={INPUT_CLASS}
+        >
+          {!field.options.includes(value) && <option value={value}>{value}</option>}
+          {[...new Set(field.options)].map((option) => (
+            <option key={option} value={option}>
+              {tick ? (option === "on" ? "Ticked" : "Not ticked") : option}
+            </option>
+          ))}
+        </select>
       </div>
     );
   }
@@ -85,7 +111,9 @@ export function MessageCard({
     setEdits(({ [field.key]: _old, ...others }) =>
       value === field.value ? others : { ...others, [field.key]: value },
     );
-  const verb = message.kind === "send" ? "sending" : "saving";
+  const verb = { send: "sending", draft: "saving", event: "saving", form: "filling it in" }[
+    message.kind
+  ];
   const changed = Object.keys(edits).length > 0;
 
   const answer = async (approved: boolean) => {
@@ -142,7 +170,7 @@ export function MessageCard({
           onClick={() => void answer(false)}
           className="rounded-lg border border-slate-700 bg-slate-800/90 px-3 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
         >
-          {message.kind === "send" ? "Don't send" : "Don't save"}
+          {message.kind === "send" ? "Don't send" : message.kind === "form" ? "No" : "Don't save"}
         </button>
         {request.options?.map((option) => (
           <button

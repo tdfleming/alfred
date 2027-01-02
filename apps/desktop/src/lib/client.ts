@@ -31,6 +31,7 @@ import type {
   SettingsSnapshot,
   SidecarConnection,
   StatusResponse,
+  WebsiteStatus,
   WsEvent,
 } from "./types";
 
@@ -338,6 +339,14 @@ export class AlfredClient {
       `/api/coding/jobs/${encodeURIComponent(jobId)}/open`,
       { method: "POST" },
     );
+  }
+
+  getWebsite(): Promise<WebsiteStatus> {
+    return this.request("/api/website");
+  }
+
+  changeWebsite(action: "show" | "close"): Promise<WebsiteStatus> {
+    return this.request(`/api/website/${action}`, { method: "POST" });
   }
 
   getSessions(limit = 50): Promise<SessionsResponse> {

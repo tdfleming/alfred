@@ -3,6 +3,22 @@
 Automated tests cover the logic behind these, but nobody has tried them in the installed app yet.
 Tick each one off, or note what went wrong. Update Alfred first, in **Settings → About**.
 
+## Using websites (0.22.0)
+
+- [ ] Ask "Use wikipedia.org to search for otters, and open the first result". The HUD says which site
+      is open, and nothing comes to the front. Choose **For this chat** when Alfred first presses
+      something.
+- [ ] **Show window** brings it forward. The title shows the site's real address.
+- [ ] Ask Alfred to fill in `https://httpbin.org/forms/post` with made-up details. The card shows every
+      value. Change one, send it, and check the result.
+- [ ] Choose **No** on another. Alfred stops and asks what you want.
+- [ ] Click in the page while Alfred is working. He waits, then looks at the page again.
+- [ ] Ask Alfred to sign in somewhere. He fills in the email, and the window comes forward for you to
+      type the password. After that, he says he can't see it.
+- [ ] Search on ikea.com. Alfred asks to let it send before he reports any results.
+- [ ] Close the window while he works, and try the emergency stop. Both end the task.
+- [ ] Note any site that doesn't work, and any payment button Alfred didn't recognize.
+
 ## Answering coding agents (0.21.0)
 
 - [ ] Start a job that needs a command, such as "add a test, then run `ls -la /tmp`". The Jobs window

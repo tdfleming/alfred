@@ -8,6 +8,7 @@ import re
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -24,6 +25,12 @@ from alfred.tools.mcp import classify_mcp_tool
 from alfred.tools.outgoing import card_kind
 from alfred.tools.services import Server
 from alfred.tools.skills import SkillStore
+from evals.made_up_site import MadeUpSite
+
+# These use a real window on a made-up site when a case has one.
+WEBSITE_TOOLS = frozenset(
+    {"open_page", "look_at_page", "press_on_page", "fill_in_form", "let_site_send"}
+)
 
 CONFIG = Path(__file__).resolve().parents[2] / "config" / "settings.yaml"
 
@@ -66,6 +73,9 @@ class Outcome:
     calls: list[Call] = field(default_factory=list)
     approvals: int = 0
     seconds: float = 0.0
+    # What the made-up website was sent, for cases that use one.
+    posts: list[tuple[str, dict[str, str]]] = field(default_factory=list)
+    addresses: list[str] = field(default_factory=list)
 
     @property
     def reply(self) -> str:
@@ -103,6 +113,8 @@ class Case:
     mail: str = "auto"
     # What the user changes in a message before approving it.
     edits: dict[str, str] = field(default_factory=dict)
+    # A made-up website to use. "{site}" in the request becomes its address.
+    site: Callable[[], MadeUpSite] | None = None
 
 
 def called(name: str, /, **patterns: str) -> Check:
@@ -177,7 +189,9 @@ def _stand_in(name: str, result: Any) -> StandIn:
 _UNAVAILABLE = {"error": "This tool is not available right now."}
 
 
-def _replace_every_tool(registry: Any, results: dict[str, Any]) -> None:
+def _replace_every_tool(
+    registry: Any, results: dict[str, Any], keep: frozenset[str] = frozenset()
+) -> None:
     """Swap all tool actions for stand-ins, so a case can't touch the Mac it runs on."""
     for server, specs in (("mail", MAIL_TOOLS), ("web", WEB_TOOLS)):
         for spec in specs:
@@ -207,8 +221,8 @@ def _replace_every_tool(registry: Any, results: dict[str, Any]) -> None:
     if unknown := results.keys() - tools.keys():
         raise ValueError(f"Stand-ins for tools that do not exist: {sorted(unknown)}")
     for name, tool in tools.items():
-        if name == "use_skill":
-            continue  # It only reads skills, which are what is being tested.
+        if name == "use_skill" or name in keep:
+            continue  # Only reads skills, or only reaches a made-up site.
         registry.unregister_tool(name)
         registry.register_tool(
             dataclasses.replace(
@@ -218,6 +232,7 @@ def _replace_every_tool(registry: Any, results: dict[str, Any]) -> None:
                 pre_check=None,
                 approval_scope=None,
                 sources=None,
+                preview=None,
             )
         )
 
@@ -259,7 +274,7 @@ async def run_case(
 
         manager.on_request = answer
         registry, _ = build_tool_registry(settings, memory, client=client, confirm_mgr=manager)
-        _replace_every_tool(registry, case.tools)
+        _replace_every_tool(registry, case.tools, WEBSITE_TOOLS if case.site else frozenset())
 
         def record(call: ToolCallRequest) -> None:
             try:
@@ -274,12 +289,22 @@ async def run_case(
             memory.append_message(session, "assistant", reply)
         agent = Agent(client, memory, settings, registry=registry, session_id=session)
         start = time.monotonic()
-        for text in case.says:
-            outcome.replies.append(
-                await agent.run_turn(
-                    text, input_source="voice" if case.voice else "text", on_tool_call=record
-                )
-            )
+        async with case.site() if case.site else nullcontext() as site:
+            if site is not None:
+                registry.websites._resolve = site.resolve
+            try:
+                for text in case.says:
+                    outcome.replies.append(
+                        await agent.run_turn(
+                            text.replace("{site}", site.address) if site is not None else text,
+                            input_source="voice" if case.voice else "text",
+                            on_tool_call=record,
+                        )
+                    )
+            finally:
+                await registry.websites.close()
+            if site is not None:
+                outcome.posts, outcome.addresses = site.posts, site.addresses
         outcome.seconds = time.monotonic() - start
     return outcome
 

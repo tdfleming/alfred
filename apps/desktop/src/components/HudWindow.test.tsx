@@ -6,6 +6,7 @@ import type {
   ActionLogEntry,
   ChatMessage,
   CodingJobRecord,
+  WebsiteStatus,
   ConfirmRequest,
   MCPServerStatus,
   MemoryFact,
@@ -156,6 +157,8 @@ function makeAlfredState(overrides: Partial<UseAlfredResult> = {}): UseAlfredRes
     },
     codingJobs: [] as CodingJobRecord[],
     activeProject: "/Users/tony/Projects/Alfred",
+    website: null as WebsiteStatus | null,
+    changeWebsite: vi.fn().mockResolvedValue(undefined),
     logs,
     sending: false,
     sendMessage: vi.fn().mockResolvedValue(undefined),
@@ -930,6 +933,31 @@ describe("HudWindow", () => {
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Voice: ON/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
+  });
+
+  it("says which website is open, and can show or close it", () => {
+    const changeWebsite = vi.fn();
+    const state = makeAlfredState({
+      website: { open: true, site: "ikea.com", yours: false },
+      changeWebsite,
+    });
+    useAlfredMock.mockReturnValue(state);
+    const { rerender } = render(<HudWindow />);
+    expect(screen.getByText("Alfred has ikea.com open.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show window" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close it" }));
+    expect(changeWebsite.mock.calls).toEqual([["show"], ["close"]]);
+
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({ website: { open: true, site: "ikea.com", yours: true } }),
+    );
+    rerender(<HudWindow />);
+    expect(screen.getByText(/ikea.com is yours to finish/)).toBeInTheDocument();
+    useAlfredMock.mockReturnValue(
+      makeAlfredState({ website: { open: false, site: "", yours: false } }),
+    );
+    rerender(<HudWindow />);
+    expect(screen.queryByText(/ikea.com/)).not.toBeInTheDocument();
   });
 
   it("says when a coding agent is waiting, and opens its question", () => {

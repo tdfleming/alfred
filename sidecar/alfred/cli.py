@@ -42,6 +42,7 @@ from alfred.tools.services import Services
 from alfred.tools.skills import SkillStore, SkillToolProvider
 from alfred.tools.system import SystemToolProvider, check_macos_permissions
 from alfred.tools.web import WebToolProvider
+from alfred.tools.websites import Websites, WebsiteToolProvider
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,7 @@ def build_tool_registry(
     )
     registry = ToolRegistry(guard, mgr, audit, ApprovalStore(settings.db_path))
     registry.services = Services(settings, memory)
+    registry.websites = Websites()
     registry.register_provider(SystemToolProvider(window_mode_hook=visibility_hook))
     registry.register_provider(InputToolProvider(guard))
     registry.register_provider(
@@ -84,6 +86,7 @@ def build_tool_registry(
     registry.register_provider(FilesToolProvider(settings, guard))
     registry.register_provider(WebToolProvider(settings))
     registry.register_provider(SearchToolProvider(settings))
+    registry.register_provider(WebsiteToolProvider(registry.websites, guard))
     registry.register_provider(DocumentToolProvider(settings, guard))
     registry.register_provider(AppleMailProvider(registry.services))
     registry.register_provider(AppleCalendarProvider(registry.services))

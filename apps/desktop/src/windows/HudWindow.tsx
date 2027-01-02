@@ -50,6 +50,8 @@ export function HudWindow() {
     codingActions,
     codingJobs,
     activeProject,
+    website,
+    changeWebsite,
     logs,
     sending,
     sendMessage,
@@ -338,6 +340,8 @@ export function HudWindow() {
             onOpenFile={(path) => void openFile(path)}
             onResolveConfirm={resolveConfirm}
             onClearError={clearError}
+            website={website}
+            onChangeWebsite={changeWebsite}
           />
 
           <SideDrawer

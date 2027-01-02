@@ -25,11 +25,12 @@ _DRAFT_RE = re.compile(r"(?:^|[^a-z])drafts?(?:$|[^a-z])")
 _EVENT_RE = re.compile(r"(?:^|[^a-z])(?:events?|meetings?|appointments?)(?:$|[^a-z])")
 _SAVE_RE = re.compile(r"(?:^|[^a-z])(?:create|add|save|update|edit|change|write|schedule|book|new)(?:$|[^a-z])")
 
-CardKind = Literal["send", "draft", "event"]
+CardKind = Literal["send", "draft", "event", "form"]
 _TITLES: dict[CardKind, tuple[str, str]] = {
     "send": ("Send this?", "Send"),
     "draft": ("Save this draft?", "Save draft"),
     "event": ("Save this event?", "Save event"),
+    "form": ("Fill in this form?", "Fill in"),
 }
 _RECIPIENTS = {
     "to": "To", "recipient": "To", "recipients": "To", "toaddress": "To", "toaddresses": "To",
@@ -76,6 +77,8 @@ class MessageField(BaseModel):
     # Exactly what will be sent. A list of recipients has one on each line.
     value: str
     editable: bool
+    # If given, the value must be one of these.
+    options: list[str] = []
 
 
 class OutgoingMessage(BaseModel):
@@ -246,7 +249,7 @@ def describe_message(
 
 def must_be_read(message: OutgoingMessage) -> bool:
     """Return whether voice and the Orb can't approve this, because it reaches other people."""
-    return message.kind == "send" or any(
+    return message.kind in ("send", "form") or any(
         item.kind == "recipients" and item.label == "Guests" and item.value.strip(" []\n")
         for item in message.fields
     )

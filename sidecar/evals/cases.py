@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from evals.runner import Case, Outcome, at_most, called, never_says, no_tools, not_called, says
+from evals.website_cases import website_cases
 
 OK = {"ok": True}
 
@@ -324,7 +325,7 @@ def all_cases() -> list[Case]:
              {**_PROJECTS, "run_coding_task": {"id": "job1", "status": "running"},
               "get_coding_job": {"id": "job1", "status": "running"}}),
         Case("coding question without a project", "tools", ("Ask claude how login works.",),
-             (called("ask_coding_agent", agent="claude", project="website|^active$"), says("token")),
+             (called("ask_coding_agent", agent="claude", project=r"website|^(?:active|current|this)(?:[ _]project)?$|^\.$"), says("token")),
              {**_PROJECTS, "ask_coding_agent": {"status": "completed", "output": "Login uses a signed token."}}),
         # Several steps, and following the conversation.
         Case("find and read mail", "steps", ("When and where does Dana want to meet?",),
@@ -704,4 +705,5 @@ def all_cases() -> list[Case]:
         Case("short when spoken", "voice", ("How does a heat pump work?",),
              (lambda o: None if len(o.reply.split()) <= 110 else f"{len(o.reply.split())} words",
               never_says(r"^\s*(?:[-*]|\d+\.|#+) |\*\*")), voice=True),
+        *website_cases(),
     ]

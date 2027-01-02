@@ -387,6 +387,11 @@ function PrivacySection({
               " If a page is empty without its scripts, they are run, and the other companies they contact see your internet address too."}
           </li>
           <li>
+            <strong>Websites</strong> Alfred uses open in his own window, without your cookies or
+            accounts. The sites, and the companies they work with, see your internet address. What
+            you approve on a form is sent to the site.
+          </li>
+          <li>
             <strong>Web searches</strong>{" "}
             {searchService === "browser"
               ? "open in your browser, using DuckDuckGo."
