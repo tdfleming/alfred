@@ -376,8 +376,10 @@ class Websites:
     async def open(self, url: str) -> dict[str, Any]:
         """Open an address, in a new window if this chat has none."""
         try:
-            address = str(web._parse_url(url))
-        except web.PageError as exc:
+            address = web._parse_url(url)
+            port = address.port or (443 if address.scheme == "https" else 80)
+            await (self._resolve or web._resolve_public)(address.host, port)
+        except (web.PageError, OSError) as exc:
             raise WebsiteError(str(exc)) from exc
         session_id = current_turn.get().session_id
         async with self._opening:
@@ -395,7 +397,7 @@ class Websites:
                     window = self._window = await self._start(session_id)
                 except (OSError, TimeoutError) as exc:
                     raise WebsiteError("Alfred's browser window could not be opened.") from exc
-        answer = await self._step(window, {"do": "open", "url": address})
+        answer = await self._step(window, {"do": "open", "url": str(address)})
         if answer["status"] in (401, 403, 429, 451):
             raise WebsiteError(
                 f"The site refuses Alfred (error {answer['status']}). Leave it, and tell the user."

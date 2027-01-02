@@ -147,6 +147,7 @@ class WindowWatcher(reader.Watcher):
 
     def webView_didCommitNavigation_(self, _view: Any, _navigation: Any) -> None:
         self.window.waiting = False
+        self.window.arrived = True
 
     def webView_didFailNavigation_withError_(self, _view: Any, _navigation: Any, error: Any) -> None:
         self._failed(error)
@@ -216,6 +217,7 @@ class Window:
         self.moved = 0
         # Whether another page was asked for and hasn't arrived, so the old one is still showing.
         self.waiting = False
+        self.arrived = False
         self.sent: list[str] = []
         self.blocked: list[str] = []
         # Everything this page was stopped from sending, which may be why something is missing.
@@ -488,12 +490,13 @@ class Window:
         self.status = 0
         self.watcher.problem = ""
         self.view.loadRequest_(NSURLRequest.requestWithURL_(NSURL.URLWithString_(url)))
-        self.waiting = True
+        self.waiting, self.arrived = True, False
         self.settle(25.0)
         if self.waiting:
             self.view.stopLoading_(None)
             return {"error": "slow"}
-        if self.watcher.problem:
+        # Without a new page, what is showing is still the old one.
+        if self.watcher.problem or not self.arrived:
             return {"error": "failed"}
         return self.result()
 

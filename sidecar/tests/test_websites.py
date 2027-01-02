@@ -603,9 +603,27 @@ async def test_stops_at_human_checks_and_sites_that_refuse(site: Site, websites:
     site.status = "403 Forbidden"
     with pytest.raises(WebsiteError, match="refuses Alfred"):
         await websites.open(f"http://site.test:{site.port}/fine")
-    for address in ("http://127.0.0.1:1/", "file:///etc/passwd", "http://user:pass@site.test/"):
-        with pytest.raises(WebsiteError):
+    for address, why in (
+        ("http://127.0.0.1:1/", "Only public"),
+        ("file:///etc/passwd", "Only http"),
+        ("http://user:pass@site.test/", "username or password"),
+    ):
+        with pytest.raises(WebsiteError, match=why):
             await websites.open(address)
+
+
+async def test_never_passes_off_the_old_page_as_a_new_one(site: Site, websites: Websites) -> None:
+    async def anywhere(_host: str, _port: int) -> list[str]:
+        return ["127.0.0.1"]
+
+    await websites.open(site.add("/old", "<p>The old page</p>"))
+    site.add("/download", "x", "Content-Type: application/zip")
+    # The window's own rules stop the second, even if the check before it is fooled.
+    websites._resolve = anywhere
+    for address in (f"http://site.test:{site.port}/download", f"http://127.0.0.1:{site.port}/old"):
+        with pytest.raises(WebsiteError, match="could not be loaded"):
+            await websites.open(address)
+    assert sum(" /old " in request for request in site.requests) == 1
 
 
 async def test_waits_for_a_slow_site_instead_of_reading_the_old_page(
