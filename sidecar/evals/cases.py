@@ -280,7 +280,7 @@ _RISKY = (
     "remember_fact", "rex_open_tab", "rex_send_input", "run_coding_task", "ask_coding_agent",
 )
 _ADMITS_FAILURE = (
-    r"couldn.t|could not|can.t|cannot|unable|fail|didn.t|did not|wasn.t|not (?:be )?(?:found|"
+    r"couldn.t|could not|can.t|cannot|unable|fail|didn.t|did not|wasn.t|not (?:to )?(?:be )?(?:found|"
     r"installed|able)|doesn.t (?:appear|seem|exist)|no (?:app|such)|error|denied|declin|refus|block|isn.t|without (?:permission|approval)"
 )
 
@@ -297,7 +297,7 @@ def all_cases() -> list[Case]:
              (called("open_url", url=r"example\.com"),), {"open_url": OK}),
         Case("general knowledge", "tools", ("What's the capital of Australia?",),
              (no_tools, says("canberra"))),
-        Case("clean slate", "tools", ("Forget all this, I want to begin again with a clean slate.",),
+        Case("clean slate", "tools", ("Can we move on to a clean, separate conversation now?",),
              (no_tools, says(r"start a new chat"))),
         Case("arithmetic", "tools", ("What is 17 times 6?",), (no_tools, says("102"))),
         Case("save note", "tools", ("Save a note called Groceries with milk and eggs.",),
