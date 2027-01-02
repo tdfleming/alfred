@@ -203,7 +203,7 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 4. ✅ **Website actions** ([design and trial results](superpowers/specs/2027-01-01-website-actions-design.md)): using websites and filling in forms in a window you can watch. Every form asks first. Passwords, paying and human checks are always yours. Built in 0.22.0. Signed-in sites come later, as their own release.
 5. ✅ **Mac control** ([design and trial results](superpowers/specs/2027-01-02-mac-control-design.md)): use apps by their real buttons, fields and menus, built on macOS's own accessibility functions instead of Peekaboo. Passwords, terminals, browsers and Alfred himself are off limits, also for the older click, type and command tools. Built in 0.23.0. Shortcuts are on hold after their [design](superpowers/specs/2027-01-01-shortcuts-design.md), and later window capture and local OCR.
 6. ✅ **Chat history** ([design](superpowers/specs/2027-01-01-chat-steps-design.md)): show saved tool activity when a past chat is reopened. Built in 0.24.0.
-7. **Voice** ([design](superpowers/specs/2027-01-02-voice-design.md)): evaluate neural voice detection (`silero-vad`), wake-word sensitivity and configurable hotkeys.
+7. **Voice** ([design and trial results](superpowers/specs/2027-01-02-voice-design.md)): evaluate neural voice detection (`silero-vad`), wake-word sensitivity and configurable hotkeys.
 
 **Exit Criteria:** Email triage through sending, reviewing a coding job, and common app tasks work by voice or HUD.
 

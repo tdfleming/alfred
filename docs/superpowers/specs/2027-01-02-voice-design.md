@@ -1,6 +1,6 @@
 # Phase C, step 7: Voice
 
-**Status:** design. Nothing is built, and the speech model has not been downloaded.
+**Status:** trial done on 2 January 2027, and every condition was met. Not built yet. [Results](#trial-results)
 
 ## Goal
 
@@ -112,6 +112,46 @@ Normal becomes the default only if it hears the name as often as Relaxed does.
 
 ---
 
+## Trial results
+
+Run on made-up sound only: 12 computer voices, 13 kinds of made-up noise and the Mac's own alert sounds.
+
+| | Today | With Silero |
+|---|---|---|
+| Noises that reach Whisper, of 274 | 270 | 10 |
+| Speech clips missed, of 3,888 | 41 | 0 |
+| Noises that interrupt Alfred, of 260 | 177 | 5 |
+| Times "stop" interrupts him, of 12 | 8 | 12 |
+
+The last two rows include a shorter interruption time, explained below.
+
+- **Noise can approve something today.** Of 75 noises given to Whisper, 4 came back as "Yeah." or "Okay.": typing, a door, a vacuum and footsteps. Alfred counts those as a yes for everyday approvals. Silero stopped all four. The first check, with 36 noises, had found none.
+- **No speech was lost**, including "yes", "no" and "stop", quiet speech, and speech over a fan or typing. The 41 clips missed today were all over a fan; Silero heard them.
+- **No first words were cut off.**
+- **Words came out slightly better.** Of 120 sentences, the exact words came back for 102 with Silero and 96 today. Today's code sometimes put "Thank you." in front, made from the fan.
+- **Time:** under 0.1 ms for almost every 32 ms piece, 0.3 ms at worst.
+- **Music is the weak spot.** 7 of 20 made-up tunes still got through, and 3 of the Mac's alert sounds.
+- **Whisper's own guess is no use here.** It said "speech" for all 75 noises. Silero is needed.
+
+**The wake word**, 84 sentences that start with his name and 108 that don't:
+
+| | Heard his name | Woke by mistake |
+|---|---|---|
+| Strict | 83 | 4 |
+| Normal | 83 | 12 |
+| Relaxed, as today | 83 | 83 |
+
+- **Normal becomes the default.** All 12 of its mistakes were "All Fred wants is lunch".
+- **The new openings matter:** without them, today's code heard only 47 of the 84.
+
+**Decided from this**
+- A sound counts as speech when it is loud enough and Silero is at least 50% sure. It goes on counting until Silero falls below 35%.
+- Speech interrupts Alfred after 160 ms instead of 200. "Stop" is short, and 200 ms missed it in 4 voices of 12. Without Silero the time stays at 200.
+
+**Not shown:** a real room, microphone or person, and Alfred's own voice coming back through the speakers.
+
+---
+
 ## Risks
 
 | Risk | Answer |
@@ -130,5 +170,5 @@ Normal becomes the default only if it hears the name as often as Relaxed does.
 
 ## Order
 
-1. Trial, with the results added here.
+1. ✅ Trial, with the results added here.
 2. Build as **0.25.0**: speech detection, the wake word setting and hotkeys, with tests and a short list to try.
