@@ -201,9 +201,13 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 2. ✅ **Outbound confirmation cards** with recipient, subject and body, editable before approval.
 3. ✅ **Coding agents** ([design](superpowers/specs/2027-01-01-coding-agents-design.md)). Built in 0.20.0 and 0.21.0: live progress, a review step with diff and test results, agent questions answered from Alfred, a separate worktree per editing job, and project profiles.
 4. ✅ **Website actions** ([design and trial results](superpowers/specs/2027-01-01-website-actions-design.md)): using websites and filling in forms in a window you can watch. Every form asks first. Passwords, paying and human checks are always yours. Built in 0.22.0. Signed-in sites come later, as their own release.
-5. ✅ **Mac control** ([design and trial results](superpowers/specs/2027-01-02-mac-control-design.md)): use apps by their real buttons, fields and menus, built on macOS's own accessibility functions instead of Peekaboo. Passwords, terminals, browsers and Alfred himself are off limits, also for the older click, type and command tools. Built in 0.23.0. Shortcuts are on hold after their [design](superpowers/specs/2027-01-01-shortcuts-design.md), and later window capture and local OCR.
+5. ✅ **Mac control** ([design and trial results](superpowers/specs/2027-01-02-mac-control-design.md)): use apps by their real buttons, fields and menus, built on macOS's own accessibility functions instead of Peekaboo. Passwords, terminals, browsers and Alfred himself are off limits, also for the older click, type and command tools. Built in 0.23.0.
 6. ✅ **Chat history** ([design](superpowers/specs/2027-01-01-chat-steps-design.md)): show saved tool activity when a past chat is reopened. Built in 0.24.0.
 7. ✅ **Voice** ([design and trial results](superpowers/specs/2027-01-02-voice-design.md)): neural speech detection (Silero VAD) that ignores other sounds, a wake-word sensitivity setting, and hotkeys you can change. Built in 0.25.0. Not yet tried with a real room and microphone.
+8. **More ways to use the Mac** (later; the rest of Phase C doesn't wait for it):
+   - **Shortcuts:** find and run the user's shortcuts from Apple's Shortcuts app. The [design](superpowers/specs/2027-01-01-shortcuts-design.md) is approved. Its trial still needs four test shortcuts.
+   - **Window capture:** look at one app's window instead of the whole screen.
+   - **Local OCR:** read text in images and on screen on this Mac, without the model.
 
 **Exit Criteria:** Email triage through sending, reviewing a coding job, and common app tasks work by voice or HUD.
 

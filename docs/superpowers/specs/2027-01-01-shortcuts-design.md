@@ -1,4 +1,4 @@
-# Phase C, step 5b: Shortcuts
+# Phase C, step 8: Shortcuts
 
 **Status:** design approved, then put on hold on 1 January 2027, before the trial. Nothing is built or tried.
 
