@@ -23,6 +23,7 @@ from alfred.brain.memory import MemoryStore
 from alfred.cli import build_tool_registry
 from alfred.config import Settings
 from alfred.server.api import create_app
+from alfred.tools import task_limit
 from alfred.tools import websites as module
 from alfred.tools.outgoing import InvalidEdit
 from alfred.tools.registry import Preview, Turn, current_turn
@@ -743,12 +744,12 @@ async def test_steps_are_limited_and_windows_belong_to_a_chat(
         await websites.look()
     await websites.open(f"http://site.test:{site.port}/a")
     assert first.returncode is not None
-    for _ in range(module.MAX_ACTIONS):
+    for _ in range(task_limit.MAX_ACTIONS):
         assert websites.may_act() is None
     assert "many steps" in str(websites.may_act())
     current_turn.set(Turn("turn-3", "chat-2"))
     assert websites.may_act() is None
-    monkeypatch.setattr(module, "MAX_TASK_SECONDS", -1)
+    monkeypatch.setattr(task_limit, "MAX_TASK_SECONDS", -1)
     assert "many steps" in str(websites.may_act())
 
 
@@ -902,4 +903,4 @@ async def test_using_a_website_allows_more_steps(tmp_path: Path) -> None:
 
     agent = Agent(Client(), memory, settings, registry=registry)  # type: ignore[arg-type]
     await agent.run_turn("Go")
-    assert used == Agent.MAX_LIVE_ROUNDS > module.MAX_ACTIONS
+    assert used == Agent.MAX_LIVE_ROUNDS > task_limit.MAX_ACTIONS

@@ -22,7 +22,7 @@ Default configuration lives in [`config/settings.yaml`](config/settings.yaml) (p
 
 Set the address, model name and, if needed, API key in **Settings → Model**, then choose **Test connection**. You can also set `llm.base_url` and `llm.model` in `config/settings.yaml`, or `ALFRED_LLM_URL` and `ALFRED_MODEL` in the environment.
 
-The server can be on this Mac, your network or the internet. **If it isn't on this Mac, it receives your messages and everything Alfred gives the model**, including memories, screenshots, and the contents of files and emails it reads. Use an `https` address outside your own network, because `http` sends all of it, and the API key, unencrypted.
+The server can be on this Mac, your network or the internet. **If it isn't on this Mac, it receives your messages and everything Alfred gives the model**, including memories, screenshots, and the contents of apps, files and emails it reads. Use an `https` address outside your own network, because `http` sends all of it, and the API key, unencrypted.
 
 Servers differ in what they report about a model:
 
@@ -89,7 +89,7 @@ Tray menu items (`Show/Hide Orb`, `Open Full HUD`, `Toggle Voice`, `Emergency St
 In local development mode, macOS attaches TCC permissions to the launching terminal or host app. Enable the following under **System Settings → Privacy & Security**:
 
 - [ ] **Microphone** — Voice capture, wake word, and voice confirmation
-- [ ] **Accessibility** — Mouse clicks, keyboard shortcuts, typing, and global hotkeys (`Ctrl+Opt+Q` in CLI mode)
+- [ ] **Accessibility** — Using other apps, mouse clicks, keyboard shortcuts, typing, and global hotkeys (`Ctrl+Opt+Q` in CLI mode)
 - [ ] **Input Monitoring** — Global key event monitoring fallback when running standalone
 - [ ] **Screen Recording** — Eyes screen inspection and confirmation-gated visual clicking
 
@@ -134,6 +134,17 @@ Ask: "Book a table for 4 on Friday at 7pm at example.com. My name is Sam, 555 01
 - **Some sites must send data just to show results.** Alfred asks before allowing it for that site.
 
 Recognizing payment buttons relies on their English names and on card fields, so check the card before you approve.
+
+## Using Other Apps
+
+Open an app and ask: "Add milk to my Shopping list in Reminders." Alfred reads the app's front window and uses its real buttons, fields and menus, usually while it stays behind your other windows. He needs **Accessibility** permission.
+
+- **Every press asks first.** You can allow one app for one chat, but buttons such as Delete, Send or Install still ask each time. This relies on their English names.
+- **Before filling anything in, he shows you every value,** and you can change it.
+- **Some apps are off limits,** whatever you ask: Alfred himself, password managers, macOS password and permission prompts, Privacy & Security, terminals, and web browsers. This also covers his older tools for clicking and typing, and common commands that would do the same.
+- **Passwords, card numbers and paying are always yours.**
+
+Reading an app gives its contents to your model. Some apps don't describe their windows, and there he can only use screenshots. A terminal inside another app is recognized only if the app names it.
 
 ## Searching Your Documents
 

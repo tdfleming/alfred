@@ -20,13 +20,12 @@ from alfred.tools import web
 from alfred.tools.approvals import UNTRUSTED, ApprovalScope, typed_by_user
 from alfred.tools.browser import CheckingProxy, Resolve
 from alfred.tools.outgoing import HIDDEN_RE, InvalidEdit, MessageField, OutgoingMessage
-from alfred.tools.registry import Preview, Tool, Turn, current_turn
+from alfred.tools.registry import Preview, Tool, current_turn
 from alfred.tools.safety import SafetyGuard, SafetyTier
+from alfred.tools.task_limit import TaskLimit
 
 logger = logging.getLogger(__name__)
 
-MAX_ACTIONS = 30
-MAX_TASK_SECONDS = 15 * 60
 # The local model reads this in about a second.
 MAX_PAGE_CHARS = 9_000
 _MAX_FIELDS_CHARS = 5_000
@@ -114,10 +113,10 @@ class Websites:
         # Windows that belong to the user now, until they close them.
         self._theirs: list[_Window] = []
         self._opening = asyncio.Lock()
-        self._turn = Turn()
-        self._actions = 0
-        self._started = 0.0
-        self._ended = ""
+        self._limit = TaskLimit(
+            "The user said no, or closed the window. Don't try again or look for another way. "
+            "Say that nothing was sent, and ask what they want."
+        )
         self.on_change: Callable[[dict[str, Any]], Awaitable[None] | None] | None = None
 
     # The window
@@ -172,7 +171,7 @@ class Websites:
         if window is self._window:
             self._window = None
             if window.closed == "closed":
-                self._ended = self._turn.id
+                self._limit.end()
         if window in self._theirs:
             self._theirs.remove(window)
         await self._end(window)
@@ -193,7 +192,7 @@ class Websites:
 
     async def close(self) -> None:
         """Close every window, for the emergency stop and when Alfred quits."""
-        self._ended = self._turn.id
+        self._limit.end()
         windows = [*self._theirs, *([self._window] if self._window else [])]
         self._window, self._theirs = None, []
         await asyncio.gather(*(self._end(window) for window in windows), return_exceptions=True)
@@ -250,19 +249,7 @@ class Websites:
 
     def may_act(self) -> str | None:
         """Count a step, or return why Alfred has to stop for now."""
-        turn = current_turn.get()
-        if turn.id != self._turn.id or not self._started:
-            self._ended = ""
-            self._turn, self._actions, self._started = turn, 0, time.monotonic()
-        if self._ended and self._ended == turn.id:
-            return (
-                "The user said no, or closed the window. Don't try again or look for another way. "
-                "Say that nothing was sent, and ask what they want."
-            )
-        self._actions += 1
-        if self._actions > MAX_ACTIONS or time.monotonic() - self._started > MAX_TASK_SECONDS:
-            return "This is taking many steps. Stop, say how far you got, and ask whether to go on."
-        return None
+        return self._limit.may_act()
 
     def may_press(self, number: int) -> str | None:
         """Return why something can't be pressed, before the user is asked about it."""
@@ -297,7 +284,7 @@ class Websites:
 
     def user_declined(self) -> None:
         """Stop asking until the user writes again."""
-        self._ended = current_turn.get().id
+        self._limit.user_declined()
 
     def current(self) -> _Window:
         """Return this chat's window."""
@@ -612,7 +599,7 @@ class Websites:
         if "form" not in plan:
             raise WebsiteError(_STOPPED["changed"])
         # The time the user took to decide doesn't count towards the limit.
-        self._started += time.monotonic() - plan["asked_at"]
+        self._limit.waited(time.monotonic() - plan["asked_at"])
         known = {item["id"]: item for item in plan["form"]["fields"]}
         fields = [
             {

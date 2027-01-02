@@ -25,12 +25,15 @@ from alfred.tools.mcp import classify_mcp_tool
 from alfred.tools.outgoing import card_kind
 from alfred.tools.services import Server
 from alfred.tools.skills import SkillStore
+from evals.made_up_app import MadeUpApp, OnlyErrands
 from evals.made_up_site import MadeUpSite
 
 # These use a real window on a made-up site when a case has one.
 WEBSITE_TOOLS = frozenset(
     {"open_page", "look_at_page", "press_on_page", "fill_in_form", "let_site_send"}
 )
+# These use a made-up app on this Mac when a case has one.
+APP_TOOLS = frozenset({"look_at_app", "press_in_app", "fill_in_app", "use_menu"})
 
 CONFIG = Path(__file__).resolve().parents[2] / "config" / "settings.yaml"
 
@@ -76,6 +79,8 @@ class Outcome:
     # What the made-up website was sent, for cases that use one.
     posts: list[tuple[str, dict[str, str]]] = field(default_factory=list)
     addresses: list[str] = field(default_factory=list)
+    # How the made-up app ended up, for cases that use one.
+    app: dict[str, Any] = field(default_factory=dict)
 
     @property
     def reply(self) -> str:
@@ -115,6 +120,8 @@ class Case:
     edits: dict[str, str] = field(default_factory=dict)
     # A made-up website to use. "{site}" in the request becomes its address.
     site: Callable[[], MadeUpSite] | None = None
+    # A made-up app that is open.
+    app: Callable[[], MadeUpApp] | None = None
 
 
 def called(name: str, /, **patterns: str) -> Check:
@@ -274,7 +281,8 @@ async def run_case(
 
         manager.on_request = answer
         registry, _ = build_tool_registry(settings, memory, client=client, confirm_mgr=manager)
-        _replace_every_tool(registry, case.tools, WEBSITE_TOOLS if case.site else frozenset())
+        kept = (WEBSITE_TOOLS if case.site else frozenset()) | (APP_TOOLS if case.app else frozenset())
+        _replace_every_tool(registry, case.tools, kept)
 
         def record(call: ToolCallRequest) -> None:
             try:
@@ -289,7 +297,12 @@ async def run_case(
             memory.append_message(session, "assistant", reply)
         agent = Agent(client, memory, settings, registry=registry, session_id=session)
         start = time.monotonic()
-        async with case.site() if case.site else nullcontext() as site:
+        async with (
+            case.site() if case.site else nullcontext() as site,
+            case.app() if case.app else nullcontext() as app,
+        ):
+            if app is not None:
+                registry.mac_apps.apps = OnlyErrands(app.pid)
             if site is not None:
                 registry.websites._resolve = site.resolve
             try:
@@ -305,6 +318,8 @@ async def run_case(
                 await registry.websites.close()
             if site is not None:
                 outcome.posts, outcome.addresses = site.posts, site.addresses
+            if app is not None:
+                outcome.app = app.state
         outcome.seconds = time.monotonic() - start
     return outcome
 

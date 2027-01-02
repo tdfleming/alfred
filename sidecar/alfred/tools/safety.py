@@ -24,6 +24,7 @@ from alfred.brain.memory import ActionLogEntry, MemoryStore
 from alfred.config import Settings
 from alfred.tools.outgoing import REVIEW_SECONDS, InvalidEdit, OutgoingMessage, must_be_read
 from alfred.tools.deletes import outside_user_folders, parse_rm
+from alfred.tools.off_limits import BLOCKED_COMMANDS
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,7 @@ DEFAULT_BLOCKED_SHELL_PATTERNS: tuple[str, ...] = (
     r"(?i)\bmkfs(?:\.\w+)?\b",
     r"(?i)\bdd\s+if=",
     r"(?i)\b(curl|wget)\b[^;&\n]*\|\s*(?:/\S*/)?(sh|bash|zsh)\b",
+    *BLOCKED_COMMANDS,
 )
 
 # Deletes of absolute or home paths, refused unless the command is plain enough to judge.
