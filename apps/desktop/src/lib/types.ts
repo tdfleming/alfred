@@ -278,6 +278,7 @@ export interface StoredMessage {
   content: string;
   created_at: string;
   sources?: PageSource[];
+  steps?: ChatStep[];
 }
 
 export interface SessionsResponse {
@@ -460,7 +461,25 @@ export interface ToolCallEvent {
   id: string;
   name: string;
   arguments_json: string;
+  /** What the call is about to do. */
+  summary: string;
   session_id: string | null;
+}
+
+/** One tool call behind a reply. Those saved before 0.24.0 have no summary or approval. */
+export interface ChatStep {
+  id: string;
+  name: string;
+  summary: string;
+  /** "ok", "running" or why it was not done. */
+  status: string;
+  /** Who decided: "user", "user_changed", "rule", "chat", "changed", or "" if nobody had to. */
+  approval: string;
+  duration_ms: number | null;
+  arguments: Record<string, unknown>;
+  result: string;
+  /** Whether the result was saved. */
+  kept: boolean;
 }
 
 /** Whether the sidecar process is running, as reported by the desktop shell. */
@@ -475,7 +494,7 @@ export interface ChatMessage {
   content: string;
   streaming?: boolean;
   cancelled?: boolean;
-  toolCalls?: ToolCallEvent[];
+  steps?: ChatStep[];
   sources?: PageSource[];
   createdAt: string;
 }
@@ -491,6 +510,7 @@ export type WsEvent =
       payload: { reply: string; session_id: string | null; cancelled: boolean; sources?: PageSource[] };
     }
   | { type: "tool_call"; payload: ToolCallEvent }
+  | { type: "tool_result"; payload: { step: ChatStep; session_id: string | null } }
   | { type: "confirm_request"; payload: ConfirmRequest }
   | { type: "confirm_resolved"; payload: ConfirmResolvedPayload }
   | { type: "hide_for_capture"; payload: Record<string, never> }

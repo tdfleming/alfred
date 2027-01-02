@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import emblemUrl from "../assets/alfred-emblem.webp";
-import type { AlfredState, ChatMessage, ConfirmRequest, PageSource, SidecarStatus, SkillInfo, ToolCallEvent, WebsiteStatus } from "../lib/types";
+import type { AlfredState, ChatMessage, ConfirmRequest, PageSource, SidecarStatus, SkillInfo, WebsiteStatus } from "../lib/types";
 import type { ResolveConfirm } from "../lib/confirm";
 import { ConfirmCard } from "./ConfirmCard";
 import { MarkdownContent } from "./MarkdownContent";
 import { OrbCanvas } from "./OrbCanvas";
+import { Steps } from "./Steps";
 import { WebsiteBar } from "./WebsiteBar";
 
 export interface ChatPanelProps {
@@ -37,18 +38,6 @@ const STATE_SUBTITLES: Record<AlfredState, string> = {
   stopped: "Emergency stop active.",
   offline: "Sidecar offline.",
 };
-
-/** Name a tool call, showing which skill was used rather than that one was. */
-function toolLabel({ name, arguments_json }: ToolCallEvent): string {
-  if (name === "use_skill") {
-    try {
-      return `✦ ${String(JSON.parse(arguments_json).name)}`;
-    } catch {
-      // Fall through to the plain name.
-    }
-  }
-  return `⚙ ${name}`;
-}
 
 /** Pages and files Alfred used for a reply. The list comes from his tools, never from the model's text. */
 function Sources({
@@ -237,17 +226,8 @@ export function ChatPanel({
                   )}
                 </div>
 
-                {msg.toolCalls && msg.toolCalls.length > 0 && (
-                  <div className="mb-1.5 flex flex-wrap gap-1">
-                    {msg.toolCalls.map((tc) => (
-                      <span
-                        key={tc.id}
-                        className="rounded border border-slate-700 bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
-                      >
-                        {toolLabel(tc)}
-                      </span>
-                    ))}
-                  </div>
+                {msg.steps && msg.steps.length > 0 && (
+                  <Steps steps={msg.steps} working={msg.streaming ?? false} />
                 )}
 
                 {msg.role === "assistant" ? (

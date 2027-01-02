@@ -345,7 +345,7 @@ describe("useAlfred session management", () => {
     );
   });
 
-  it("withdraws text streamed before a tool call but keeps the tool badge", async () => {
+  it("withdraws text streamed before a tool call but keeps the steps", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => ({ ok: false, status: 503, json: async () => ({}), text: async () => "" })),
@@ -365,7 +365,21 @@ describe("useAlfred session management", () => {
     expect(result.current.messages[0].content).toBe("");
     await emit({
       type: "tool_call",
-      payload: { id: "1", name: "set_volume", arguments_json: "{}", session_id: "s1" },
+      payload: { id: "1", name: "set_volume", arguments_json: "{}", summary: "Set output volume to 20%", session_id: "s1" },
+    });
+    expect(result.current.messages[0].steps?.[0]).toMatchObject({
+      status: "running",
+      summary: "Set output volume to 20%",
+    });
+    const step = {
+      id: "1", name: "set_volume", summary: "Set output volume to 20%", status: "error", approval: "",
+      duration_ms: 12, arguments: { level: 20 }, result: "No device", kept: true,
+    };
+    await emit({ type: "tool_result", payload: { step, session_id: "s1" } });
+    expect(result.current.messages[0].steps).toEqual([step]);
+    await emit({
+      type: "tool_call",
+      payload: { id: "2", name: "get_time", arguments_json: "{}", summary: "Check time", session_id: "s1" },
     });
     await emit({ type: "token_delta", payload: { delta: "It failed.", session_id: "s1" } });
     await emit({
@@ -380,7 +394,8 @@ describe("useAlfred session management", () => {
 
     expect(result.current.messages).toHaveLength(1);
     expect(result.current.messages[0].content).toBe("It failed.");
-    expect(result.current.messages[0].toolCalls).toHaveLength(1);
+    // The second was still running when the reply ended.
+    expect(result.current.messages[0].steps?.map((s) => s.status)).toEqual(["error", "cancelled"]);
     expect(result.current.messages[0].sources?.[0].title).toBe("Bridge opens");
   });
 

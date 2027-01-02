@@ -21,6 +21,7 @@ import type {
   PermissionKind,
   PermissionsStatus,
   SessionSummary,
+  ChatStep,
   SidecarConnection,
   SidecarStatus,
   SettingsSnapshot,
@@ -32,6 +33,7 @@ import type {
   StatusResponse,
   StoredMessage,
   VoiceOption,
+  ToolCallEvent,
   WebsiteStatus,
   WsEvent,
 } from "../lib/types";
@@ -162,8 +164,21 @@ function toChatMessages(stored: StoredMessage[]): ChatMessage[] {
     content: msg.content,
     streaming: false,
     sources: msg.sources,
+    steps: msg.steps,
     createdAt: msg.created_at,
   }));
+}
+
+/** Show a tool call before its result is known. */
+function startedStep({ id, name, summary }: ToolCallEvent): ChatStep {
+  return {
+    id, name, summary, status: "running", approval: "", duration_ms: null, arguments: {}, result: "", kept: true,
+  };
+}
+
+/** Mark what was still running when a reply ended. */
+function endSteps(steps: ChatStep[] | undefined): ChatStep[] | undefined {
+  return steps?.map((step) => (step.status === "running" ? { ...step, status: "cancelled" } : step));
 }
 
 /**
@@ -354,10 +369,10 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
             const idx = prev.findIndex((m) => m.id === activeId);
             if (idx !== -1) {
               const updated = [...prev];
-              const existing = updated[idx].toolCalls ?? [];
+              const existing = updated[idx].steps ?? [];
               updated[idx] = {
                 ...updated[idx],
-                toolCalls: [...existing, event.payload],
+                steps: [...existing, startedStep(event.payload)],
               };
               return updated;
             }
@@ -371,12 +386,24 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
               role: "assistant",
               content: "",
               streaming: true,
-              toolCalls: [event.payload],
+              steps: [startedStep(event.payload)],
               createdAt: new Date().toISOString(),
             },
           ];
         });
         break;
+      case "tool_result": {
+        const { step } = event.payload;
+        const activeId = streamingMsgIdRef.current;
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== activeId || !m.steps) return m;
+            const at = m.steps.findIndex((s) => s.id === step.id && s.status === "running");
+            return at === -1 ? m : { ...m, steps: m.steps.map((s, index) => (index === at ? step : s)) };
+          }),
+        );
+        break;
+      }
       case "turn_complete": {
         if (event.payload.session_id) {
           setActiveSession(event.payload.session_id);
@@ -395,6 +422,7 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
                 streaming: false,
                 cancelled: event.payload.cancelled,
                 sources: event.payload.sources,
+                steps: endSteps(updated[idx].steps),
               };
               return updated;
             }
@@ -587,8 +615,8 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
       if (interrupted) {
         setMessages((prev) => [
           ...prev
-            .filter((m) => !m.streaming || m.content || m.toolCalls?.length)
-            .map((m) => (m.streaming ? { ...m, streaming: false, cancelled: true } : m)),
+            .filter((m) => !m.streaming || m.content || m.steps?.length)
+            .map((m) => (m.streaming ? { ...m, streaming: false, cancelled: true, steps: endSteps(m.steps) } : m)),
           {
             id: makeMessageId(),
             role: "assistant",
