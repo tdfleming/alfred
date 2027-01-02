@@ -201,7 +201,7 @@ This order replaces the earlier Phases 1–4. The reasoning, comparisons and siz
 2. ✅ **Outbound confirmation cards** with recipient, subject and body, editable before approval.
 3. ✅ **Coding agents** ([design](superpowers/specs/2027-01-01-coding-agents-design.md)). Built in 0.20.0 and 0.21.0: live progress, a review step with diff and test results, agent questions answered from Alfred, a separate worktree per editing job, and project profiles.
 4. ✅ **Website actions** ([design and trial results](superpowers/specs/2027-01-01-website-actions-design.md)): using websites and filling in forms in a window you can watch. Every form asks first. Passwords, paying and human checks are always yours. Built in 0.22.0. Signed-in sites come later, as their own release.
-5. **Mac control:** trial Peekaboo over MCP, then element-based control; Shortcuts; app and window context; window capture and local OCR.
+5. **Mac control** ([proposed design](superpowers/specs/2027-01-02-mac-control-design.md)): use apps by their real buttons, fields and menus, built on macOS's own accessibility functions instead of Peekaboo. A trial comes first. Then Shortcuts, and later window capture and local OCR.
 6. **Chat history:** show saved tool activity when a past chat is reopened.
 7. **Voice:** evaluate neural voice detection (`silero-vad`), wake-word sensitivity and configurable hotkeys.
 
