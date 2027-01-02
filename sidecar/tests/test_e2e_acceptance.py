@@ -341,8 +341,8 @@ def test_02_persona_streaming_and_memory_persistence_across_restart(tmp_path: Pa
             ]
             assert events[0]["payload"]["name"] == "remember_fact"
             assert events[1]["payload"]["step"]["status"] == "ok"
-            assert events[3]["payload"]["delta"] == "Certainly, sir. "
-            assert events[2]["payload"]["delta"] == "I will remember that you prefer dark mode."
+            assert events[2]["payload"]["delta"] == "Certainly, sir. "
+            assert events[3]["payload"]["delta"] == "I will remember that you prefer dark mode."
 
         system_msg_1 = llm_1.chat_calls[0]["messages"][0]["content"]
         assert settings.persona.strip() in system_msg_1
