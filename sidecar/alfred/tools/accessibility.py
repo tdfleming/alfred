@@ -18,6 +18,8 @@ MAX_ELEMENTS = 3_000
 LOOK_SECONDS = 8.0
 # An app that doesn't answer in this time is treated as not responding.
 _ANSWER_SECONDS = 2.0
+# How long an app gets to show a new value.
+_CHANGE_SECONDS = 3.0
 _MAX_DEPTH = 60
 _KINDS = {
     "AXButton": "button", "AXTextField": "field", "AXTextArea": "field", "AXSearchField": "field",
@@ -391,17 +393,20 @@ class Apps:
                 _do(inside[0], "AXCancel")
             return f"does not offer {value!r}. It offers: {', '.join(filter(None, names))[:400]}"
         _do(offered[names.index(value)][1], "AXPress")
-        time.sleep(0.3)
-        return None if clean(_get(item.element, "AXValue")) == value else f"did not take {value!r}"
+        took = _until(lambda: clean(_get(item.element, "AXValue")) == value)
+        return None if took else f"did not take {value!r}"
 
     def type_into(self, item: Item, value: str) -> bool:
         """Replace a field's text, and return whether the field now holds it."""
         _set(item.element, "AXFocused", True)
         _set(item.element, "AXValue", value)
-        time.sleep(0.1)
-        now = _get(item.element, "AXValue")
-        # An app may tidy up what is typed, such as adding spaces to a phone number.
-        return isinstance(now, str) and _bare(now) == _bare(value)
+
+        def holds_it() -> bool:
+            now = _get(item.element, "AXValue")
+            # An app may tidy up what is typed, such as adding spaces to a phone number.
+            return isinstance(now, str) and _bare(now) == _bare(value)
+
+        return _until(holds_it)
 
     def find_menu_item(self, app: RunningApp, path: list[str]) -> tuple[Any, list[str]]:
         """Return a menu item, or None with what the last menu found offers."""
@@ -476,6 +481,14 @@ def _other_names(pid: int) -> list[str]:
     place = app.bundleURL()
     file = str(place.lastPathComponent() or "").removesuffix(".app") if place is not None else ""
     return [name for name in (str(app.localizedName() or ""), file) if name]
+
+
+def _until(happened: Callable[[], bool]) -> bool:
+    """Wait for an app to show a change, which a busy Mac can delay."""
+    end = time.monotonic() + _CHANGE_SECONDS
+    while not (done := happened()) and time.monotonic() < end:
+        time.sleep(0.05)
+    return done
 
 
 def _plain(name: str) -> str:

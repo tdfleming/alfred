@@ -452,7 +452,7 @@ class MacApps:
             if item.value == value:
                 return None
             await self._do(self.apps.press, item)
-            for _wait in range(10):
+            for _wait in range(30):
                 now = await self._do(self.apps.current, item)
                 if now is not None and now.value == value:
                     return None

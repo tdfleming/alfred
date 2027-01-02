@@ -7,6 +7,7 @@ import base64
 import json
 import os
 import sys
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -531,6 +532,32 @@ async def test_long_windows_come_in_parts(registry: ToolRegistry) -> None:
     second = await use(registry, "look_at_app", app="Notes", more=True)
     assert first["contents"] + second["contents"] == lines[: len(first["contents"]) * 2]
     assert "Line 700 " in (await use(registry, "look_at_app", app="Notes", find="line 700"))["contents"]
+
+
+def test_waits_for_a_slow_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    from alfred.tools import accessibility
+
+    shown = {"now": "Home", "next": "Home", "at": 0.0}
+
+    def change(value: str) -> bool:
+        shown.update(next=value, at=time.monotonic() + 0.6)
+        return True
+
+    monkeypatch.setattr(accessibility, "_CHANGE_SECONDS", 1.5)
+    monkeypatch.setattr(accessibility, "_do", lambda element, _action: change(element))
+    monkeypatch.setattr(
+        accessibility, "_set", lambda _e, name, value: change(value) if name == "AXValue" else True)
+    monkeypatch.setattr(
+        accessibility, "_get",
+        lambda *_: shown["next"] if time.monotonic() > shown["at"] else shown["now"])
+    apps = Apps()
+    monkeypatch.setattr(apps, "open_choices", lambda _item: [("Home", "Home"), ("Work", "Work")])
+    assert apps.choose(Item(None, "choice", "List"), "Work") is None
+    shown["now"] = "Work"
+    assert apps.type_into(Item(None, "field", "Title"), "Buy milk")
+    shown["now"] = "Buy milk"
+    monkeypatch.setattr(accessibility, "_do", lambda *_: True)
+    assert "did not take" in str(apps.choose(Item(None, "choice", "List"), "Work"))
 
 
 # A real app on this Mac
