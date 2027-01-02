@@ -292,6 +292,7 @@ class SafetyGuard:
                     str(settings.mcp_config_path),  # holds MCP server API keys
                     # The model must not edit its own settings or database through file tools.
                     str(settings.user_settings_path),
+                    str(settings.resolved_data_dir / "hotkeys.json"),
                     f"{settings.db_path}*",
                     *settings.safety.denied_path_patterns,
                 ]

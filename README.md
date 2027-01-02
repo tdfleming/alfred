@@ -2,7 +2,7 @@
 
 ![Alfred: local macOS assistant](images/alfred-logo.jpeg)
 
-Alfred is a privacy-preserving macOS (Apple Silicon) desktop assistant powered by a multimodal LLM on any OpenAI-compatible server, local by default, on-device speech (`mlx-whisper` + `kokoro-onnx` / macOS `say` + `VoiceProcessingIO` AEC), safety-gated macOS control, multi-monitor Retina vision, and a Tauri v2 (Rust + React/TypeScript) Floating Orb & HUD.
+Alfred is a privacy-preserving macOS (Apple Silicon) desktop assistant powered by a multimodal LLM on any OpenAI-compatible server, local by default, on-device speech (Silero VAD + `mlx-whisper` + `kokoro-onnx` / macOS `say` + `VoiceProcessingIO` AEC), safety-gated macOS control, multi-monitor Retina vision, and a Tauri v2 (Rust + React/TypeScript) Floating Orb & HUD.
 
 ## Prerequisites
 
@@ -79,8 +79,10 @@ Releases need two things on the Mac that builds them: the "Alfred" signing ident
 
 | Shortcut | Action |
 |---|---|
-| `Option+Space` | Tap-to-listen (immediately starts listening, or interrupts TTS and listens) |
-| `Ctrl+Opt+Q` | Global Emergency Stop (halts LLM generation, TTS playback, pending confirmations, Alfred's browser window, and running coding jobs) |
+| `Option+Space` (standard) | Tap-to-listen (immediately starts listening, or interrupts TTS and listens) |
+| `Ctrl+Opt+Q` (standard) | Global Emergency Stop (halts LLM generation, TTS playback, pending confirmations, Alfred's browser window, and running coding jobs) |
+
+Change either in **Settings → Hotkeys**. New keys are saved in `~/.alfred/hotkeys.json` once you have pressed them and they reach Alfred. Listening can be turned off; the emergency stop can't.
 
 Tray menu items (`Show/Hide Orb`, `Open Full HUD`, `Toggle Voice`, `Emergency Stop (⌃⌥Q)`, `Settings…`, `Check for Updates…`, `Quit Alfred`) are always available in the macOS menu bar.
 

@@ -80,16 +80,24 @@ class SpeechSegmenter:
         self._total_ms = 0.0
 
     def push(
-        self, pcm_f32: np.ndarray, rms: float | None = None, noise_threshold: float = 0.0
+        self,
+        pcm_f32: np.ndarray,
+        rms: float | None = None,
+        noise_threshold: float = 0.0,
+        is_speech: bool | None = None,
     ) -> np.ndarray | None:
-        """Feed a PCM frame; return a completed utterance float32 array or None."""
+        """Feed a PCM frame; return a completed utterance float32 array or None.
+
+        Without `is_speech`, anything loud enough counts.
+        """
         frame = to_mono_f32(pcm_f32)
         if frame.size == 0:
             return None
 
         level = compute_rms(frame) if rms is None else float(rms)
         frame_ms = (frame.size / self.sample_rate) * 1000.0
-        is_speech = level >= max(self.rms_threshold, noise_threshold)
+        if is_speech is None:
+            is_speech = level >= max(self.rms_threshold, noise_threshold)
 
         if not self._in_speech:
             if not is_speech:

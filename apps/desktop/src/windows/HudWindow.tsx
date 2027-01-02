@@ -9,6 +9,7 @@ import { SideDrawer } from "../components/SideDrawer";
 import { TelemetryRail } from "../components/TelemetryRail";
 import { UpdateModal } from "../components/UpdateModal";
 import { useAlfred } from "../hooks/useAlfred";
+import { useHotkeys } from "../hooks/useHotkeys";
 import { useUpdater } from "../hooks/useUpdater";
 import { isTauriRuntime } from "../lib/client";
 import type { AlfredState, TelemetrySnapshot } from "../lib/types";
@@ -36,6 +37,7 @@ export function HudWindow() {
     state,
     audioLevel,
     transcript,
+    status,
     llm,
     permissions,
     voiceEnabled,
@@ -92,6 +94,10 @@ export function HudWindow() {
     saveSettings,
     testModel,
   } = useAlfred({ handleCaptureVisibility: false });
+  const hotkeyControls = useHotkeys();
+  const { hotkeys } = hotkeyControls;
+  const [dismissedProblem, setDismissedProblem] = useState<string | null>(null);
+  const hotkeyProblem = hotkeys.problem === dismissedProblem ? null : hotkeys.problem;
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [mcpOpen, setMcpOpen] = useState(false);
@@ -317,6 +323,7 @@ export function HudWindow() {
             permissions={permissions}
             voiceEnabled={voiceEnabled}
             connected={connected}
+            hotkeys={hotkeys}
             onToggleVoice={() => toggleVoice()}
             onTriggerListen={triggerListen}
             onEmergencyStop={emergencyStop}
@@ -328,18 +335,22 @@ export function HudWindow() {
             state={state}
             audioLevel={audioLevel}
             transcript={transcript}
+            listenKeys={hotkeys.listen}
             messages={messages}
             pendingConfirm={pendingConfirm}
             sending={sending}
             sidecarError={sidecarError}
             sidecarPhase={sidecarPhase}
             onRestartSidecar={restartSidecar}
-            lastError={lastError}
+            lastError={lastError ?? hotkeyProblem}
             skills={skills}
             onSendMessage={sendMessage}
             onOpenFile={(path) => void openFile(path)}
             onResolveConfirm={resolveConfirm}
-            onClearError={clearError}
+            onClearError={() => {
+              if (!lastError) setDismissedProblem(hotkeys.problem);
+              clearError();
+            }}
             website={website}
             onChangeWebsite={changeWebsite}
           />
@@ -366,6 +377,8 @@ export function HudWindow() {
           revision={settingsRevision}
           availableVoices={availableVoices}
           ttsEngine={ttsEngine}
+          speechDetectionFailed={status?.speech_detection === "failed"}
+          hotkeys={hotkeyControls}
           mcpServers={mcpServers}
           updateStatus={updater.status}
           approvals={approvals}

@@ -12,6 +12,7 @@ use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
+use crate::hotkeys::HotkeyState;
 use crate::sidecar::{
     SidecarConnection, SidecarPhase, SidecarState, SidecarStatus, SidecarSupervisor,
 };
@@ -128,10 +129,11 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let emergency_stop = MenuItem::with_id(
         app,
         "emergency_stop",
-        "Emergency Stop (⌃⌥Q)",
+        "Emergency Stop",
         true,
         None::<&str>,
     )?;
+    hotkeys::show_stop_keys_on(app, emergency_stop.clone());
     let check_updates =
         MenuItem::with_id(app, "check_updates", "Check for Updates…", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "open_settings", "Settings…", true, None::<&str>)?;
@@ -224,6 +226,7 @@ pub fn run() {
         .plugin(hotkeys::build_plugin())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(UpdaterState::default())
+        .manage(Arc::new(HotkeyState::from_default_path()))
         .manage(sidecar_state.clone())
         .manage(orb_pos_state)
         .manage(WindowModeDedupState::default())
@@ -239,6 +242,10 @@ pub fn run() {
             restore_after_capture,
             get_system_telemetry,
             trigger_emergency_stop,
+            hotkeys::get_hotkeys,
+            hotkeys::try_hotkey,
+            hotkeys::cancel_hotkey_trial,
+            hotkeys::turn_off_listen_hotkey,
             updater::get_update_status,
             updater::check_for_update,
             updater::install_update,

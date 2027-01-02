@@ -379,6 +379,7 @@ def _build_voice_pipeline(
     """Construct and wire a hands-free VoicePipeline for the CLI."""
     from alfred.voice.audio_io import create_audio_io
     from alfred.voice.pipeline import VoicePipeline
+    from alfred.voice.speech import SpeechDetector
     from alfred.voice.stt import LocalSTT
     from alfred.voice.tts import LocalTTS
 
@@ -531,6 +532,7 @@ def _build_voice_pipeline(
         resolved_audio,
         stt=resolved_stt,
         tts=resolved_tts,
+        speech_detector=SpeechDetector(),
         on_utterance=_on_utterance,
         on_confirm_decision=_on_confirm_decision,
         on_event=_on_event,

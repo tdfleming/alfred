@@ -10,7 +10,21 @@ from dataclasses import dataclass
 _TOKEN_RE = re.compile(r"[^\s]+")
 _STRIP_EDGE_CHARS = string.punctuation + "“”‘’…—–"
 _LEADING_CMD_TRIM = " \t\r\n,.;:!?-—–"
-_GREETING_TOKENS = frozenset({"hey"})
+# What may be said before the wake word.
+_OPENINGS = (
+    ("good", "morning"),
+    ("good", "afternoon"),
+    ("good", "evening"),
+    ("hey",),
+    ("hi",),
+    ("hello",),
+    ("okay",),
+    ("ok",),
+)
+# Letters that may differ from the wake word, for each setting.
+SENSITIVITY = {"strict": 0, "normal": 1, "relaxed": 2}
+# A short name resembles too many words to allow more than one wrong letter.
+_SHORT_NAME = 4
 
 _DENY_PHRASES = frozenset(
     {
@@ -153,7 +167,7 @@ def _normalize_phrase(text: str) -> str:
 
 
 class WakeWordMatcher:
-    """Fuzzy Levenshtein matcher for leading 1–3 token wake phrases."""
+    """Fuzzy Levenshtein matcher for leading wake phrases."""
 
     def __init__(
         self,
@@ -176,12 +190,30 @@ class WakeWordMatcher:
         if not token or not self._targets:
             return False
         for target in self._targets:
-            if levenshtein_distance(token, target) <= max_dist:
+            allowed = min(1, max_dist) if len(target) <= _SHORT_NAME else max_dist
+            if levenshtein_distance(token, target) <= allowed:
                 return True
         return False
 
+    def _end_of_name(self, tokens: Sequence[tuple[str, int]]) -> int | None:
+        """Return where the wake word ends if these words start with it, whole or split in two."""
+        if not tokens:
+            return None
+        if self._matches_target(tokens[0][0], max_dist=self.max_distance):
+            return tokens[0][1]
+        if (
+            len(tokens) >= 2
+            and len(tokens[0][0]) >= 2
+            and len(tokens[1][0]) >= 2
+            and self._matches_target(
+                tokens[0][0] + tokens[1][0], max_dist=min(1, self.max_distance)
+            )
+        ):
+            return tokens[1][1]
+        return None
+
     def match(self, transcript: str) -> WakeMatch:
-        """Check whether transcript starts with the wake word (with optional 'hey')."""
+        """Check whether transcript starts with the wake word, after an optional greeting."""
         raw = transcript or ""
         if not raw.strip() or not self._targets:
             return WakeMatch(matched=False, command_text="", raw_text=raw)
@@ -191,39 +223,19 @@ class WakeWordMatcher:
             norm = _normalize_token(m.group(0))
             if norm:
                 tokens.append((norm, m.end()))
-            if len(tokens) == 3:
+            if len(tokens) == 4:
                 break
 
         if not tokens:
             return WakeMatch(matched=False, command_text="", raw_text=raw)
 
-        end_pos: int | None = None
-        split_max_dist = min(1, self.max_distance)
-
-        if self._matches_target(tokens[0][0], max_dist=self.max_distance):
-            end_pos = tokens[0][1]
-        elif (
-            len(tokens) >= 2
-            and tokens[0][0] in _GREETING_TOKENS
-            and self._matches_target(tokens[1][0], max_dist=self.max_distance)
-        ):
-            end_pos = tokens[1][1]
-        elif (
-            len(tokens) >= 2
-            and tokens[0][0] not in _GREETING_TOKENS
-            and len(tokens[0][0]) >= 2
-            and len(tokens[1][0]) >= 2
-            and self._matches_target(tokens[0][0] + tokens[1][0], max_dist=split_max_dist)
-        ):
-            end_pos = tokens[1][1]
-        elif (
-            len(tokens) >= 3
-            and tokens[0][0] in _GREETING_TOKENS
-            and len(tokens[1][0]) >= 2
-            and len(tokens[2][0]) >= 2
-            and self._matches_target(tokens[1][0] + tokens[2][0], max_dist=split_max_dist)
-        ):
-            end_pos = tokens[2][1]
+        end_pos = self._end_of_name(tokens)
+        if end_pos is None:
+            words = [word for word, _ in tokens]
+            for opening in _OPENINGS:
+                if tuple(words[: len(opening)]) == opening:
+                    end_pos = self._end_of_name(tokens[len(opening) :])
+                    break
 
         if end_pos is None:
             return WakeMatch(matched=False, command_text="", raw_text=raw)

@@ -26,6 +26,7 @@ from alfred.tools import (
 from alfred.tools.files import FilesToolProvider
 from alfred.tools.input import InputToolProvider
 from alfred.tools.memory_tools import MemoryToolProvider
+from alfred.tools.off_limits import RunningApp
 from alfred.tools.system import PermissionStatus, SystemToolProvider, check_macos_permissions
 
 
@@ -192,7 +193,15 @@ async def test_input_type_text_blocks_credentials_before_confirmation(
 ) -> None:
     """type_text blocks credentials before confirmation; untrusted AX reports clear error."""
     _settings, memory, guard, _mgr, seen, registry = _make_harness(tmp_path, auto_approve=True)
-    registry.register_provider(InputToolProvider(guard))
+    # A stand-in, so the result doesn't depend on the app in front of whoever runs the tests.
+    notes = RunningApp(pid=1, name="Notes", bundle="com.apple.Notes")
+    apps = types.SimpleNamespace(
+        at=lambda _x, _y: [notes],
+        front=lambda skip: notes,
+        focused_name=lambda _app: ("Body", False),
+        bring_to_front=lambda _app: True,
+    )
+    registry.register_provider(InputToolProvider(guard, apps))  # type: ignore[arg-type]
 
     secret = "sk-proj-1234567890abcdef1234567890"
     res = json.loads(await registry.execute("type_text", {"text": f"token is {secret}"}))

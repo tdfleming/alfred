@@ -198,7 +198,7 @@ class _FakePipeline:
         self.tts = _FakeTTS()
         self.wake_matcher = WakeWordMatcher()
 
-    def reload_wake_words(self) -> None:
+    def reload_listening(self) -> None:
         self.wake_matcher = WakeWordMatcher(
             self.settings.voice.wake_word, self.settings.voice.aliases
         )

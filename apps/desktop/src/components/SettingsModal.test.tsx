@@ -41,6 +41,11 @@ async function open(overrides: Partial<SettingsModalProps> = {}) {
       { id: "bm_lewis", label: "Lewis" },
     ],
     ttsEngine: "kokoro",
+    speechDetectionFailed: false,
+    hotkeys: {
+      hotkeys: { listen: "⌥Space", stop: "⌃⌥Q", problem: null }, trying: null, result: null,
+      tryKeys: vi.fn(), cancel: vi.fn(), turnOffListen: vi.fn(),
+    },
     mcpServers: [],
     updateStatus: null,
     approvals: { load: vi.fn(), add: vi.fn(), remove: vi.fn() },

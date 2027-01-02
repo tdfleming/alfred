@@ -211,6 +211,8 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         SettingSpec("voice.tts_speed", _number(0.75, 1.4), "now"),
         SettingSpec("voice.wake_word", _Spoken, "now"),
         SettingSpec("voice.aliases", Annotated[list[_Spoken], Field(max_length=20)], "now"),
+        SettingSpec("voice.wake_sensitivity", Literal["strict", "normal", "relaxed"], "now"),
+        SettingSpec("voice.listen_for", Literal["speech", "loudness"], "now"),
         SettingSpec("voice.followup_seconds", _number(1, 60), "next_use"),
         SettingSpec("voice.stt_model", _Text, "restart"),
         SettingSpec(

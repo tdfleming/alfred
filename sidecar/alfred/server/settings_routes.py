@@ -23,6 +23,12 @@ from alfred.user_settings import SECRET_MASK, SETTING_SPECS, SettingsError, Sett
 
 
 # Settings the model client copies, so changing one means reconnecting.
+_LISTENING_KEYS = {
+    "voice.wake_word",
+    "voice.aliases",
+    "voice.wake_sensitivity",
+    "voice.listen_for",
+}
 _ENDPOINT_KEYS = frozenset(
     {
         "llm.base_url",
@@ -149,10 +155,8 @@ class SettingsService:
         tts = getattr(pipeline, "tts", None)
         if changed & {"voice.tts_voice", "voice.tts_speed"} and hasattr(tts, "set_voice"):
             tts.set_voice(settings.voice.tts_voice, speed=settings.voice.tts_speed)
-        if changed & {"voice.wake_word", "voice.aliases"} and hasattr(
-            pipeline, "reload_wake_words"
-        ):
-            pipeline.reload_wake_words()
+        if changed & _LISTENING_KEYS and hasattr(pipeline, "reload_listening"):
+            pipeline.reload_listening()
 
         if changed & _ENDPOINT_KEYS and isinstance(self._client, LLMClient):
             self._client.set_endpoint(

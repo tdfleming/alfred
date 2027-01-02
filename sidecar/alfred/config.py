@@ -36,6 +36,10 @@ class VoiceSettings(BaseModel):
 
     wake_word: str = "alfred"
     aliases: list[str] = Field(default_factory=lambda: ["alfrad", "alfredo"])
+    # How many letters may differ: see alfred.voice.wake.SENSITIVITY.
+    wake_sensitivity: Literal["strict", "normal", "relaxed"] = "normal"
+    # "speech" ignores other sounds; "loudness" counts anything loud enough.
+    listen_for: Literal["speech", "loudness"] = "speech"
     followup_seconds: float = 5.0
     barge_in_min_speech_ms: int = 200
     stt_model: str = "mlx-community/whisper-large-v3-turbo"
