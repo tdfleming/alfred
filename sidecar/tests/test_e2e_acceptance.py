@@ -331,15 +331,17 @@ def test_02_persona_streaming_and_memory_persistence_across_restart(tmp_path: Pa
             session_id = body_1["session_id"]
             assert "dark mode" in body_1["reply"].lower()
 
-            events = [ws.receive_json() for _ in range(4)]
+            events = [ws.receive_json() for _ in range(5)]
             assert [e["type"] for e in events] == [
                 "tool_call",
+                "tool_result",
                 "token_delta",
                 "token_delta",
                 "turn_complete",
             ]
             assert events[0]["payload"]["name"] == "remember_fact"
-            assert events[1]["payload"]["delta"] == "Certainly, sir. "
+            assert events[1]["payload"]["step"]["status"] == "ok"
+            assert events[3]["payload"]["delta"] == "Certainly, sir. "
             assert events[2]["payload"]["delta"] == "I will remember that you prefer dark mode."
 
         system_msg_1 = llm_1.chat_calls[0]["messages"][0]["content"]
@@ -632,10 +634,10 @@ def test_06_safe_tool_auto_exec_and_audit_log(tmp_path: Path) -> None:
             assert resp.status_code == 200
             assert resp.json()["reply"] == "Checked the local time, sir."
 
-            events = [ws.receive_json() for _ in range(3)]
+            events = [ws.receive_json() for _ in range(4)]
             event_types = [e["type"] for e in events]
             assert "confirm_request" not in event_types
-            assert event_types == ["tool_call", "token_delta", "turn_complete"]
+            assert event_types == ["tool_call", "tool_result", "token_delta", "turn_complete"]
             assert events[0]["payload"]["name"] == "get_time"
 
         assert settings.actions_log_path.exists()

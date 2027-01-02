@@ -368,8 +368,15 @@ class ServerRuntime:
                     "id": tc.id,
                     "name": tc.name,
                     "arguments_json": tc.arguments_json,
+                    "summary": self.agent.describe_call(tc),
                     "session_id": self.agent.session_id or session_id,
                 },
+            )
+
+        async def _on_step(step: dict[str, Any]) -> None:
+            await self.event_bus.broadcast(
+                "tool_result",
+                {"step": step, "session_id": self.agent.session_id or session_id},
             )
 
         reply = ""
@@ -379,6 +386,7 @@ class ServerRuntime:
                 input_source="voice",
                 on_delta=_on_delta,
                 on_tool_call=_on_tool_call,
+                on_step=_on_step,
             )
         finally:
             with self._lock:

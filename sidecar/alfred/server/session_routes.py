@@ -69,7 +69,7 @@ def register_session_routes(
             raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
         return {
             "session_id": session_id,
-            "messages": memory.get_messages(session_id, limit=limit),
+            "messages": memory.get_messages(session_id, limit=limit, include_steps=True),
         }
 
     @app.post("/api/sessions/{session_id}/select", dependencies=[Depends(require_auth)])
@@ -88,7 +88,7 @@ def register_session_routes(
         await bus.broadcast("session_changed", {"session_id": session_id})
         return {
             "session_id": session_id,
-            "messages": memory.get_messages(session_id, limit=limit),
+            "messages": memory.get_messages(session_id, limit=limit, include_steps=True),
         }
 
     @app.patch("/api/sessions/{session_id}", dependencies=[Depends(require_auth)])

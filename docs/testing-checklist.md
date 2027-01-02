@@ -3,6 +3,17 @@
 Automated tests cover the logic behind these, but nobody has tried them in the installed app yet.
 Tick each one off, or note what went wrong. Update Alfred first, in **Settings → About**.
 
+## Steps in chats (0.24.0)
+
+- [ ] Ask for something that takes a few steps. They appear while Alfred works, each with a mark when it
+      is done, and fold away into one line at the end.
+- [ ] Open the line, then a step. It shows what went in and what came back.
+- [ ] Decline something. The line counts it, and the step says "you said no".
+- [ ] Change a value on a card before approving it. The step shows your version. Ask Alfred what was sent,
+      and he names your version too.
+- [ ] Quit Alfred, open him again and reopen that chat. The steps are the same.
+- [ ] Open a chat from before this version. Its steps show the tool's name only.
+
 ## Using other apps (0.23.0)
 
 Turn on **Accessibility** for Alfred first. Without it, he says what to turn on.

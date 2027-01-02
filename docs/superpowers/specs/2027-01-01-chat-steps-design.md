@@ -1,6 +1,6 @@
 # Phase C, step 6: What Alfred did, in every chat
 
-**Status:** design, waiting for approval. Nothing is built.
+**Status:** built in 0.24.0.
 
 ## Goal
 
@@ -58,6 +58,14 @@ Nothing needs converting. **Chats from before this version** show the tool's nam
 - Showing which chat an action log entry came from
 - Screenshots of what happened
 - Alfred's reasoning
+
+## As built
+
+- **Steps are worded as the action log words them,** such as "Search mail for 'boiler'", with a mark for whether it was done.
+- **The time shown** is how long the tool ran, without the time you took to decide.
+- **After you change something,** the action log's summary also names your version. Before, it could name the person Alfred had first chosen for a message.
+- **Clicking by sight** asks about each click inside one step, so its line doesn't say that you approved it.
+- **Passwords in results:** only what Alfred recognizes is removed, as before. A short password inside a returned text is not.
 
 ## Done when
 

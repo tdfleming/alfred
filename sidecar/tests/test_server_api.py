@@ -165,6 +165,9 @@ class _FakeAgent:
     def cancel(self) -> None:
         self.cancelled = True
 
+    def describe_call(self, tc: ToolCallRequest) -> str:
+        return f"About to use {tc.name}"
+
     async def run_turn(
         self,
         user_text: str,
@@ -175,6 +178,7 @@ class _FakeAgent:
         on_reasoning_delta: Any = None,
         on_tool_call: Any = None,
         on_draft_discarded: Any = None,
+        on_step: Any = None,
     ) -> str:
         sid = session_id or self.session_id or self.memory.create_session()
         self.session_id = sid
@@ -718,6 +722,7 @@ async def test_voice_preamble_before_confirm_tool_does_not_self_cancel(tmp_path:
             on_delta: Any = None,
             on_tool_call: Any = None,
             on_draft_discarded: Any = None,
+            on_step: Any = None,
         ) -> str:
             assert input_source == "voice"
             self.session_id = session_id or self.memory.create_session()
@@ -809,6 +814,7 @@ async def test_chat_endpoint_cancels_chat_task_on_client_disconnect(tmp_path: Pa
             on_delta: Any = None,
             on_tool_call: Any = None,
             on_draft_discarded: Any = None,
+            on_step: Any = None,
         ) -> str:
             self.session_id = session_id or self.memory.create_session()
             started.set()
@@ -1554,6 +1560,7 @@ def test_voice_barge_in_yes_confirm_completes_tool_and_speaks_reply(tmp_path: Pa
             on_reasoning_delta: Any = None,
             on_tool_call: Any = None,
             on_draft_discarded: Any = None,
+            on_step: Any = None,
         ) -> str:
             sid = session_id or self.session_id or self.memory.create_session()
             self.session_id = sid
@@ -1878,10 +1885,11 @@ def test_chat_withdraws_text_streamed_before_a_tool_call(tmp_path: Path) -> None
         with client.websocket_connect(f"/ws?token={_TEST_TOKEN}") as ws:
             resp = client.post("/api/chat", headers=_auth_headers(), json={"message": "Time?"})
             assert resp.json()["reply"] == "It is noon."
-            assert [ws.receive_json()["type"] for _ in range(5)] == [
+            assert [ws.receive_json()["type"] for _ in range(6)] == [
                 "token_delta",
                 "draft_discarded",
                 "tool_call",
+                "tool_result",
                 "token_delta",
                 "turn_complete",
             ]

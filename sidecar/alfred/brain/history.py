@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from alfred.brain.steps import WINDOW_ONLY
+
 # The local model reads about 4,000 new tokens a second, but reuses what it has already read if
 # the start of the chat is unchanged. So history is cut rarely and by half, not a little every
 # turn. Everything is read again after a cut, on reopening a chat, and when the reasoning effort
@@ -48,7 +50,11 @@ def select_history(
             starts.append(idx)
             sizes.append(0)
         sizes[-1] += estimate_tokens(msg["content"])
-        sizes[-1] += estimate_tokens(msg.get("tool_records") or "")
+        records = [
+            {key: value for key, value in record.items() if key not in WINDOW_ONLY}
+            for record in msg.get("tool_records") or []
+        ]
+        sizes[-1] += estimate_tokens(records or "")
 
     first = total = 0
     for idx, size in enumerate(sizes):

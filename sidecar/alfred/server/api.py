@@ -405,9 +405,13 @@ def create_app(
                     "id": tc.id,
                     "name": tc.name,
                     "arguments_json": tc.arguments_json,
+                    "summary": resolved_agent.describe_call(tc),
                     "session_id": session_id,
                 },
             )
+
+        async def _on_step(step: dict[str, Any]) -> None:
+            await bus.broadcast("tool_result", {"step": step, "session_id": session_id})
 
         chat_task = asyncio.create_task(
             resolved_agent.run_turn(
@@ -417,6 +421,7 @@ def create_app(
                 on_delta=_on_delta,
                 on_tool_call=_on_tool_call,
                 on_draft_discarded=_on_draft_discarded,
+                on_step=_on_step,
             )
         )
         runtime.register_chat_task(chat_task)

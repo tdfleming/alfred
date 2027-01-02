@@ -15,6 +15,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from alfred.brain.search import MARK_END, MARK_START, Match, create_indexes
+from alfred.brain.steps import step_view
 
 
 def _utc_now_iso() -> str:
@@ -429,10 +430,16 @@ class MemoryStore:
                     )
 
     def get_messages(
-        self, session_id: str, limit: int | None = None, *, include_tool_records: bool = False
+        self,
+        session_id: str,
+        limit: int | None = None,
+        *,
+        include_tool_records: bool = False,
+        include_steps: bool = False,
     ) -> list[dict[str, Any]]:
         """Return messages for a session in chronological order.
 
+        With include_steps, a reply that used tools has `steps`, as the window shows them.
         A reply that used web pages has `sources`, the pages that were really opened for it.
         """
         with self._lock, closing(self._connect()) as conn:
@@ -468,6 +475,10 @@ class MemoryStore:
             records = json.loads(row["tool_records"] or "[]")
             if include_tool_records:
                 message["tool_records"] = records
+            if include_steps and records:
+                message["steps"] = [
+                    step_view(record, f"{row['id']}-{index}") for index, record in enumerate(records)
+                ]
             sources: dict[tuple[str | None, str | None], dict[str, str]] = {}
             for record in records:
                 # Replies saved before 0.15.0 have one source for each record.

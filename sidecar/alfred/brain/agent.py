@@ -18,8 +18,9 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAIEr
 from alfred.brain.client import LLMClient, ToolCallRequest
 from alfred.brain.history import OMITTED_NOTE, history_budget, select_history
 from alfred.brain.memory import MemoryStore, loaded_memories
+from alfred.brain.steps import NOT_KEPT, approval, step_view
 from alfred.config import Settings
-from alfred.tools.registry import Turn, current_turn
+from alfred.tools.registry import StepReport, Turn, current_step, current_turn
 from alfred.tools.skills import Skill, SkillStore, skills_prompt
 
 VALID_EFFORTS = frozenset({"low", "high", "xhigh"})
@@ -38,6 +39,8 @@ _DEEP_PROMPT_RE = re.compile(
 
 DeltaCallback = Callable[[str], Awaitable[None] | None]
 ToolCallCallback = Callable[[ToolCallRequest], Awaitable[None] | None]
+# Given a finished step as the window shows it, with the ID of its call.
+StepCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
 DraftDiscardedCallback = Callable[[], Awaitable[None] | None]
 
 OFFLINE_REPLY = (
@@ -85,8 +88,8 @@ VOICE_NOTE = (
 # Limits for tool activity remembered between turns.
 _RECORD_RESULT_CHARS = 500
 _RECORD_ARG_CHARS = 200
+_RECORD_SUMMARY_CHARS = 300
 _SHORTENED = "… [shortened]"
-_NOT_KEPT = "[Not kept after that turn. Use the tool again if you need it.]"
 
 # How much a turn may hold of earlier views of a page, about 20,000 tokens.
 _MAX_VIEW_CHARS = 60_000
@@ -194,6 +197,8 @@ class _TurnState:
     session_id: str | None = None
     user_text: str = ""
     active_tool_task: asyncio.Task[str] | None = None
+    # About the latest tool call.
+    step: StepReport = field(default_factory=StepReport)
 
 
 @dataclass
@@ -216,6 +221,7 @@ class _TurnIO:
     on_reasoning_delta: DeltaCallback | None = None
     on_tool_call: ToolCallCallback | None = None
     on_draft_discarded: DraftDiscardedCallback | None = None
+    on_step: StepCallback | None = None
 
 
 def _shorten(value: Any, limit: int) -> Any:
@@ -425,6 +431,7 @@ class Agent:
         on_reasoning_delta: DeltaCallback | None = None,
         on_tool_call: ToolCallCallback | None = None,
         on_draft_discarded: DraftDiscardedCallback | None = None,
+        on_step: StepCallback | None = None,
     ) -> str:
         """Run one user turn with streaming output and persistent history.
 
@@ -492,10 +499,10 @@ class Agent:
                             else "desktop UI did not respond"
                         )
                         reply = f"Couldn't switch view: {err}"
+                    record = self._record_tool(tc, raw_output, turn.step)
+                    await _emit(on_step, step_view(record, tc.id))
                     await _emit(on_delta, reply)
-                    self.memory.append_message(
-                        sid, "assistant", reply, tool_records=[self._record_tool(tc, raw_output)]
-                    )
+                    self.memory.append_message(sid, "assistant", reply, tool_records=[record])
                     return reply
 
                 system_prompt = self.build_system_prompt()
@@ -521,6 +528,7 @@ class Agent:
                     on_reasoning_delta=on_reasoning_delta,
                     on_tool_call=on_tool_call,
                     on_draft_discarded=on_draft_discarded,
+                    on_step=on_step,
                 )
                 records: list[dict[str, Any]] = []
                 reply = ""
@@ -708,7 +716,9 @@ class Agent:
                 output = await tool_task
             except asyncio.CancelledError:
                 records.append(
-                    self._record_tool(tc, "Stopped; it may have partly taken effect.", "cancelled")
+                    self._record_tool(
+                        tc, "Stopped; it may have partly taken effect.", turn.step, "cancelled"
+                    )
                 )
                 if turn.cancel_event.is_set():
                     return
@@ -716,7 +726,8 @@ class Agent:
             finally:
                 if turn.active_tool_task is tool_task:
                     turn.active_tool_task = None
-            records.append(self._record_tool(tc, output))
+            records.append(self._record_tool(tc, output, turn.step))
+            await _emit(io.on_step, step_view(records[-1], tc.id))
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": output})
             if self._is_live(tc.name):
                 live = {
@@ -732,13 +743,20 @@ class Agent:
         return bool(getattr(getattr(self.registry, "tools", {}).get(name), "live_view", False))
 
     def _record_tool(
-        self, tc: ToolCallRequest, output: str, status: str | None = None
+        self,
+        tc: ToolCallRequest,
+        output: str,
+        step: StepReport | None = None,
+        status: str | None = None,
     ) -> dict[str, Any]:
         """Build the short, redacted record of a tool call that later turns will see."""
+        step = step or StepReport()
         try:
             args = json.loads(tc.arguments_json or "{}")
         except json.JSONDecodeError:
             args = {}
+        if step.changed_args is not None:
+            args = step.changed_args
         if not isinstance(args, dict):
             args = {}
         result = output
@@ -751,18 +769,35 @@ class Agent:
             "arguments": _shorten(args, _RECORD_ARG_CHARS),
             "status": status or _tool_status(output),
             "result": _shorten(result, _RECORD_RESULT_CHARS),
+            # Only for the window.
+            "summary": _shorten(step.summary, _RECORD_SUMMARY_CHARS),
+            "approval": approval(step.decision),
+            "duration_ms": step.duration_ms,
         }
         tool = getattr(self.registry, "tools", {}).get(tc.name)
         if record["status"] == "ok" and not getattr(tool, "keep_result", True):
-            record["result"] = _NOT_KEPT
+            record["result"] = NOT_KEPT
+            if step.changed_args is not None:
+                record["result"] += " The user changed this before approving it, as shown here."
         find_sources = getattr(tool, "sources", None)
         if record["status"] == "ok" and find_sources is not None:
             sources = find_sources(json.loads(output))
             record["sources"] = guard.redact_args(sources) if guard is not None else sources
         return record
 
+    def describe_call(self, tc: ToolCallRequest) -> str:
+        """Return what a tool call is about to do, for the window."""
+        try:
+            args = json.loads(tc.arguments_json or "{}")
+        except json.JSONDecodeError:
+            args = {}
+        describe = getattr(self.registry, "describe_call", None)
+        return describe(tc.name, args) if describe and isinstance(args, dict) else tc.name
+
     async def _execute_tool_call(self, tc: ToolCallRequest, turn: _TurnState) -> str:
         """Execute a tool call through the attached registry if available."""
+        turn.step = StepReport()
+        current_step.set(turn.step)
         if self.registry is None:
             return json.dumps({"error": "No tool registry configured"})
         try:

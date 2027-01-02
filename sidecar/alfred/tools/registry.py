@@ -69,6 +69,23 @@ class Turn:
 current_turn: ContextVar[Turn] = ContextVar("current_turn", default=Turn())
 
 
+@dataclass
+class StepReport:
+    """What really happened in one tool call, for the chat to keep with it."""
+
+    summary: str = ""
+    # As in the action log.
+    decision: str = ""
+    # How long the tool ran, without the time the user took to decide.
+    duration_ms: int | None = None
+    # The arguments after the user's changes, if there were any.
+    changed_args: dict[str, Any] | None = None
+
+
+# Filled in by the registry, for whoever set it.
+current_step: ContextVar[StepReport | None] = ContextVar("current_step", default=None)
+
+
 @dataclass(frozen=True)
 class Preview:
     """What a call would really do, worked out just before asking, and how to change it."""
@@ -366,6 +383,17 @@ class ToolRegistry:
     def _elapsed_ms(start: float) -> int:
         return int((time.monotonic() - start) * 1000)
 
+    def describe_call(self, name: str, args: dict[str, Any]) -> str:
+        """Return what a call is about to do, for the window."""
+        tool = self._tools.get(name)
+        return self.safety_guard.redact_text(self._build_summary(tool, args)) if tool else name
+
+    def _record(self, **entry: Any) -> None:
+        """Write to the action log, and tell the chat what was decided."""
+        saved = self.audit_logger.record(**entry)
+        if (step := current_step.get()) is not None:
+            step.summary, step.decision = saved.summary, saved.decision
+
     async def execute(
         self,
         name: str,
@@ -380,7 +408,7 @@ class ToolRegistry:
         tool = self._tools.get(name)
 
         if tool is None:
-            self.audit_logger.record(
+            self._record(
                 tool_name=name,
                 safety_tier="unknown",
                 decision="unknown_tool",
@@ -407,7 +435,7 @@ class ToolRegistry:
         )
         if problems:
             explanation = self.safety_guard.redact_text("; ".join(problems))
-            self.audit_logger.record(
+            self._record(
                 tool_name=tool.name,
                 safety_tier=tool.safety_tier,
                 decision="invalid_arguments",
@@ -424,10 +452,13 @@ class ToolRegistry:
             )
 
         summary = self._build_summary(tool, call_args)
+        step = current_step.get()
+        if step is not None:
+            step.summary = self.safety_guard.redact_text(summary)
         tier = self._effective_tier(tool, call_args)
 
         if tier == SafetyTier.BLOCKED:
-            self.audit_logger.record(
+            self._record(
                 tool_name=tool.name,
                 safety_tier=tier,
                 decision="blocked",
@@ -445,7 +476,7 @@ class ToolRegistry:
                 block_reason = f"Safety pre-check failed: {type(exc).__name__}: {exc}"
             if block_reason:
                 redacted_reason = self.safety_guard.redact_text(str(block_reason))
-                self.audit_logger.record(
+                self._record(
                     tool_name=tool.name,
                     safety_tier=tier,
                     decision="blocked",
@@ -459,7 +490,7 @@ class ToolRegistry:
         verdict, scope = self._judge(tool, call_args, tier, session_id, user_text)
         decision = verdict.decision
         if verdict.action == "deny":
-            self.audit_logger.record(
+            self._record(
                 tool_name=tool.name,
                 safety_tier=tier,
                 decision=f"denied:{decision}",
@@ -507,7 +538,7 @@ class ToolRegistry:
                 if tool.on_denied is not None and source != "target_changed":
                     tool.on_denied()
                 status = source if source in {"timeout", "cancelled"} else "denied"
-                self.audit_logger.record(
+                self._record(
                     tool_name=tool.name,
                     safety_tier=tier,
                     decision=f"denied:{source}",
@@ -524,18 +555,25 @@ class ToolRegistry:
             if call_args != original_args:
                 decision += ":edited"
                 edited_from = original_args
+                # It may name something the user has just changed, such as who a message is for.
+                summary = self._build_summary(tool, call_args)
+                if step is not None:
+                    step.changed_args = call_args
 
         try:
             if session_id is not None and tool.data_labels:
                 # Recorded first, so a result can never arrive in a chat that isn't labeled.
                 self.audit_logger.memory.add_data_labels(session_id, tool.data_labels)
             token = current_call.set(CallContext(session_id, user_text))
+            began = time.monotonic()
             try:
                 raw_result = tool.handler(call_args)
                 if inspect.isawaitable(raw_result):
                     raw_result = await raw_result
             finally:
                 current_call.reset(token)
+                if step is not None:
+                    step.duration_ms = self._elapsed_ms(began)
             if isinstance(raw_result, str):
                 serialized = raw_result
             else:
@@ -545,7 +583,7 @@ class ToolRegistry:
             if edited_from is not None:
                 serialized = with_changes(serialized, edited_from, call_args)
         except asyncio.CancelledError:
-            self.audit_logger.record(
+            self._record(
                 tool_name=tool.name,
                 safety_tier=tier,
                 decision=decision,
@@ -559,7 +597,7 @@ class ToolRegistry:
             error_msg = self.safety_guard.redact_text(
                 f"Tool '{tool.name}' failed: {type(exc).__name__}: {exc}"
             )
-            self.audit_logger.record(
+            self._record(
                 tool_name=tool.name,
                 safety_tier=tier,
                 decision=decision,
@@ -570,7 +608,7 @@ class ToolRegistry:
             )
             return json.dumps({"error": error_msg})
 
-        self.audit_logger.record(
+        self._record(
             tool_name=tool.name,
             safety_tier=tier,
             decision=decision,
