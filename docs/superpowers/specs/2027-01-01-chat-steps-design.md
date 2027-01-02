@@ -45,7 +45,7 @@ Nothing needs converting. **Chats from before this version** show the tool's nam
 ## Privacy
 
 - **What is typed into a form needs care.** The action log leaves those values out on purpose, but the chat's saved steps keep a shortened copy of them. Alfred needs that to answer "what did I book?". I would show them, because the chat usually holds the same details, and deleting the chat deletes them.
-- **If you changed a value before approving,** the step must show your version. Today the saved step keeps Alfred's version, with your change beside it in the result. This needs fixing first, or the list would be wrong exactly where it matters.
+- **If you changed a value before approving,** the step must show your version. Today the saved step keeps Alfred's version. For messages your change is kept beside it, but for website forms and app fields it is lost, so later in the chat Alfred can name the wrong value. This is an existing fault, and is fixed first.
 - **Some contents are never kept,** such as an app's window, a web page or a search result. The step then says "Not kept".
 - **Passwords and keys** that Alfred recognizes are removed before saving, as today.
 - **Everything stays on this Mac.** Deleting a chat deletes its steps, but not its lines in the action log. That is how it works today.
