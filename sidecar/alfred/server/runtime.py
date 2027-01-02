@@ -379,6 +379,13 @@ class ServerRuntime:
                 {"step": step, "session_id": self.agent.session_id or session_id},
             )
 
+        async def _on_new_chat(new_id: str | None, request: str) -> None:
+            nonlocal session_id
+            session_id = new_id
+            await self.event_bus.broadcast(
+                "new_chat", {"session_id": new_id, "request": request}
+            )
+
         reply = ""
         try:
             reply = await self.agent.run_turn(
@@ -387,6 +394,7 @@ class ServerRuntime:
                 on_delta=_on_delta,
                 on_tool_call=_on_tool_call,
                 on_step=_on_step,
+                on_new_chat=_on_new_chat,
             )
         finally:
             with self._lock:

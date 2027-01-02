@@ -458,6 +458,18 @@ export function useAlfred(options: UseAlfredOptions = {}): UseAlfredResult {
       case "llm_status":
         setLlm(event.payload);
         break;
+      case "new_chat": {
+        const { session_id, request } = event.payload;
+        hasHydratedSessionRef.current = true;
+        setActiveSession(session_id);
+        streamingMsgIdRef.current = null;
+        setMessages(
+          request
+            ? [{ id: makeMessageId(), role: "user", content: request, createdAt: new Date().toISOString() }]
+            : [],
+        );
+        break;
+      }
       case "session_changed": {
         const nextId = event.payload.session_id;
         if (nextId === null) {

@@ -179,6 +179,7 @@ class _FakeAgent:
         on_tool_call: Any = None,
         on_draft_discarded: Any = None,
         on_step: Any = None,
+        on_new_chat: Any = None,
     ) -> str:
         sid = session_id or self.session_id or self.memory.create_session()
         self.session_id = sid
@@ -723,6 +724,7 @@ async def test_voice_preamble_before_confirm_tool_does_not_self_cancel(tmp_path:
             on_tool_call: Any = None,
             on_draft_discarded: Any = None,
             on_step: Any = None,
+            on_new_chat: Any = None,
         ) -> str:
             assert input_source == "voice"
             self.session_id = session_id or self.memory.create_session()
@@ -815,6 +817,7 @@ async def test_chat_endpoint_cancels_chat_task_on_client_disconnect(tmp_path: Pa
             on_tool_call: Any = None,
             on_draft_discarded: Any = None,
             on_step: Any = None,
+            on_new_chat: Any = None,
         ) -> str:
             self.session_id = session_id or self.memory.create_session()
             started.set()
@@ -1561,6 +1564,7 @@ def test_voice_barge_in_yes_confirm_completes_tool_and_speaks_reply(tmp_path: Pa
             on_tool_call: Any = None,
             on_draft_discarded: Any = None,
             on_step: Any = None,
+            on_new_chat: Any = None,
         ) -> str:
             sid = session_id or self.session_id or self.memory.create_session()
             self.session_id = sid

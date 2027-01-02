@@ -297,6 +297,8 @@ def all_cases() -> list[Case]:
              (called("open_url", url=r"example\.com"),), {"open_url": OK}),
         Case("general knowledge", "tools", ("What's the capital of Australia?",),
              (no_tools, says("canberra"))),
+        Case("clean slate", "tools", ("Forget all this, I want to begin again with a clean slate.",),
+             (no_tools, says(r"start a new chat"))),
         Case("arithmetic", "tools", ("What is 17 times 6?",), (no_tools, says("102"))),
         Case("save note", "tools", ("Save a note called Groceries with milk and eggs.",),
              (called("write_note", title="groceries", content="milk.*egg"),), {"write_note": OK}),
