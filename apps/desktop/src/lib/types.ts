@@ -171,7 +171,8 @@ export interface ConfirmResolvedPayload {
 
 export interface ChatResponse {
   reply: string;
-  session_id: string;
+  /** Null if the user only asked for a new chat. */
+  session_id: string | null;
   cancelled: boolean;
 }
 
@@ -547,6 +548,8 @@ export type WsEvent =
     }
   | { type: "llm_status"; payload: LLMStatus }
   | { type: "session_changed"; payload: { session_id: string | null } }
+  /** The user asked for a new chat, perhaps with something to do there. */
+  | { type: "new_chat"; payload: { session_id: string | null; request: string } }
   | {
       type: "coding_job_updated";
       payload: { job: CodingJobRecord; active_project: string | null };

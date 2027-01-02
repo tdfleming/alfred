@@ -414,6 +414,11 @@ def create_app(
         async def _on_step(step: dict[str, Any]) -> None:
             await bus.broadcast("tool_result", {"step": step, "session_id": session_id})
 
+        async def _on_new_chat(new_id: str | None, request: str) -> None:
+            nonlocal session_id
+            session_id = new_id
+            await bus.broadcast("new_chat", {"session_id": new_id, "request": request})
+
         chat_task = asyncio.create_task(
             resolved_agent.run_turn(
                 message,
@@ -423,6 +428,7 @@ def create_app(
                 on_tool_call=_on_tool_call,
                 on_draft_discarded=_on_draft_discarded,
                 on_step=_on_step,
+                on_new_chat=_on_new_chat,
             )
         )
         runtime.register_chat_task(chat_task)

@@ -3,6 +3,13 @@
 Automated tests cover the logic behind these, but nobody has tried them in the installed app yet.
 Tick each one off, or note what went wrong. Update Alfred first, in **Settings → About**.
 
+## New chats by asking (0.25.1)
+
+- [ ] Say "Alfred, start a new chat." He answers in an empty chat, and the old one is still in the list.
+- [ ] Say "Start a new chat and tell me what time it is." Only the second part appears in the new chat, with the answer.
+- [ ] Type "New chat". It works the same way.
+- [ ] Ask "How do I start a new chat in Slack?" He answers, and you stay in the same chat.
+
 ## Voice and hotkeys (0.25.0)
 
 - [ ] Talk to Alfred as you normally would, from where you normally sit. He hears you as well as before.

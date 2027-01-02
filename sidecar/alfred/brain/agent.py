@@ -18,6 +18,7 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAIEr
 from alfred.brain.client import LLMClient, ToolCallRequest
 from alfred.brain.history import OMITTED_NOTE, history_budget, select_history
 from alfred.brain.memory import MemoryStore, loaded_memories
+from alfred.brain.new_chat import match_new_chat
 from alfred.brain.steps import NOT_KEPT, approval, step_view
 from alfred.config import Settings
 from alfred.tools.registry import StepReport, Turn, current_step, current_turn
@@ -42,6 +43,10 @@ ToolCallCallback = Callable[[ToolCallRequest], Awaitable[None] | None]
 # Given a finished step as the window shows it, with the ID of its call.
 StepCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
 DraftDiscardedCallback = Callable[[], Awaitable[None] | None]
+# Given the new chat's ID, if it has one yet, and what to do there.
+NewChatCallback = Callable[[str | None, str], Awaitable[None] | None]
+
+NEW_CHAT_REPLY = "A new chat. What can I do for you?"
 
 OFFLINE_REPLY = (
     "I'm unable to reach the model server right now (offline or unreachable). "
@@ -66,7 +71,8 @@ STOPPED_NOTE = "(Stopped before replying.)"
 RULES = """Rules:
 - You can act only by calling tools. Saving, remembering, opening, changing or sending anything takes a tool call every time, however small the request.
 - Say something is done only if a tool result in this turn shows it. Otherwise say plainly that it is not done.
-- Pass on every detail the user gives, such as a project, folder or person, as the matching tool argument."""
+- Pass on every detail the user gives, such as a project, folder or person, as the matching tool argument.
+- You cannot start or clear a chat yourself. If asked, tell the user to say or type "Start a new chat"."""
 # The opening of a reply that reports finished work. Checked only if no tool was used.
 _CLAIMS_DONE_RE = re.compile(
     r"\b(?:done|saved|noted|stored|remembered|sent|opened|closed|deleted|removed|created|added|"
@@ -432,6 +438,7 @@ class Agent:
         on_tool_call: ToolCallCallback | None = None,
         on_draft_discarded: DraftDiscardedCallback | None = None,
         on_step: StepCallback | None = None,
+        on_new_chat: NewChatCallback | None = None,
     ) -> str:
         """Run one user turn with streaming output and persistent history.
 
@@ -453,6 +460,19 @@ class Agent:
                     await self.client.apply_pending_endpoint()
 
                 sid = session_id or self.session_id
+                new_request = match_new_chat(user_text)
+                if new_request is not None:
+                    # As with the window's button, an empty chat is not saved.
+                    sid = self.memory.create_session() if new_request else None
+                    self.session_id = sid
+                    if on_new_chat is not None:
+                        result = on_new_chat(sid, new_request)
+                        if inspect.isawaitable(result):
+                            await result
+                    if not new_request:
+                        await _emit(on_delta, NEW_CHAT_REPLY)
+                        return NEW_CHAT_REPLY
+                    user_text = new_request
                 if sid is None:
                     sid = self.memory.create_session()
                 self.session_id = sid

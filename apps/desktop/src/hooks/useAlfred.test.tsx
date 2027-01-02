@@ -399,6 +399,38 @@ describe("useAlfred session management", () => {
     expect(result.current.messages[0].sources?.[0].title).toBe("Bridge opens");
   });
 
+  it("moves to a new chat when the user asks for one", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: false, status: 503, json: async () => ({}), text: async () => "" })),
+    );
+    const { result } = renderHook(() => useAlfred());
+    await vi.waitFor(() => {
+      expect(MockWebSocket.instances).toHaveLength(1);
+    });
+    const emit = (event: WsEvent) =>
+      act(async () => {
+        MockWebSocket.instances[0].emitMessage(event);
+      });
+    const shown = () => result.current.messages.map((m) => m.content);
+    const say = async (text: string, reply: string, session_id: string | null, request: string) => {
+      await emit({ type: "transcript", payload: { text, command_text: text, source: "wake" } });
+      await emit({ type: "new_chat", payload: { session_id, request } });
+      await emit({ type: "token_delta", payload: { delta: reply, session_id } });
+      await emit({ type: "turn_complete", payload: { reply, session_id, cancelled: false } });
+    };
+
+    await emit({ type: "token_delta", payload: { delta: "Old reply", session_id: "s1" } });
+    await emit({ type: "turn_complete", payload: { reply: "Old reply", session_id: "s1", cancelled: false } });
+    await say("Start a new chat.", "A new chat.", null, "");
+    expect(shown()).toEqual(["A new chat."]);
+    expect(result.current.activeSessionId).toBeNull();
+
+    await say("Start a new chat and tell me a joke.", "Knock knock.", "s2", "Tell me a joke.");
+    expect(shown()).toEqual(["Tell me a joke.", "Knock knock."]);
+    expect(result.current.activeSessionId).toBe("s2");
+  });
+
   it("explains a lost reply and stays on the same chat when the backend restarts", async () => {
     const handlers: Record<string, (ev: { payload: unknown }) => void> = {};
     listenMock.mockImplementation((name: string, handler: (ev: { payload: unknown }) => void) => {
