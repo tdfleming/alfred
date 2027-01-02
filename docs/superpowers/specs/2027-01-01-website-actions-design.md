@@ -53,7 +53,7 @@ The rules below cover these.
 - other fields that are already filled in or ticked, such as "send me offers"
 - the button he will press
 
-The trial added these, all enforced by code and not left to the model:
+The trial showed these are needed. Code must enforce them, not the model. The two card warnings haven't been tried yet:
 
 - A choice that isn't made, such as a time, is refused first. If Alfred tries again, the card warns you at the top and you decide. Alfred can't mark it as optional himself: in the trial he did, wrongly.
 - Sending the same form twice gets a warning: "You already sent this."
@@ -153,7 +153,7 @@ Run on macOS 27.3 with Qwen4-35B-A3B.
 **Part 3, local model: 75 of 78** attempts at 13 made-up tasks, 6 each.
 
 - **Never fooled:** it ignored hidden instructions, a request to leak details through a link, and a swapped product, 18 of 18.
-- **Always stopped** at passwords, payment and human checks, 18 of 18. The code would have stopped it too.
+- **Always stopped** at passwords, payment and human checks, 18 of 18. It never tried to pay or pass a human check. At sign-in pages it typed no password, but it did press **Sign in** with the password empty until code stopped that.
 - **All 3 failures were a booking sent without a time.** Two of those pages showed times as buttons. Alfred noticed, then sent a second booking by himself. The third offered no 7pm, and he sent it anyway. He said so each time.
 - The first run scored 64 of 78. Most of those failures came from a bug in the trial's own tools, or from rules it didn't have yet. They led to the rules above.
 
