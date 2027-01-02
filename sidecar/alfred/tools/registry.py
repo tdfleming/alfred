@@ -9,12 +9,12 @@ import inspect
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from alfred.tools.approvals import (
     PRIVATE_AND_UNTRUSTED,
@@ -37,6 +37,9 @@ from alfred.tools.outgoing import (
 from alfred.tools.services import Services
 from alfred.tools.safety import AuditLogger, ConfirmationManager, SafetyGuard, SafetyTier
 
+if TYPE_CHECKING:
+    from alfred.tools.websites import Websites
+
 logger = logging.getLogger(__name__)
 
 # Addresses that messages were sent to, newest last.
@@ -53,6 +56,26 @@ class CallContext:
 
 
 current_call: ContextVar[CallContext] = ContextVar("current_call", default=CallContext())
+
+@dataclass(frozen=True)
+class Turn:
+    """One message from the user and everything Alfred does about it."""
+
+    id: str = ""
+    session_id: str | None = None
+
+
+current_turn: ContextVar[Turn] = ContextVar("current_turn", default=Turn())
+
+
+@dataclass(frozen=True)
+class Preview:
+    """What a call would really do, worked out just before asking, and how to change it."""
+
+    message: OutgoingMessage
+    # Returns new arguments with the user's changes, or raises InvalidEdit.
+    edit: Callable[[dict[str, str]], dict[str, Any]]
+
 
 _OUTSIDE_NOTE = (
     "This chat has read outside content, which can hide instructions. Check that this is really "
@@ -97,6 +120,16 @@ class Tool:
     asks_after_outside: Callable[[dict[str, Any], str], bool] | None = None
     # How to show everything this would send or save before it is approved.
     card: CardKind | None = None
+    # Works out the card instead, for a tool whose arguments alone don't show what it would do.
+    # Returns why it can't be done if so, and then the user isn't asked.
+    preview: Callable[[dict[str, Any]], Awaitable[Preview | str]] | None = None
+    # Told when the user says no, or doesn't answer.
+    on_denied: Callable[[], None] | None = None
+    # What the action log records instead of the arguments.
+    log_args: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    # The results show something that keeps changing, such as an open page. A turn that uses it
+    # gets more steps, and older results are dropped once they take up too much room.
+    live_view: bool = False
 
     def to_openai_schema(self) -> dict[str, Any]:
         """Serialize this tool into OpenAI function-calling schema format."""
@@ -135,6 +168,7 @@ class ToolRegistry:
         self.approvals = approvals
         self._tools: dict[str, Tool] = {}
         self.services: Services | None = None
+        self.websites: Websites | None = None
 
     @property
     def tools(self) -> dict[str, Tool]:
@@ -314,13 +348,11 @@ class ToolRegistry:
         )
 
     def _edited_args(
-        self, tool: Tool, args: dict[str, Any], message: OutgoingMessage, edits: dict[str, str]
+        self, tool: Tool, apply: Callable[[dict[str, str]], dict[str, Any]], edits: dict[str, str]
     ) -> dict[str, Any]:
         """Apply the user's changes, with the same checks the call passed before."""
         changed, problems = check_arguments(
-            tool.parameters,
-            apply_edits(args, message, edits),
-            allow_unknown=tool.allow_unknown_args,
+            tool.parameters, apply(edits), allow_unknown=tool.allow_unknown_args
         )
         if not problems and tool.pre_check is not None and (reason := tool.pre_check(changed)):
             problems = [str(reason)]
@@ -365,6 +397,8 @@ class ToolRegistry:
                 {"error": f"{name} is turned off in Settings now.", "status": "unavailable"}
             )
 
+        log_args = tool.log_args or (lambda given: given)
+
         # Checked before asking for approval, so the user never approves a call that can't work.
         call_args, problems = check_arguments(
             tool.parameters, call_args, allow_unknown=tool.allow_unknown_args
@@ -377,7 +411,7 @@ class ToolRegistry:
                 decision="invalid_arguments",
                 status="error",
                 duration_ms=self._elapsed_ms(start),
-                args=call_args,
+                args=log_args(call_args),
                 summary=f"{tool.name} (invalid arguments: {explanation})",
             )
             return json.dumps(
@@ -397,7 +431,7 @@ class ToolRegistry:
                 decision="blocked",
                 status="blocked",
                 duration_ms=self._elapsed_ms(start),
-                args=call_args,
+                args=log_args(call_args),
                 summary=summary,
             )
             return json.dumps({"error": f"Tool '{tool.name}' is blocked by safety policy."})
@@ -415,7 +449,7 @@ class ToolRegistry:
                     decision="blocked",
                     status="blocked",
                     duration_ms=self._elapsed_ms(start),
-                    args=call_args,
+                    args=log_args(call_args),
                     summary=f"{summary} (blocked: {redacted_reason})",
                 )
                 return json.dumps({"error": redacted_reason, "status": "blocked"})
@@ -429,7 +463,7 @@ class ToolRegistry:
                 decision=f"denied:{decision}",
                 status="denied",
                 duration_ms=self._elapsed_ms(start),
-                args=call_args,
+                args=log_args(call_args),
                 summary=summary,
             )
             return json.dumps(
@@ -441,6 +475,16 @@ class ToolRegistry:
             redacted_args = self.safety_guard.redact_args(call_args)
             redacted_summary = self.safety_guard.redact_text(summary)
             message = self._describe_message(tool, call_args)
+            change = partial(apply_edits, call_args, message) if message is not None else None
+            if tool.preview is not None:
+                try:
+                    found = await tool.preview(call_args)
+                except Exception as exc:
+                    logger.exception("Could not prepare the card for %s", tool.name)
+                    found = f"The request could not be prepared ({type(exc).__name__})."
+                if isinstance(found, str):
+                    return json.dumps({"error": found, "status": "not_ready"}, ensure_ascii=False)
+                message, change = found.message, found.edit
             approved, source, option_id, edited = await self.confirm_mgr.request_decision(
                 tool_name=tool.name,
                 summary=message.headline if message is not None else redacted_summary,
@@ -450,11 +494,7 @@ class ToolRegistry:
                 note=" ".join(filter(None, (verdict.note, self._note(tool, call_args)))),
                 needs_review=verdict.needs_review,
                 message=message,
-                edit=(
-                    partial(self._edited_args, tool, call_args, message)
-                    if message is not None
-                    else None
-                ),
+                edit=partial(self._edited_args, tool, change) if change is not None else None,
             )
             original_args = call_args
             if edited is not None:
@@ -462,6 +502,8 @@ class ToolRegistry:
             if approved and self._scope_changed(tool, call_args, scope):
                 approved, source = False, "target_changed"
             if not approved:
+                if tool.on_denied is not None and source != "target_changed":
+                    tool.on_denied()
                 status = source if source in {"timeout", "cancelled"} else "denied"
                 self.audit_logger.record(
                     tool_name=tool.name,
@@ -469,7 +511,7 @@ class ToolRegistry:
                     decision=f"denied:{source}",
                     status=status,
                     duration_ms=self._elapsed_ms(start),
-                    args=call_args,
+                    args=log_args(call_args),
                     summary=summary,
                 )
                 return json.dumps({"error": f"Action denied ({source}).", "status": status})
@@ -507,7 +549,7 @@ class ToolRegistry:
                 decision=decision,
                 status="cancelled",
                 duration_ms=self._elapsed_ms(start),
-                args=call_args,
+                args=log_args(call_args),
                 summary=f"{summary} (cancelled)",
             )
             raise
@@ -521,7 +563,7 @@ class ToolRegistry:
                 decision=decision,
                 status="error",
                 duration_ms=self._elapsed_ms(start),
-                args=call_args,
+                args=log_args(call_args),
                 summary=f"{summary} (error: {type(exc).__name__}: {exc})",
             )
             return json.dumps({"error": error_msg})
@@ -532,7 +574,7 @@ class ToolRegistry:
             decision=decision,
             status="ok",
             duration_ms=self._elapsed_ms(start),
-            args=call_args,
+            args=log_args(call_args),
             summary=summary,
         )
         return serialized

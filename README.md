@@ -80,7 +80,7 @@ Releases need two things on the Mac that builds them: the "Alfred" signing ident
 | Shortcut | Action |
 |---|---|
 | `Option+Space` | Tap-to-listen (immediately starts listening, or interrupts TTS and listens) |
-| `Ctrl+Opt+Q` | Global Emergency Stop (halts LLM generation, TTS playback, pending confirmations, and running coding jobs) |
+| `Ctrl+Opt+Q` | Global Emergency Stop (halts LLM generation, TTS playback, pending confirmations, Alfred's browser window, and running coding jobs) |
 
 Tray menu items (`Show/Hide Orb`, `Open Full HUD`, `Toggle Voice`, `Emergency Stop (⌃⌥Q)`, `Settings…`, `Check for Updates…`, `Quit Alfred`) are always available in the macOS menu bar.
 
@@ -123,6 +123,17 @@ def get_provider() -> ToolProvider:
 ```
 
 All plugin tools automatically inherit `SafetyGuard`, Click + Voice confirmation (`CONFIRM`), and JSONL/SQLite audit logging.
+
+## Using Websites
+
+Ask: "Book a table for 4 on Friday at 7pm at example.com. My name is Sam, 555 0142." Alfred works in his own browser window, which stays behind your other windows. **Show window** in the HUD brings it forward, and clicking in the page takes over.
+
+- **Nothing is sent without your approval.** You see every value in a form first, and can change it.
+- **Some things are always yours:** passwords, codes, card details, the button that pays, and proving you're human. Alfred fills in the rest and asks you to finish.
+- **Each window starts empty,** without your cookies or accounts. Once you type a password in it, Alfred can no longer see or use it.
+- **Some sites must send data just to show results.** Alfred asks before allowing it for that site.
+
+Recognizing payment buttons relies on their English names and on card fields, so check the card before you approve.
 
 ## Searching Your Documents
 

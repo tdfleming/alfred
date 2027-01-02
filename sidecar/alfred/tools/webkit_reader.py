@@ -79,18 +79,13 @@ def proxy_settings(port: int) -> Any:
     return objc.objc_object(c_void_p=settings)
 
 
-def blocking_rules(folder: str) -> Any:
-    """Compile the rules that block local addresses, and everything that isn't text."""
-    rules = [
-        {"trigger": {"url-filter": address}, "action": {"type": "block"}}
-        for address in LOCAL_ADDRESSES
-    ]
-    rules.append(
-        {
-            "trigger": {"url-filter": ".*", "resource-type": ["image", "media", "font"]},
-            "action": {"type": "block"},
-        }
-    )
+def block(trigger: dict[str, Any]) -> dict[str, Any]:
+    """Return a rule that stops matching requests."""
+    return {"trigger": trigger, "action": {"type": "block"}}
+
+
+def compile_rules(folder: str, rules: list[dict[str, Any]]) -> Any:
+    """Compile blocking rules, or stop, since a page must never load without them."""
     store = WebKit.WKContentRuleListStore.storeWithURL_(NSURL.fileURLWithPath_(folder))
     box: list[Any] = []
     store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler_(
@@ -100,6 +95,13 @@ def blocking_rules(folder: str) -> Any:
     if compiled is None:
         raise Stop("unavailable")
     return compiled
+
+
+def blocking_rules(folder: str) -> Any:
+    """Compile the rules that block local addresses, and everything that isn't text."""
+    rules = [block({"url-filter": address}) for address in LOCAL_ADDRESSES]
+    rules.append(block({"url-filter": ".*", "resource-type": ["image", "media", "font"]}))
+    return compile_rules(folder, rules)
 
 
 def memory_used(pid: int) -> int:

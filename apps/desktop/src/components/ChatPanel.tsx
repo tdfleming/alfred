@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import emblemUrl from "../assets/alfred-emblem.webp";
-import type { AlfredState, ChatMessage, ConfirmRequest, PageSource, SidecarStatus, SkillInfo, ToolCallEvent } from "../lib/types";
+import type { AlfredState, ChatMessage, ConfirmRequest, PageSource, SidecarStatus, SkillInfo, ToolCallEvent, WebsiteStatus } from "../lib/types";
 import type { ResolveConfirm } from "../lib/confirm";
 import { ConfirmCard } from "./ConfirmCard";
 import { MarkdownContent } from "./MarkdownContent";
 import { OrbCanvas } from "./OrbCanvas";
+import { WebsiteBar } from "./WebsiteBar";
 
 export interface ChatPanelProps {
   connected: boolean;
@@ -23,6 +24,8 @@ export interface ChatPanelProps {
   onOpenFile: (path: string) => void;
   onResolveConfirm: ResolveConfirm;
   onClearError: () => void;
+  website: WebsiteStatus | null;
+  onChangeWebsite: (action: "show" | "close") => void | Promise<void>;
 }
 
 const STATE_SUBTITLES: Record<AlfredState, string> = {
@@ -110,6 +113,8 @@ export function ChatPanel({
   onOpenFile,
   onResolveConfirm,
   onClearError,
+  website,
+  onChangeWebsite,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -262,6 +267,8 @@ export function ChatPanel({
         )}
         <div ref={endOfMessagesRef} />
       </div>
+
+      <WebsiteBar website={website} onChange={onChangeWebsite} />
 
       {/* Inline Confirmation Card */}
       {pendingConfirm && (

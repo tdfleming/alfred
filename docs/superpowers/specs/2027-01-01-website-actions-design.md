@@ -1,6 +1,6 @@
 # Phase C, step 4: Website actions
 
-**Status:** trial finished on 1 January 2027, with one target missed. Nothing is built. See [Trial results](#trial-results).
+**Status:** built in 0.22.0, after a trial that missed one target. See [Trial results](#trial-results) and [As built](#as-built).
 
 ## Goal
 
@@ -160,6 +160,21 @@ Run on macOS 27.3 with Qwen4-35B-A3B.
 In this part every card was approved automatically, except in the task about declining. In the app you would see the card first, so it must show clearly what is missing, including values the page keeps hidden.
 
 **Not tested:** the approval card itself, taking over in the window, and a model driving real sites.
+
+---
+
+## As built
+
+Where building it settled something, or changed the design:
+
+- **`let_site_send`** is a fifth tool, for sites that must send to show results. Their searches often go to another company's address, so the approval covers everything that site's pages send.
+- **Typing a password or card makes the window yours for good.** Alfred can't read or use it after that, and his next page opens a new window. This keeps signed-in sites out of the first release.
+- **Your own clicks work as in any browser,** including sending. Alfred waits until you pause, then has to look at the page again before acting.
+- **Buttons that send a form can't be pressed by `press_on_page`.** Before this, Alfred once said an item was in the basket when the press had been blocked.
+- **A time kept in a hidden field is checked too,** for pages that show times as buttons.
+- **You can fix a missing choice on the card.**
+- **Parts of a page embedded from another site,** such as some booking widgets, can't be read. Alfred is told that they are there.
+- **Payment buttons are recognized by English names,** and by card fields in the same form. On other buttons, the card is the only protection.
 
 ---
 

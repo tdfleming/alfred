@@ -19,6 +19,7 @@ from alfred.brain.client import LLMClient, ToolCallRequest
 from alfred.brain.history import OMITTED_NOTE, history_budget, select_history
 from alfred.brain.memory import MemoryStore, loaded_memories
 from alfred.config import Settings
+from alfred.tools.registry import Turn, current_turn
 from alfred.tools.skills import Skill, SkillStore, skills_prompt
 
 VALID_EFFORTS = frozenset({"low", "high", "xhigh"})
@@ -86,6 +87,10 @@ _RECORD_RESULT_CHARS = 500
 _RECORD_ARG_CHARS = 200
 _SHORTENED = "… [shortened]"
 _NOT_KEPT = "[Not kept after that turn. Use the tool again if you need it.]"
+
+# How much a turn may hold of earlier views of a page, about 20,000 tokens.
+_MAX_VIEW_CHARS = 60_000
+_OLD_VIEW = "[An earlier view, no longer shown. The page has changed since.]"
 
 _TYPED_SKILL_RE = re.compile(r"\s*/([a-z0-9-]+)(?=\s|$)")
 
@@ -224,6 +229,26 @@ def _shorten(value: Any, limit: int) -> Any:
     return value
 
 
+def _drop_old_views(messages: list[dict[str, Any]], live: set[str]) -> None:
+    """Drop earlier views of something that has changed since, once they take up too much room.
+
+    About half go at once, since the model has to read everything after a change again.
+    """
+    views = [
+        message
+        for message in messages
+        if message.get("tool_call_id") in live and message["content"] != _OLD_VIEW
+    ]
+    total = sum(len(message["content"]) for message in views)
+    if total <= _MAX_VIEW_CHARS:
+        return
+    for message in views[:-1]:
+        total -= len(message["content"])
+        message["content"] = _OLD_VIEW
+        if total <= _MAX_VIEW_CHARS // 2:
+            return
+
+
 def _choose_sources(records: list[dict[str, Any]], reply: str) -> None:
     """Of the files a search returned, keep those the reply names, or else the best match.
 
@@ -302,6 +327,8 @@ class Agent:
     MAX_TOOL_ROUNDS = 8
     # Skills describe longer tasks.
     MAX_SKILL_ROUNDS = 16
+    # Using a website takes a step for each page and press.
+    MAX_LIVE_ROUNDS = 32
 
     def __init__(
         self,
@@ -423,6 +450,8 @@ class Agent:
                     sid = self.memory.create_session()
                 self.session_id = sid
                 turn.session_id = sid
+                # Tools run in tasks started from here, which see this too.
+                current_turn.set(Turn(turn_id, sid))
 
                 context_length = None
                 if isinstance(self.client, LLMClient):
@@ -530,11 +559,13 @@ class Agent:
         def other_tools_used() -> bool:
             return any(record["name"] != "use_skill" for record in records)
 
-        while tool_rounds < (
-            self.MAX_SKILL_ROUNDS
-            if any(record["name"] == "use_skill" for record in records)
-            else self.MAX_TOOL_ROUNDS
-        ):
+        def most_rounds() -> int:
+            names = {record["name"] for record in records}
+            if any(self._is_live(name) for name in names):
+                return self.MAX_LIVE_ROUNDS
+            return self.MAX_SKILL_ROUNDS if "use_skill" in names else self.MAX_TOOL_ROUNDS
+
+        while tool_rounds < most_rounds():
             if turn.cancel_event.is_set():
                 return ""
             rnd = await self._stream_round(messages, effort, tools, turn, io)
@@ -687,6 +718,18 @@ class Agent:
                     turn.active_tool_task = None
             records.append(self._record_tool(tc, output))
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": output})
+            if self._is_live(tc.name):
+                live = {
+                    call["id"]
+                    for message in messages
+                    for call in message.get("tool_calls") or []
+                    if self._is_live(call["function"]["name"])
+                }
+                _drop_old_views(messages, live)
+
+    def _is_live(self, name: str) -> bool:
+        """Return whether a tool's results show something that keeps changing."""
+        return bool(getattr(getattr(self.registry, "tools", {}).get(name), "live_view", False))
 
     def _record_tool(
         self, tc: ToolCallRequest, output: str, status: str | None = None

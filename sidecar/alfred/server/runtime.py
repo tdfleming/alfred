@@ -14,6 +14,7 @@ from alfred.config import Settings
 from alfred.server.ws import EventBus
 from alfred.tools.coding import CodingJobManager
 from alfred.tools.safety import ConfirmRequest, ConfirmationManager, confirmation_speech
+from alfred.tools.websites import Websites
 from alfred.voice.pipeline import VoicePipeline, VoiceState
 
 logger = logging.getLogger(__name__)
@@ -75,8 +76,10 @@ class ServerRuntime:
         confirm_mgr: ConfirmationManager,
         voice_pipeline: Any | None = None,
         coding_manager: CodingJobManager | None = None,
+        websites: Websites | None = None,
     ) -> None:
         self.event_bus = event_bus
+        self.websites = websites
         self.coding_manager = coding_manager
         self.agent = agent
         self.confirm_mgr = confirm_mgr
@@ -445,6 +448,12 @@ class ServerRuntime:
 
         if emit_event:
             await self.event_bus.broadcast("state_changed", {"state": "stopped"})
+
+        if self.websites is not None:
+            try:
+                await self.websites.close()
+            except Exception:
+                logger.exception("Failed to close Alfred's browser window during emergency stop")
 
         if self.coding_manager is not None:
             try:

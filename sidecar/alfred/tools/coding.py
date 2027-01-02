@@ -53,6 +53,10 @@ logger = logging.getLogger(__name__)
 _EMERGENCY_GRACE_SECONDS = 0.5
 _EMERGENCY_SETTLE_SECONDS = 0.75
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "timed_out"})
+# What the model writes when the user names no project.
+_ACTIVE_NAMES = frozenset(
+    {"active", "active project", "active_project", "current", "current project", "this project", "."}
+)
 _ACTIVE_PROJECT_KEY = "active_project"
 _VALID_AGENTS = frozenset({"agy", "claude"})
 _MAX_STEPS = 100
@@ -156,7 +160,7 @@ def resolve_project_path(
                     ci_match = child.resolve(strict=False)
             match = exact_match or ci_match
         stored = memory.get_kv(_ACTIVE_PROJECT_KEY)
-        if match is None and raw.lower() == "active" and stored:
+        if match is None and raw.lower() in _ACTIVE_NAMES and stored:
             match = Path(stored).expanduser().resolve(strict=False)
         if match is None:
             return (None, f"Project '{raw}' was not found under {root}.")
@@ -1065,7 +1069,10 @@ class CodingToolProvider:
                         "agent": {
                             "type": "string",
                             "enum": ["agy", "claude"],
-                            "description": "Which coding CLI to use (defaults to configured default_agent).",
+                            "description": (
+                                "The one the user names, such as claude. If they name none, leave "
+                                "this out to use their usual one."
+                            ),
                         },
                         "project": {
                             "type": "string",
@@ -1106,7 +1113,10 @@ class CodingToolProvider:
                         "agent": {
                             "type": "string",
                             "enum": ["agy", "claude"],
-                            "description": "Which coding CLI to use (defaults to configured default_agent).",
+                            "description": (
+                                "The one the user names, such as claude. If they name none, leave "
+                                "this out to use their usual one."
+                            ),
                         },
                         "project": {
                             "type": "string",

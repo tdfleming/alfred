@@ -386,9 +386,10 @@ print(json.dumps({{"result": "Answer with secret hbk_secret1234567890abcd", "ses
     set_res = json.loads(await registry.execute("set_active_project", {"project": "demoapp"}))
     assert set_res["active_project"] == str(proj.resolve())
 
-    assert resolve_project_path(
-        "active", settings=settings, memory=memory, safety_guard=guard
-    ) == (str(proj.resolve()), "")
+    for name in ("active", "Active Project", "current", "."):
+        assert resolve_project_path(
+            name, settings=settings, memory=memory, safety_guard=guard
+        ) == (str(proj.resolve()), "")
 
     # Leaving the project out must not quietly use the active one.
     for name in ("ask_coding_agent", "run_coding_task"):

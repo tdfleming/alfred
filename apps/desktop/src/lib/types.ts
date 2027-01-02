@@ -108,10 +108,12 @@ export interface MessageField {
   /** A list of recipients has one on each line. */
   value: string;
   editable: boolean;
+  /** If given, the value must be one of these. */
+  options?: string[];
 }
 
 export interface OutgoingMessage {
-  kind: "send" | "draft" | "event";
+  kind: "send" | "draft" | "event" | "form";
   /** The card's question, such as "Send this?". */
   title: string;
   /** What approving does, such as "Send". */
@@ -503,8 +505,17 @@ export type WsEvent =
       type: "coding_job_updated";
       payload: { job: CodingJobRecord; active_project: string | null };
     }
+  | { type: "website_changed"; payload: WebsiteStatus }
   | { type: "settings_updated"; payload: { changed: string[] } }
   | { type: "error"; payload: { source: string; message: string } };
+
+/** The browser window Alfred uses for websites. */
+export interface WebsiteStatus {
+  open: boolean;
+  site: string;
+  /** Whether the user typed something private there, so that Alfred no longer uses it. */
+  yours: boolean;
+}
 
 /** Update progress reported by the desktop shell. */
 export interface UpdateStatus {

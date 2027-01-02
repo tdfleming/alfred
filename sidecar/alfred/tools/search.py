@@ -104,8 +104,9 @@ class SearchToolProvider:
             Tool(
                 name="web_search",
                 description=(
-                    "Search the web. Returns titles, addresses and short descriptions. Read the "
-                    "most useful pages with read_page before answering from them."
+                    "Search the web, or open a search in the user's browser with in_browser. Returns "
+                    "titles, addresses and short descriptions. Read the most useful pages with "
+                    "read_page before answering from them."
                 ),
                 parameters={
                     "type": "object",
