@@ -13,6 +13,8 @@ export interface ChatPanelProps {
   state: AlfredState;
   audioLevel: number;
   transcript: string;
+  /** Keys that start listening, or null if turned off. */
+  listenKeys: string | null;
   messages: ChatMessage[];
   pendingConfirm: ConfirmRequest | null;
   sending: boolean;
@@ -90,6 +92,7 @@ export function ChatPanel({
   state,
   audioLevel,
   transcript,
+  listenKeys,
   messages,
   pendingConfirm,
   sending,
@@ -199,7 +202,7 @@ export function ChatPanel({
         {messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-xs text-slate-500">
             <img src={emblemUrl} alt="" className="h-44 w-44" />
-            Ask Alfred anything, or press Opt+Space to speak.
+            {listenKeys ? `Ask Alfred anything, or press ${listenKeys} to speak.` : "Ask Alfred anything."}
           </div>
         ) : (
           messages.map((msg) => (

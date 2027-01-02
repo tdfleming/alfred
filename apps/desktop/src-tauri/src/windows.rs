@@ -73,9 +73,10 @@ pub struct MonitorBounds {
     pub height: i32,
 }
 
-pub fn default_window_state_path() -> Option<PathBuf> {
+/// Where Alfred keeps his data: `ALFRED_DATA_DIR`, or `~/.alfred`.
+pub fn data_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let data_dir = match std::env::var("ALFRED_DATA_DIR") {
+    Some(match std::env::var("ALFRED_DATA_DIR") {
         Ok(val) if !val.trim().is_empty() => {
             let trimmed = val.trim();
             if let Some(rest) = trimmed.strip_prefix("~/") {
@@ -87,8 +88,11 @@ pub fn default_window_state_path() -> Option<PathBuf> {
             }
         }
         _ => home?.join(".alfred"),
-    };
-    Some(data_dir.join(WINDOW_STATE_FILENAME))
+    })
+}
+
+pub fn default_window_state_path() -> Option<PathBuf> {
+    Some(data_dir()?.join(WINDOW_STATE_FILENAME))
 }
 
 pub fn load_window_state(path: &Path) -> WindowStateFile {

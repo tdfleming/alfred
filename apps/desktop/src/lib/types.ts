@@ -77,6 +77,32 @@ export interface StatusResponse {
   tts_speed?: number;
   tts_engine?: "kokoro" | "say" | string;
   available_voices?: VoiceOption[];
+  /** How sound is judged: "failed" means the speech model can't run, so loudness is used. */
+  speech_detection?: "speech" | "loudness" | "failed" | null;
+}
+
+export type HotkeyAction = "listen" | "stop";
+
+/** Keys as macOS writes them, such as ⌃⌥Q. */
+export interface Hotkeys {
+  listen: string | null;
+  stop: string;
+  problem: string | null;
+}
+
+export interface HotkeyTrialResult {
+  action: HotkeyAction;
+  problem: string | null;
+}
+
+export interface HotkeyControls {
+  hotkeys: Hotkeys;
+  /** New keys chosen for this, waiting to be pressed once more. */
+  trying: HotkeyAction | null;
+  result: HotkeyTrialResult | null;
+  tryKeys: (action: HotkeyAction, keys: string) => Promise<void>;
+  cancel: () => Promise<void>;
+  turnOffListen: () => Promise<void>;
 }
 
 /** A longer-lasting approval offered with a request, such as for this chat. */

@@ -19,6 +19,10 @@ voice:
   aliases:
     - "alfrad"
     - "alfredo"
+  # How many letters of the wake word may be misheard: "strict" (0), "normal" (1) or "relaxed" (2).
+  wake_sensitivity: "normal"
+  # "speech" ignores sounds that aren't speech; "loudness" counts anything loud enough.
+  listen_for: "speech"
   followup_seconds: 5.0
   barge_in_min_speech_ms: 200
   stt_model: "mlx-community/whisper-large-v3-turbo"

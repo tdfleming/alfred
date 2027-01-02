@@ -1,4 +1,5 @@
 import type {
+  Hotkeys,
   PermissionKind,
   PermissionsStatus,
   TelemetrySnapshot,
@@ -9,6 +10,7 @@ export interface TelemetryRailProps {
   permissions: PermissionsStatus | null;
   voiceEnabled: boolean;
   connected: boolean;
+  hotkeys: Hotkeys;
   onToggleVoice: () => void | Promise<void>;
   onTriggerListen: () => void | Promise<void>;
   onEmergencyStop: () => void | Promise<void>;
@@ -44,6 +46,7 @@ export function TelemetryRail({
   permissions,
   voiceEnabled,
   connected,
+  hotkeys,
   onToggleVoice,
   onTriggerListen,
   onEmergencyStop,
@@ -235,7 +238,7 @@ export function TelemetryRail({
           onClick={() => void onTriggerListen()}
           className="w-full rounded-lg border border-slate-800 bg-slate-900/60 px-2.5 py-1 text-left text-[11px] text-slate-400 transition hover:border-slate-700 hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          Opt+Space: Listen
+          {hotkeys.listen ? `${hotkeys.listen}: Listen` : "Listen"}
         </button>
 
         <button
@@ -244,7 +247,7 @@ export function TelemetryRail({
           className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-rose-500/50 bg-rose-600/20 px-2.5 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-600/35"
         >
           <span aria-hidden="true">🛑</span>
-          <span>Stop ⌃⌥Q</span>
+          <span>Stop {hotkeys.stop}</span>
         </button>
       </section>
     </aside>

@@ -36,6 +36,7 @@ def _auth_headers(token: str = _TEST_TOKEN) -> dict[str, str]:
 
 def _make_settings(tmp_path: Path, *, llm_url: str | None = None) -> Settings:
     settings = Settings(data_dir=str(tmp_path / "alfred_data"))
+    settings.voice.listen_for = "loudness"  # The sounds here are flat tones.
     if llm_url is not None:
         settings.llm.base_url = llm_url
         settings.llm.timeout_seconds = 1.0

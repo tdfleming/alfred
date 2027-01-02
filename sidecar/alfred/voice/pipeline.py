@@ -15,9 +15,10 @@ import numpy as np
 
 from alfred.config import Settings
 from alfred.voice.audio_io import CAPTURE_SAMPLE_RATE, AudioIO, compute_rms, to_mono_f32
+from alfred.voice.speech import SpeechDetector
 from alfred.voice.stt import LocalSTT, NoiseFloor, SpeechSegmenter
 from alfred.voice.tts import LocalTTS, SentenceBuffer
-from alfred.voice.wake import WakeWordMatcher, parse_voice_confirmation
+from alfred.voice.wake import SENSITIVITY, WakeWordMatcher, parse_voice_confirmation
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,8 @@ InterruptCallback = Callable[[], Awaitable[None] | None]
 
 _PLAYBACK_POLL_SECONDS = 0.025
 _MAX_CONFIRM_REPROMPTS = 2
+# A short "stop" has to be enough. Without speech detection, so would a cough.
+_BARGE_IN_SPEECH_MS = 160
 _CONFIRM_REPROMPT_COOLDOWN_S = 2.5
 _CONFIRM_REPROMPT_TEXT = "Didn't catch that. Please say allow, deny, or click the button."
 _REVIEW_REPROMPT_TEXT = "I can't take a yes for this one by voice. Please check it on the screen, or say no."
@@ -72,6 +75,7 @@ class VoicePipeline:
         on_interrupt: InterruptCallback | None = None,
         wake_matcher: WakeWordMatcher | None = None,
         segmenter: SpeechSegmenter | None = None,
+        speech_detector: SpeechDetector | None = None,
         vad_threshold: float = 0.015,
         level_fps: float = 30.0,
         clock: Callable[[], float] = time.monotonic,
@@ -84,10 +88,8 @@ class VoicePipeline:
         self.on_confirm_decision = on_confirm_decision
         self.on_event = on_event
         self.on_interrupt = on_interrupt
-        self.wake_matcher = wake_matcher or WakeWordMatcher(
-            wake_word=settings.voice.wake_word,
-            aliases=settings.voice.aliases,
-        )
+        self.wake_matcher = wake_matcher or self._make_wake_matcher()
+        self._speech_detector = speech_detector
         self.vad_threshold = float(vad_threshold)
         self._segmenter = segmenter or SpeechSegmenter(
             sample_rate=CAPTURE_SAMPLE_RATE,
@@ -125,12 +127,41 @@ class VoicePipeline:
         self._utterance_gen = 0
         self._bg_tasks: set[asyncio.Task[None]] = set()
 
-    def reload_wake_words(self) -> None:
-        """Rebuild the wake matcher after the wake word or aliases change."""
-        self.wake_matcher = WakeWordMatcher(
-            wake_word=self.settings.voice.wake_word,
-            aliases=self.settings.voice.aliases,
+    def reload_listening(self) -> None:
+        """Apply changed wake word and speech detection settings."""
+        self.wake_matcher = self._make_wake_matcher()
+        self._ready_speech_detector()
+
+    def _ready_speech_detector(self) -> None:
+        """Load the model before sound arrives, and forget what it heard before a gap."""
+        if self._speech_detector is not None and self.settings.voice.listen_for == "speech":
+            self._speech_detector.load()
+            with self._lock:
+                self._speech_detector.reset()
+
+    def _make_wake_matcher(self) -> WakeWordMatcher:
+        voice = self.settings.voice
+        return WakeWordMatcher(
+            wake_word=voice.wake_word,
+            aliases=voice.aliases,
+            max_distance=SENSITIVITY[voice.wake_sensitivity],
         )
+
+    @property
+    def speech_detection(self) -> str:
+        """How sound is judged now: "speech", "loudness", or "failed" if the model can't run."""
+        if self._speech_detector is None or self.settings.voice.listen_for != "speech":
+            return "loudness"
+        return "failed" if self._speech_detector.failed else "speech"
+
+    def _judge_speech(self, frame: np.ndarray, loud: bool) -> tuple[bool, int]:
+        """Return whether this is speech, and how long it must last to interrupt Alfred."""
+        needed = self.settings.voice.barge_in_min_speech_ms
+        if self.speech_detection == "speech":
+            heard = self._speech_detector.hears_speech(frame, loud)
+            if heard is not None:
+                return heard, min(needed, _BARGE_IN_SPEECH_MS)
+        return loud, needed
 
     @property
     def state(self) -> VoiceState:
@@ -147,6 +178,7 @@ class VoicePipeline:
     async def start(self) -> None:
         """Attach to the running event loop and start microphone capture."""
         loop = asyncio.get_running_loop()
+        self._ready_speech_detector()
         should_capture = False
         with self._lock:
             self._loop = loop
@@ -263,6 +295,7 @@ class VoicePipeline:
             self._set_state(VoiceState.STOPPED)
         else:
             if start_cap:
+                self._ready_speech_detector()
                 try:
                     self.audio_io.start_capture(self.handle_audio_frame)
                 except Exception:
@@ -505,7 +538,8 @@ class VoicePipeline:
                 return
 
             noise_threshold = self._noise_floor.update(level, frame_ms)
-            speech_threshold = max(self.vad_threshold, noise_threshold)
+            loud = level >= max(self.vad_threshold, noise_threshold)
+            is_speech, barge_in_ms = self._judge_speech(frame, loud)
 
             state = self._state
             if now - self._last_level_emit >= self._level_interval:
@@ -516,10 +550,10 @@ class VoicePipeline:
                 if not self.audio_io.aec_active:
                     self._barge_in_speech_ms = 0.0
                     self._barge_in_buffer.clear()
-                elif level >= speech_threshold:
+                elif loud and is_speech:
                     self._barge_in_speech_ms += frame_ms
                     self._barge_in_buffer.append((frame, level))
-                    if self._barge_in_speech_ms >= self.settings.voice.barge_in_min_speech_ms:
+                    if self._barge_in_speech_ms >= barge_in_ms:
                         replayed_frames = list(self._barge_in_buffer)
                         self._barge_in_speech_ms = 0.0
                         self._barge_in_buffer.clear()
@@ -530,9 +564,7 @@ class VoicePipeline:
             elif state == VoiceState.THINKING:
                 self._segmenter.reset()
             elif state == VoiceState.IDLE:
-                utterance = self._segmenter.push(
-                    frame, rms=level, noise_threshold=noise_threshold
-                )
+                utterance = self._segmenter.push(frame, rms=level, is_speech=is_speech)
                 if utterance is not None:
                     utterance_mode = "wake"
             elif state == VoiceState.LISTENING:
@@ -540,7 +572,7 @@ class VoicePipeline:
                     self._listen_deadline is not None
                     and now >= self._listen_deadline
                     and not self._segmenter._in_speech
-                    and level < speech_threshold
+                    and not is_speech
                 ):
                     self._listen_deadline = None
                     self._listen_gen += 1
@@ -549,15 +581,11 @@ class VoicePipeline:
                     self._followup_task = None
                     expired_to_idle = True
                 else:
-                    utterance = self._segmenter.push(
-                    frame, rms=level, noise_threshold=noise_threshold
-                )
+                    utterance = self._segmenter.push(frame, rms=level, is_speech=is_speech)
                     if utterance is not None:
                         utterance_mode = self._listen_source
             elif state == VoiceState.AWAITING_CONFIRMATION:
-                utterance = self._segmenter.push(
-                    frame, rms=level, noise_threshold=noise_threshold
-                )
+                utterance = self._segmenter.push(frame, rms=level, is_speech=is_speech)
                 if utterance is not None:
                     utterance_mode = "confirmation"
                     confirm_req_id = self._confirm_request_id
@@ -581,7 +609,7 @@ class VoicePipeline:
                             maybe_utt = self._segmenter.push(
                                 buffered_frame,
                                 rms=buffered_level,
-                                noise_threshold=noise_threshold,
+                                is_speech=True,
                             )
                             if maybe_utt is not None:
                                 utterance = maybe_utt

@@ -378,6 +378,7 @@ def create_app(
             "tts_voice": tts_voice,
             "tts_speed": tts_speed,
             "tts_engine": tts_engine,
+            "speech_detection": getattr(pipeline, "speech_detection", None),
             "available_voices": available_voices,
         }
 

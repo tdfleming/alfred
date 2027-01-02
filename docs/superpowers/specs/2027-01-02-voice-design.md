@@ -1,6 +1,6 @@
 # Phase C, step 7: Voice
 
-**Status:** trial done on 2 January 2027, and every condition was met. Not built yet. [Results](#trial-results)
+**Status:** built in 0.25.0. [Trial results](#trial-results) · [As built](#as-built)
 
 ## Goal
 
@@ -171,4 +171,16 @@ The last two rows include a shorter interruption time, explained below.
 ## Order
 
 1. ✅ Trial, with the results added here.
-2. Build as **0.25.0**: speech detection, the wake word setting and hotkeys, with tests and a short list to try.
+2. ✅ Build as **0.25.0**: speech detection, the wake word setting and hotkeys, with tests and a short list to try.
+
+## As built
+
+Differences from the plan above:
+
+- **Hotkeys have their own file,** `~/.alfred/hotkeys.json`, written only by the Mac shell. The emergency stop then depends on nothing else, and a fault in the settings file can't affect it. Alfred's file tools can't touch it either.
+- **The rule for keys is simpler:** two of Control, Option and Command with another key, Option+Space, or a function key. A short list of combinations macOS uses is refused.
+- **"Listen for: Speech only or Any loud sound"** is a choice instead of a switch.
+- **"Good afternoon" and "good evening"** may also come before his name.
+- **Hotkey changes apply at once,** without the Save button.
+
+The detector is in `sidecar/alfred/voice/speech.py`, with the model and its licence beside it. The hotkeys are in `apps/desktop/src-tauri/src/hotkeys.rs`.

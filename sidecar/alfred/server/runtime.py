@@ -480,6 +480,7 @@ def build_server_voice_pipeline(
     tts: Any | None = None,
 ) -> VoicePipeline:
     from alfred.voice.audio_io import create_audio_io
+    from alfred.voice.speech import SpeechDetector
     from alfred.voice.stt import LocalSTT
     from alfred.voice.tts import LocalTTS
 
@@ -504,6 +505,7 @@ def build_server_voice_pipeline(
         resolved_audio,
         stt=resolved_stt,
         tts=resolved_tts,
+        speech_detector=SpeechDetector(),
         on_utterance=runtime.handle_voice_utterance,
         on_confirm_decision=_on_confirm_decision,
         on_event=runtime.handle_voice_event,

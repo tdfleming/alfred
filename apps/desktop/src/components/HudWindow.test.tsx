@@ -399,8 +399,8 @@ describe("HudWindow", () => {
     fireEvent.click(screen.getByRole("button", { name: /Access\./i }));
     expect(requestPermission).toHaveBeenCalledWith("accessibility");
 
-    // Controls: Voice toggle, Opt+Space hint, Stop ⌃⌥Q
-    expect(screen.getByText(/Opt\+Space: Listen/)).toBeInTheDocument();
+    // Controls: Voice toggle, listen keys, Stop ⌃⌥Q
+    expect(screen.getByText("⌥Space: Listen")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Voice:/i }));
     expect(toggleVoice).toHaveBeenCalledTimes(1);
 

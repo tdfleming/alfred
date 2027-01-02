@@ -9,6 +9,7 @@ import type {
   CodingProject,
   CodingProjectSettings,
   ServiceActions,
+  HotkeyControls,
   ServiceKind,
   ServiceState,
   SkillActions,
@@ -20,6 +21,7 @@ import { ApprovalsSection, type ApprovalActions } from "./ApprovalsSection";
 import { CodingProjectsSection } from "./CodingProjectsSection";
 import { ServicesSection } from "./ServicesSection";
 import { FoldersSection } from "./FoldersSection";
+import { HotkeysSection } from "./HotkeysSection";
 import { SkillsSection } from "./SkillsSection";
 import { BUTTON_CLASS, INPUT_CLASS } from "./settingsStyles";
 
@@ -28,6 +30,8 @@ export interface SettingsModalProps {
   revision: number;
   availableVoices: VoiceOption[];
   ttsEngine: string;
+  speechDetectionFailed: boolean;
+  hotkeys: HotkeyControls;
   mcpServers: MCPServerStatus[];
   updateStatus: UpdateStatus | null;
   approvals: ApprovalActions;
@@ -209,6 +213,27 @@ const SECTIONS: Section[] = [
         kind: "lines",
       },
       {
+        key: "voice.wake_sensitivity",
+        label: "Wake word sensitivity",
+        help: "How closely what you say must match. Other spellings always count.",
+        kind: "choice",
+        options: [
+          { value: "strict", label: "Strict: exactly his name" },
+          { value: "normal", label: "Normal: one letter may differ" },
+          { value: "relaxed", label: "Relaxed: two letters may differ" },
+        ],
+      },
+      {
+        key: "voice.listen_for",
+        label: "Listen for",
+        help: "Alfred can ignore typing, doors and other noises. He can't tell you from someone on TV.",
+        kind: "choice",
+        options: [
+          { value: "speech", label: "Speech only" },
+          { value: "loudness", label: "Any loud sound" },
+        ],
+      },
+      {
         key: "voice.followup_seconds",
         label: "Follow-up time (seconds)",
         help: "How long Alfred keeps listening after a reply.",
@@ -218,6 +243,7 @@ const SECTIONS: Section[] = [
       { key: "voice.stt_model", label: "Speech recognition model", kind: "text" },
     ],
   },
+  { id: "hotkeys", label: "Hotkeys", fields: [] },
   {
     id: "safety",
     label: "Safety",
@@ -434,6 +460,8 @@ export function SettingsModal({
   revision,
   availableVoices,
   ttsEngine,
+  speechDetectionFailed,
+  hotkeys,
   mcpServers,
   updateStatus,
   approvals,
@@ -824,6 +852,11 @@ export function SettingsModal({
                     The Kokoro voices are not installed, so Alfred is using a standard macOS voice.
                   </p>
                 )}
+                {speechDetectionFailed && (
+                  <p className="mt-2 text-xs text-amber-300">
+                    Alfred's speech detection could not start, so he listens for any loud sound.
+                  </p>
+                )}
                 {previewError && (
                   <p role="alert" className="mt-2 text-xs text-rose-300">
                     {previewError}
@@ -879,6 +912,7 @@ export function SettingsModal({
                 onSave={async (projects) => setSnapshot(await onSave({ "coding.projects": projects }))}
               />
             )}
+            {section.id === "hotkeys" && <HotkeysSection controls={hotkeys} />}
             {section.id === "skills" && <SkillsSection skills={skills} actions={skillActions} />}
             {section.id === "folders" && (
               <FoldersSection

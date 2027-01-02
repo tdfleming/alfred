@@ -3,6 +3,18 @@
 Automated tests cover the logic behind these, but nobody has tried them in the installed app yet.
 Tick each one off, or note what went wrong. Update Alfred first, in **Settings → About**.
 
+## Voice and hotkeys (0.25.0)
+
+- [ ] Talk to Alfred as you normally would, from where you normally sit. He hears you as well as before.
+- [ ] While he waits for a follow-up, type or close a door. He doesn't answer it.
+- [ ] While he speaks, make a noise: he carries on. Say "stop": he stops.
+- [ ] While he speaks and you stay quiet, his own voice from the speakers doesn't interrupt him.
+- [ ] When he asks for approval, say "yes", then "no" the next time. He hears both.
+- [ ] Say "Okay Alfred, what time is it?" He answers.
+- [ ] Settings → Hotkeys: change Listen, press the keys again when asked, then use them in another app.
+- [ ] Change Emergency stop and use it while he works. Quit Alfred, open him again and use it once more.
+- [ ] Choose keys but don't press them again. After 10 seconds the old ones are kept.
+
 ## Steps in chats (0.24.0)
 
 - [ ] Ask for something that takes a few steps. They appear while Alfred works, each with a mark when it
