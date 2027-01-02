@@ -142,6 +142,12 @@ class WindowWatcher(reader.Watcher):
     ) -> None:
         decide(WebKit.WKPermissionDecisionDeny)
 
+    def webView_didStartProvisionalNavigation_(self, _view: Any, _navigation: Any) -> None:
+        self.window.waiting = True
+
+    def webView_didCommitNavigation_(self, _view: Any, _navigation: Any) -> None:
+        self.window.waiting = False
+
     def webView_didFailNavigation_withError_(self, _view: Any, _navigation: Any, error: Any) -> None:
         self._failed(error)
 
@@ -152,8 +158,12 @@ class WindowWatcher(reader.Watcher):
 
     @objc.python_method
     def _failed(self, error: Any) -> None:
-        # Replaced by another page, or stopped by the checks here. Neither means the site failed.
-        if error.code() not in (-999, 102):
+        # Replaced by another page, which is now on its way instead.
+        if error.code() == -999:
+            return
+        self.window.waiting = False
+        # Stopped by the checks here, so the site didn't fail.
+        if error.code() != 102:
             self.problem = self.problem or "failed"
 
     def windowWillClose_(self, _notice: Any) -> None:
@@ -204,6 +214,8 @@ class Window:
         self.used_at = time.monotonic()
         self.status = 0
         self.moved = 0
+        # Whether another page was asked for and hasn't arrived, so the old one is still showing.
+        self.waiting = False
         self.sent: list[str] = []
         self.blocked: list[str] = []
         # Everything this page was stopped from sending, which may be why something is missing.
@@ -413,7 +425,7 @@ class Window:
         while (now := time.monotonic()) - start < seconds:
             self.spin(0.15)
             size = self.ask("size", seconds=3.0)
-            if size != before:
+            if size != before or self.waiting:
                 before, since = size, now
             still = time.monotonic() - since
             if (still > quiet and not self.view.isLoading()) or still > 3 * quiet:
@@ -468,6 +480,7 @@ class Window:
             "blocked": sorted(set(self.blocked)),
             "stopped": sorted(self.stopped),
             "moved": self.moved > 0,
+            "waiting": self.waiting,
             **extra,
         }
 
@@ -475,7 +488,11 @@ class Window:
         self.status = 0
         self.watcher.problem = ""
         self.view.loadRequest_(NSURLRequest.requestWithURL_(NSURL.URLWithString_(url)))
-        self.settle(20.0)
+        self.waiting = True
+        self.settle(25.0)
+        if self.waiting:
+            self.view.stopLoading_(None)
+            return {"error": "slow"}
         if self.watcher.problem:
             return {"error": "failed"}
         return self.result()
@@ -539,7 +556,8 @@ class Window:
                 self.press_return(target)
             elif problem := self.press(target, before["button"]):
                 return {"error": "press", "why": problem}
-            self.settle(20.0, quiet=2.0)
+            # A booking can take a while to answer.
+            self.settle(40.0, quiet=2.0)
         finally:
             self.approved = frozenset()
         wrong = [] if self.moved else self.ask("wrong", target)
@@ -573,7 +591,7 @@ class Window:
         if action == "press":
             if problem := self.press(job["id"], job["expected"]):
                 return {"error": "press", "why": problem}
-            self.settle(10.0)
+            self.settle(20.0)
             return self.result()
         raise ValueError(action)
 

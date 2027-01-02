@@ -39,6 +39,8 @@ class Site(test_browser.Site):
     def __init__(self) -> None:
         super().__init__()
         self.posts: list[tuple[str, str, dict[str, str]]] = []
+        # How long to take over an answer, by address.
+        self.delays: dict[str, float] = {}
 
     def add(self, path: str, body: str, headers: str = "Content-Type: text/html; charset=utf-8") -> str:
         return super().add(path, body, headers)
@@ -56,6 +58,7 @@ class Site(test_browser.Site):
             host = re.search(r"(?i)host: ([^:\r]+)", text)
             sent = dict(parse_qsl(body.decode(errors="replace"), keep_blank_values=True))
             self.posts.append((host[1] if host else "", text.split(" ")[1], sent))
+        await asyncio.sleep(self.delays.get(text.split(" ")[1], 0))
         again = asyncio.StreamReader()
         again.feed_data(head)
         await super()._answer(again, writer)
@@ -603,6 +606,26 @@ async def test_stops_at_human_checks_and_sites_that_refuse(site: Site, websites:
     for address in ("http://127.0.0.1:1/", "file:///etc/passwd", "http://user:pass@site.test/"):
         with pytest.raises(WebsiteError):
             await websites.open(address)
+
+
+async def test_waits_for_a_slow_site_instead_of_reading_the_old_page(
+    site: Site, websites: Websites, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    site.delays = {"/second": 5, "/booked": 5, "/never": 60}
+    site.add("/second", "<form method=post action=/booked><button>Book</button></form>")
+    site.add("/booked", "<p>Reference 12</p>")
+    window = changed_window(tmp_path)
+    text = window.read_text()
+    assert text.count("self.settle(25.0)") == 1
+    window.write_text(text.replace("self.settle(25.0)", "self.settle(8.0)"))
+    monkeypatch.setattr(module, "_WINDOW", window)
+    await websites.open(site.add("/first", "<a href=/second>Second</a>"))
+    page = await websites.press(numbers(websites)["Second"])
+    assert 'button "Book"' in page["page"]
+    page = await approve(websites, {"fields": [], "button": numbers(websites)["Book"]})
+    assert "Reference 12" in page["page"] and len(site.posts) == 1
+    with pytest.raises(WebsiteError, match="too long to answer"):
+        await websites.open(f"http://site.test:{site.port}/never")
 
 
 async def test_a_site_can_be_let_send_while_looking_around(site: Site, websites: Websites) -> None:

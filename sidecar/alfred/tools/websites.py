@@ -70,6 +70,7 @@ _STOPPED = {
     "idle": "The window was closed because it was not used for a while. Open the page again.",
     "unavailable": "This Mac can't open websites safely. It may need a newer macOS.",
     "failed": "The page could not be loaded.",
+    "slow": "The site took too long to answer.",
 }
 
 
@@ -347,7 +348,12 @@ class Websites:
             )
             if fields := _fields_in(text[window.shown :]):
                 result["fields_further_down"] = fields
-        if answer.get("status", 0) >= 400:
+        if answer.get("waiting"):
+            result["problem"] = (
+                "The site has not answered yet, so this is still the old page. Don't send anything "
+                "again. Look at the page again in a moment."
+            )
+        elif answer.get("status", 0) >= 400:
             result["problem"] = f"The site answered with error {answer['status']}."
         stopped = [
             site
